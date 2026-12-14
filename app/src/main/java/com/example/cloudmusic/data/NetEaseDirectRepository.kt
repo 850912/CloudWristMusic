@@ -1123,26 +1123,65 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     /**
-     * Reports actual playback listening duration to NetEase Cloud Music (`/api/feedback/weblog`),
-     * increasing official listening duration and total song play count when logged in.
-     * Tries EAPI first and falls back to WEAPI.
+     * Reports `startplay` to NetEase `clientlog.music.163.com` so the track is recorded
+     * in official "Recent Plays" immediately when playback begins.
+     */
+    suspend fun reportStartPlay(
+        songId: Long,
+        sourceId: Long = 0L,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
+        val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = sourceId)
+        val resp = postEapi(
+            apiPath = "/api/feedback/weblog",
+            payload = JSONObject().put("logs", startLogs),
+            useAuthCookie = true,
+            clientLogProfile = true,
+        )
+        resp?.json?.optInt("code", -1) == 200
+    }
+
+    /**
+     * Reports actual playback listening duration to NetEase Cloud Music via `clientlog.music.163.com`
+     * EAPI (`startplay` + `play` with macOS client profile), which is required by NetEase's current
+     * backend so listening duration and song count/ranking actually increment (legacy
+     * `interface.music.163.com` / `weapi` returns 200 but is silently dropped).
      */
     suspend fun scrobbleTrack(
         songId: Long,
         playedSeconds: Long,
         sourceId: Long = 0L,
         completed: Boolean = true,
+        source: String = "list",
     ): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || playedSeconds < 1L || musicU().isNullOrBlank()) return@withContext false
+        val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = sourceId)
+        postEapi(
+            apiPath = "/api/feedback/weblog",
+            payload = JSONObject().put("logs", startLogs),
+            useAuthCookie = true,
+            clientLogProfile = true,
+        )
         val logsJson = buildScrobbleLogsJson(
             songId = songId,
             playedSeconds = playedSeconds,
             sourceId = sourceId,
             completed = completed,
+            source = source,
         )
-        val payload = JSONObject().put("logs", logsJson)
-        val eapiResp = postEapi("/api/feedback/weblog", payload, useAuthCookie = true)
-        if (eapiResp?.json?.optInt("code", -1) == 200) return@withContext true
+        val clientLogResp = postEapi(
+            apiPath = "/api/feedback/weblog",
+            payload = JSONObject().put("logs", logsJson),
+            useAuthCookie = true,
+            clientLogProfile = true,
+        )
+        if (clientLogResp?.json?.optInt("code", -1) == 200) return@withContext true
+        val fallbackEapi = postEapi(
+            apiPath = "/api/feedback/weblog",
+            payload = JSONObject().put("logs", logsJson),
+            useAuthCookie = true,
+        )
+        if (fallbackEapi?.json?.optInt("code", -1) == 200) return@withContext true
         val weapiResp = postWeapi("/weapi/feedback/weblog", JSONObject().put("logs", logsJson), useAuthCookie = true)
         weapiResp?.json?.optInt("code", -1) == 200
     }
@@ -1268,16 +1307,26 @@ class NetEaseDirectRepository(context: Context) {
             return result
         }
 
+        internal fun buildStartPlayLogsJson(
+            songId: Long,
+            sourceId: Long = 0L,
+        ): String {
+            val src = sourceId.coerceAtLeast(0L)
+            return """[{"action":"startplay","json":{"id":$songId,"type":"song","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+        }
+
         internal fun buildScrobbleLogsJson(
             songId: Long,
             playedSeconds: Long,
             sourceId: Long = 0L,
             completed: Boolean = true,
+            source: String = "list",
         ): String {
             val end = if (completed) "playend" else "ui"
-            val src = if (sourceId > 0L) sourceId.toString() else ""
+            val src = sourceId.coerceAtLeast(0L)
             val sec = playedSeconds.coerceAtLeast(1L)
-            return """[{"action":"play","json":{"download":0,"end":"$end","id":$songId,"sourceId":"$src","time":$sec,"type":"song","wifi":0,"source":"list"}}]"""
+            val safeSource = source.ifBlank { "list" }
+            return """[{"action":"play","json":{"download":0,"end":"$end","id":$songId,"sourceId":$src,"time":$sec,"type":"song","wifi":0,"source":"$safeSource","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
         }
     }
 
@@ -1459,16 +1508,37 @@ class NetEaseDirectRepository(context: Context) {
         useAuthCookie: Boolean = true,
         mobileProfile: Boolean = false,
         includeAnonymousCookie: Boolean = true,
+        clientLogProfile: Boolean = false,
     ): WeapiResponse? {
         coroutineContext.ensureActive()
         val csrfToken = if (useAuthCookie) csrf() else ""
         val nowMs = System.currentTimeMillis()
         val devId = deviceId()
-        val osVal = if (mobileProfile) "ios" else "pc"
-        val appVerVal = if (mobileProfile) "9.1.20" else "3.1.23.204814"
-        val verCodeVal = if (mobileProfile) "9001020" else "140"
-        val osVerVal = if (mobileProfile) "17.5.1" else "Microsoft-Windows-10-Professional-build-19045-64bit"
-        val channelVal = if (mobileProfile) "appstore" else "netease"
+        val osVal = when {
+            clientLogProfile -> "osx"
+            mobileProfile -> "ios"
+            else -> "pc"
+        }
+        val appVerVal = when {
+            clientLogProfile -> "3.1.10.5100"
+            mobileProfile -> "9.1.20"
+            else -> "3.1.23.204814"
+        }
+        val verCodeVal = when {
+            clientLogProfile -> "5100"
+            mobileProfile -> "9001020"
+            else -> "140"
+        }
+        val osVerVal = when {
+            clientLogProfile -> "15.5"
+            mobileProfile -> "17.5.1"
+            else -> "Microsoft-Windows-10-Professional-build-19045-64bit"
+        }
+        val channelVal = when {
+            clientLogProfile -> "netease"
+            mobileProfile -> "appstore"
+            else -> "netease"
+        }
         val resVal = if (mobileProfile) "1179x2556" else "1920x1080"
         val headerObj = JSONObject()
             .put("os", osVal)
@@ -1490,7 +1560,11 @@ class NetEaseDirectRepository(context: Context) {
             .put("e_r", false)
         val eapiPath = apiPath.replaceFirst("/api/", "/eapi/")
         val paramsHex = NetEaseCrypto.encryptEapi(apiPath, wrapped.toString())
-        val host = if (mobileProfile) "https://interface3.music.163.com" else "https://interface.music.163.com"
+        val host = when {
+            clientLogProfile -> "https://clientlog.music.163.com"
+            mobileProfile -> "https://interface3.music.163.com"
+            else -> "https://interface.music.163.com"
+        }
         val url = URL("$host$eapiPath")
         val body = "params=$paramsHex"
         val connection = url.openConnection() as HttpURLConnection
@@ -1501,10 +1575,10 @@ class NetEaseDirectRepository(context: Context) {
             connection.readTimeout = 7_000
             connection.setRequestProperty(
                 "User-Agent",
-                if (mobileProfile) {
-                    "NeteaseMusic/9.1.20 CFNetwork/1496.0.7 Darwin/23.5.0"
-                } else {
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                when {
+                    clientLogProfile -> "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) NeteaseMusic/3.1.10.5100"
+                    mobileProfile -> "NeteaseMusic/9.1.20 CFNetwork/1496.0.7 Darwin/23.5.0"
+                    else -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
                 },
             )
             connection.setRequestProperty("Referer", "https://music.163.com/")

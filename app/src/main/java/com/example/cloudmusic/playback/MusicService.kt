@@ -405,6 +405,7 @@ class MusicService : MediaSessionService() {
                 }
                 val skippedPrev = scrobbleTracker.onTrackChanged(songId, dur, player.isPlaying)
                 if (!completedPrev) dispatchScrobble(skippedPrev)
+                if (songId > 0L) dispatchStartPlay(songId)
 
                 val mTitle = mediaItem?.mediaMetadata?.title?.toString().orEmpty()
                 val mArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
@@ -888,6 +889,15 @@ class MusicService : MediaSessionService() {
             }
         }
         return item.mediaMetadata.extras?.getLong("cloud_id", 0L)?.takeIf { it > 0L } ?: 0L
+    }
+
+    private fun dispatchStartPlay(songId: Long) {
+        if (songId <= 0L) return
+        scrobbleScope.launch {
+            runCatching {
+                netEaseRepository.reportStartPlay(songId = songId)
+            }
+        }
     }
 
     private fun dispatchScrobble(payload: ScrobblePayload?) {

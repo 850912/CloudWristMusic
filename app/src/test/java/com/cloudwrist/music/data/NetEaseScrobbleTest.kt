@@ -9,7 +9,15 @@ import org.junit.Test
 
 class NetEaseScrobbleTest {
     @Test
-    fun buildScrobbleLogsJsonProducesValidNetEaseWeblogPayload() {
+    fun buildStartPlayAndScrobbleLogsJsonProduceValidClientLogPayloads() {
+        val startRaw = NetEaseDirectRepository.buildStartPlayLogsJson(
+            songId = 186016L,
+            sourceId = 3778678L,
+        )
+        assertEquals(
+            "[{\"action\":\"startplay\",\"json\":{\"id\":186016,\"type\":\"song\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
+            startRaw,
+        )
         val raw = NetEaseDirectRepository.buildScrobbleLogsJson(
             songId = 186016L,
             playedSeconds = 215L,
@@ -17,7 +25,7 @@ class NetEaseScrobbleTest {
             completed = true,
         )
         assertEquals(
-            "[{\"action\":\"play\",\"json\":{\"download\":0,\"end\":\"playend\",\"id\":186016,\"sourceId\":\"3778678\",\"time\":215,\"type\":\"song\",\"wifi\":0,\"source\":\"list\"}}]",
+            "[{\"action\":\"play\",\"json\":{\"download\":0,\"end\":\"playend\",\"id\":186016,\"sourceId\":3778678,\"time\":215,\"type\":\"song\",\"wifi\":0,\"source\":\"list\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
             raw,
         )
     }
