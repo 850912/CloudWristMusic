@@ -86,6 +86,25 @@
 
 ---
 
+## 第三方开源声明
+
+本项目在构建与运行过程中使用了以下优秀的第三方开源组件与资源，完整声明与协议详情见 [OPEN_SOURCE.md](OPEN_SOURCE.md)：
+
+| 组件 / 项目 | 版本 / 路径 | 用途 | 开源协议 |
+| --- | --- | --- | --- |
+| **AndroidX / Jetpack Compose / Wear Compose / Media3** | BOM `2026.06.01` / `1.7.2` / `1.8.0` | 双端 UI 框架、表冠交互与音视频播放 | Apache-2.0 |
+| **Kotlin & Compose Compiler** | `2.4.0` | 开发语言与 Compose 编译器 | Apache-2.0 |
+| **Material Components for Android** | `1.13.0` | 莫奈动态取色与 Material 视觉组件 | Apache-2.0 |
+| **Guava for Android** | `33.7.2-android` | 异步与集合工具库 | Apache-2.0 |
+| **[AndroidLiquidGlass (`backdrop`)](https://github.com/Kyant0/AndroidLiquidGlass)** | `2.0.1` | 手机端液态玻璃背景渲染 | Apache-2.0 |
+| **[cnwearoverlay](https://github.com/Star-ZER0/cnwearoverlay)** | `1.3.1` | 国产全智能手表（小米 / OPPO / 华为）Wear Compose 与表冠触觉适配 | Apache-2.0 |
+| **[Shizuku API](https://github.com/RikkaApps/Shizuku-API)** | `13.1.5` | Shizuku 权限桥接与媒体控制辅助 | MIT |
+| **[OpenCC](https://github.com/BYVoid/OpenCC)** | `TSCharacters.txt` | 繁体转简体字符词表 | Apache-2.0 |
+| **[JUnit 4](https://github.com/junit-team/junit4)** | `4.13.2`（仅测试） | 本地单元测试框架 | EPL-1.0 |
+| **HarmonyOS Sans SC** | `harmonyos_sans_sc_regular.ttf` | 应用界面与歌词海报字体（版权归华为所有，免费使用） | HarmonyOS Sans 字体许可 |
+
+---
+
 ## 开源协议
 
 本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 协议开源。
