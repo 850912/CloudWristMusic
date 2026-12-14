@@ -36,6 +36,13 @@ import com.cloudwrist.music.playback.EqPreset
 import com.cloudwrist.music.playback.QueueEntry
 import com.cloudwrist.music.playback.SleepTimerState
 import kotlinx.coroutines.CancellationException
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun SleepTimerPage(
@@ -342,6 +349,14 @@ internal fun formatSpeedLabel(speed: Float): String = when {
     else -> "%.2fx".format(speed)
 }
 
+private enum class CommentTab(val label: String) {
+    ALL("全部"),
+    HOT("热评"),
+    RECENT("最新"),
+}
+
+private val WATCH_QUICK_COMMENTS = listOf("好听", "单曲循环中", "太有感觉了", "前奏绝了")
+
 @Composable
 internal fun NetEaseCommentsPage(
     songId: Long?,
@@ -352,11 +367,27 @@ internal fun NetEaseCommentsPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberWatchHaptics()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isPhone = LocalIsPhone.current
+
     var resolvedSongId by remember(songId, songTitle, songArtist) { mutableLongStateOf(songId?.takeIf { it > 0L } ?: 0L) }
     var comments by remember(songId, songTitle, songArtist) { mutableStateOf<List<NetEaseComment>>(emptyList()) }
     var pendingLikeIds by remember(songId, songTitle, songArtist) { mutableStateOf<Set<Long>>(emptySet()) }
     var loading by remember(songId, songTitle, songArtist) { mutableStateOf(true) }
     var error by remember(songId, songTitle, songArtist) { mutableStateOf<String?>(null) }
+    var selectedTab by remember(songId, songTitle, songArtist) { mutableStateOf(CommentTab.ALL) }
+    var composingOnWatch by remember(songId, songTitle) { mutableStateOf(false) }
+    var composeFocusNonce by remember { mutableIntStateOf(0) }
+    val watchInputFocus = remember { FocusRequester() }
+
+    LaunchedEffect(composeFocusNonce) {
+        if (!isPhone && composingOnWatch && composeFocusNonce > 0) {
+            delay(220)
+            runCatching { watchInputFocus.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     LaunchedEffect(songId, songTitle, songArtist) {
         loading = true
@@ -372,7 +403,7 @@ internal fun NetEaseCommentsPage(
             if (resolvedId <= 0L) {
                 error = "未在网易云匹配到该歌曲的评论"
             } else {
-                comments = repository.fetchSongComments(resolvedId, limit = 25)
+                comments = repository.fetchSongComments(resolvedId, limit = 30)
                 if (comments.isEmpty()) error = "暂无歌曲评论"
             }
         } catch (e: CancellationException) {
@@ -387,8 +418,8 @@ internal fun NetEaseCommentsPage(
     var draftComment by remember(songId, songTitle) { mutableStateOf("") }
     var postingComment by remember(songId, songTitle) { mutableStateOf(false) }
 
-    fun submitComment() {
-        val text = draftComment.trim()
+    fun submitComment(overrideText: String? = null) {
+        val text = (overrideText ?: draftComment).trim()
         if (text.isBlank() || postingComment || resolvedSongId <= 0L) return
         if (!repository.isLoggedIn) {
             Toast.makeText(context, "请先登录网易云账号后再发表评论", Toast.LENGTH_SHORT).show()
@@ -399,9 +430,14 @@ internal fun NetEaseCommentsPage(
             val posted = repository.postSongComment(resolvedSongId, text)
             postingComment = false
             if (posted != null) {
-                draftComment = ""
+                if (overrideText == null) draftComment = ""
                 comments = listOf(posted) + comments
                 error = null
+                if (!isPhone) {
+                    composingOnWatch = false
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                }
                 Toast.makeText(context, "评论已发表", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "发表评论失败，请检查网络或登录状态", Toast.LENGTH_SHORT).show()
@@ -409,9 +445,19 @@ internal fun NetEaseCommentsPage(
         }
     }
 
-    val isPhone = LocalIsPhone.current
-    WatchList(compact = !isPhone) { spec ->
-        item { WatchPageHeader("热门评论", SurfaceTransformation(spec)) }
+    val displayedComments = remember(comments, selectedTab) {
+        when (selectedTab) {
+            CommentTab.ALL -> comments
+            CommentTab.HOT -> comments.filter { it.isHot }.ifEmpty { comments }
+            CommentTab.RECENT -> comments.filter { !it.isHot }.ifEmpty { comments }
+        }
+    }
+
+    WatchList(
+        compact = !isPhone,
+        rotaryActive = isPhone || !composingOnWatch,
+    ) { spec ->
+        item { WatchPageHeader("网易云评论", SurfaceTransformation(spec)) }
         item {
             Text(
                 songTitle,
@@ -423,59 +469,229 @@ internal fun NetEaseCommentsPage(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
             )
         }
-        if (isPhone && resolvedSongId > 0L) {
+        if (resolvedSongId > 0L) {
+            if (isPhone) {
+                item {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(21.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(21.dp))
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            BasicTextField(
+                                value = draftComment,
+                                onValueChange = { if (it.length <= 140) draftComment = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { submitComment() }),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                decorationBox = { field ->
+                                    if (draftComment.isBlank()) {
+                                        Text("写一条云村评论…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    field()
+                                },
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                )
+                                .clickable(enabled = draftComment.isNotBlank() && !postingComment) { submitComment() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Send,
+                                "发表评论",
+                                Modifier.size(18.dp),
+                                tint = if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Watch-friendly composer: 1-tap toggle input (IME-safe) + quick comment chips
+                item {
+                    if (composingOnWatch) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    BasicTextField(
+                                        value = draftComment,
+                                        onValueChange = { if (it.length <= 140) draftComment = it },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(watchInputFocus),
+                                        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(onSend = { submitComment() }),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        decorationBox = { field ->
+                                            if (draftComment.isBlank()) {
+                                                Text("输入评论…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            field()
+                                        },
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        )
+                                        .clickable(enabled = draftComment.isNotBlank() && !postingComment) {
+                                            haptics.tap()
+                                            submitComment()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Send,
+                                        "发送",
+                                        Modifier.size(16.dp),
+                                        tint = if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .clickable {
+                                            haptics.tap()
+                                            composingOnWatch = false
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Close, "收起", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable {
+                                    haptics.tap()
+                                    if (!repository.isLoggedIn) {
+                                        Toast.makeText(context, "请先登录网易云账号后再发表评论", Toast.LENGTH_SHORT).show()
+                                        return@clickable
+                                    }
+                                    composingOnWatch = true
+                                    composeFocusNonce++
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Rounded.Edit, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(6.dp))
+                            Text("写一条云村评论…", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        WATCH_QUICK_COMMENTS.forEach { preset ->
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !postingComment) {
+                                        haptics.tap()
+                                        submitComment(overrideText = preset)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(preset, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!loading && error == null && comments.isNotEmpty()) {
             item {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(21.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(21.dp))
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        BasicTextField(
-                            value = draftComment,
-                            onValueChange = { if (it.length <= 140) draftComment = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { submitComment() }),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            decorationBox = { field ->
-                                if (draftComment.isBlank()) {
-                                    Text("写一条云村评论…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                field()
-                            },
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    CommentTab.entries.forEach { tab ->
+                        val active = tab == selectedTab
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(if (isPhone) 32.dp else 28.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer,
+                                )
+                                .clickable {
+                                    haptics.tap()
+                                    selectedTab = tab
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                tab.label,
+                                fontSize = if (isPhone) 12.sp else 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
-                            .clickable(enabled = draftComment.isNotBlank() && !postingComment) { submitComment() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.Send,
-                            "发表评论",
-                            Modifier.size(18.dp),
-                            tint = if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        }
                     }
                 }
             }
@@ -497,13 +713,13 @@ internal fun NetEaseCommentsPage(
                 )
             }
         } else {
-            items(comments, key = { it.commentId }) { c ->
+            items(displayedComments, key = { it.commentId }) { c ->
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = if (isPhone) 12.dp else 10.dp, vertical = if (isPhone) 10.dp else 8.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Row(
@@ -521,7 +737,7 @@ internal fun NetEaseCommentsPage(
                                     .background(MaterialTheme.colorScheme.primaryContainer)
                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                         }
                         Text(
                             c.userName,
@@ -573,13 +789,13 @@ internal fun NetEaseCommentsPage(
                                         }
                                     }
                                 }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                .padding(horizontal = if (isPhone) 7.dp else 9.dp, vertical = if (isPhone) 3.dp else 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 if (c.liked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
                                 if (c.liked) "取消点赞" else "点赞评论",
-                                Modifier.size(12.dp),
+                                Modifier.size(if (isPhone) 12.dp else 13.dp),
                                 tint = if (c.liked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             if (c.likedCount > 0) {
@@ -596,7 +812,7 @@ internal fun NetEaseCommentsPage(
                     Text(
                         c.content,
                         fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        lineHeight = if (isPhone) 18.sp else 16.sp,
                         color = Color.White.copy(alpha = 0.94f),
                     )
                     if (c.timeStr.isNotBlank()) {
