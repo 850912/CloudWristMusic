@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="account.xml" />
+        <exclude domain="sharedpref" path="netease_direct.xml" />
+        <exclude domain="sharedpref" path="saved_lyrics.xml" />
+        <exclude domain="file" path="lyrics" />
+        <exclude domain="file" path="artwork_cache" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="account.xml" />
+        <exclude domain="sharedpref" path="netease_direct.xml" />
+        <exclude domain="sharedpref" path="saved_lyrics.xml" />
+        <exclude domain="file" path="lyrics" />
+        <exclude domain="file" path="artwork_cache" />
+    </device-transfer>
+</data-extraction-rules>

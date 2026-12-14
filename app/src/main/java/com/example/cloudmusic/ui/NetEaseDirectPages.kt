@@ -1,0 +1,2072 @@
+package com.cloudwrist.music.ui
+
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.foundation.lazy.itemsIndexed
+import androidx.wear.compose.material3.*
+import androidx.wear.compose.material3.lazy.transformedHeight
+import com.cloudwrist.music.data.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun NetEaseQrLoginPage(
+    repository: NetEaseDirectRepository,
+    onLoggedIn: () -> Unit,
+    onSwitchToPhoneLogin: (() -> Unit)? = null,
+) {
+    KeepScreenOn(enabled = true)
+    var refreshNonce by remember { mutableIntStateOf(0) }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var statusText by remember { mutableStateOf("正在生成登录二维码…") }
+    var expiredOrFailed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(refreshNonce) {
+        expiredOrFailed = false
+        qrBitmap = null
+        statusText = "正在生成登录二维码…"
+        val unikey = repository.createQrKey()
+        if (unikey.isNullOrBlank()) {
+            statusText = "无法连接网易云，请检查手表网络"
+            expiredOrFailed = true
+            return@LaunchedEffect
+        }
+        val url = repository.qrUrl(unikey)
+        val bitmap = withContext(Dispatchers.Default) { QrCodeBitmap.encode(url, quietZone = 4) }
+        if (bitmap == null) {
+            statusText = "二维码生成失败"
+            expiredOrFailed = true
+            return@LaunchedEffect
+        }
+        qrBitmap = bitmap
+        statusText = "请用网易云音乐扫码"
+        while (true) {
+            delay(2_400)
+            val check = repository.checkQrLogin(unikey)
+            when (check.status) {
+                NetEaseQrStatus.WAITING -> statusText = "请用网易云音乐扫码"
+                NetEaseQrStatus.CONFIRMING -> statusText = "已扫码，请在手机确认"
+                NetEaseQrStatus.AUTHORIZED -> {
+                    statusText = check.message.ifBlank { "登录成功" }
+                    delay(450)
+                    onLoggedIn()
+                    return@LaunchedEffect
+                }
+                NetEaseQrStatus.EXPIRED -> {
+                    statusText = "二维码已过期，点击刷新"
+                    expiredOrFailed = true
+                    return@LaunchedEffect
+                }
+                NetEaseQrStatus.ERROR -> {
+                    statusText = check.message.ifBlank { "网络波动，正在重试…" }
+                }
+            }
+        }
+    }
+
+    val isPhone = LocalIsPhone.current
+    val phoneBack = LocalPhoneBack.current
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .then(if (isPhone) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        val qrSize = minOf(minOf(maxWidth, maxHeight) * 0.54f, 240.dp)
+        if (isPhone && phoneBack != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = 10.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
+                    .clickable(role = Role.Button, onClick = phoneBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Color.White)
+            }
+        }
+        Text(
+            "网易云扫码登录",
+            fontSize = if (isPhone) 18.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = if (isPhone) 18.dp else 14.dp),
+        )
+        Box(
+            modifier = Modifier.size(qrSize),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = qrBitmap
+            if (bmp != null) {
+                val qrImage = remember(bmp) { bmp.asImageBitmap() }
+                Image(
+                    bitmap = qrImage,
+                    contentDescription = "网易云登录二维码",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White)
+                        .padding(5.dp),
+                    filterQuality = FilterQuality.None,
+                )
+                if (expiredOrFailed) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.68f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconControl(Icons.Rounded.Refresh, "刷新二维码", { refreshNonce++ }, primary = true)
+                    }
+                }
+            } else if (!expiredOrFailed) {
+                CircularProgressIndicator(modifier = Modifier.size(32.dp))
+            } else {
+                IconControl(Icons.Rounded.Refresh, "刷新二维码", { refreshNonce++ }, primary = true)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (isPhone) 24.dp else 14.dp, start = 20.dp, end = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                statusText,
+                fontSize = if (isPhone) 13.sp else 11.sp,
+                lineHeight = if (isPhone) 18.sp else 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (isPhone && onSwitchToPhoneLogin != null) {
+                Spacer(Modifier.height(12.dp))
+                FilledTonalButton(
+                    onClick = onSwitchToPhoneLogin,
+                    modifier = Modifier.height(40.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                ) {
+                    Icon(Icons.Rounded.Sms, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("改用手机验证码登录", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NetEasePhoneLoginPage(
+    repository: NetEaseDirectRepository,
+    onLoggedIn: () -> Unit,
+    onSwitchToQrLogin: () -> Unit,
+) {
+    val isPhone = LocalIsPhone.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val codeFocusRequester = remember { FocusRequester() }
+    val countryCodes = remember { listOf("86", "852", "853", "886", "65", "1") }
+
+    var countryCodeIndex by rememberSaveable { mutableIntStateOf(0) }
+    var phone by rememberSaveable { mutableStateOf("") }
+    var captcha by rememberSaveable { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var loggingIn by remember { mutableStateOf(false) }
+    var countdown by remember { mutableIntStateOf(0) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var riskBlocked by remember { mutableStateOf(false) }
+    var showCookieLogin by rememberSaveable { mutableStateOf(false) }
+    var cookieInput by rememberSaveable { mutableStateOf("") }
+
+    val countryCode = countryCodes[countryCodeIndex % countryCodes.size]
+
+    LaunchedEffect(countdown) {
+        if (countdown > 0) {
+            delay(1_000)
+            countdown -= 1
+        }
+    }
+
+    fun requestSmsCode() {
+        if (sending || countdown > 0) return
+        val cleanPhone = NetEaseDirectRepository.normalizePhoneNumber(phone)
+        if (cleanPhone.length < 6) {
+            statusMessage = "请输入正确的手机号"
+            statusIsError = true
+            return
+        }
+        scope.launch {
+            sending = true
+            statusMessage = null
+            riskBlocked = false
+            val res = repository.sendSmsCaptcha(cleanPhone, countryCode)
+            sending = false
+            statusMessage = res.message
+            statusIsError = !res.success
+            riskBlocked = res.riskBlocked
+            if (res.success) {
+                countdown = 60
+                runCatching { codeFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    fun submitLogin() {
+        if (loggingIn) return
+        val cleanPhone = NetEaseDirectRepository.normalizePhoneNumber(phone)
+        val cleanCaptcha = captcha.filter { it.isDigit() }
+        if (cleanPhone.length < 6) {
+            statusMessage = "请输入正确的手机号"
+            statusIsError = true
+            return
+        }
+        if (cleanCaptcha.length < 4) {
+            statusMessage = "请输入短信验证码"
+            statusIsError = true
+            return
+        }
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        scope.launch {
+            loggingIn = true
+            statusMessage = "正在验证登录…"
+            statusIsError = false
+            riskBlocked = false
+            val res = repository.loginWithPhoneCaptcha(cleanPhone, cleanCaptcha, countryCode)
+            loggingIn = false
+            statusMessage = res.message
+            statusIsError = !res.success
+            riskBlocked = res.riskBlocked
+            if (res.success) {
+                delay(350)
+                onLoggedIn()
+            }
+        }
+    }
+
+    WatchList(compact = !isPhone) { spec ->
+        item { WatchPageHeader("手机验证码登录", SurfaceTransformation(spec)) }
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.90f))
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                        RoundedCornerShape(22.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = if (isPhone) 12.dp else 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
+                        .clickable(role = Role.Button) { countryCodeIndex = (countryCodeIndex + 1) % countryCodes.size }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "+$countryCode",
+                        fontSize = if (isPhone) 13.sp else 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (phone.isEmpty()) {
+                        Text(
+                            "输入手机号",
+                            fontSize = if (isPhone) 15.sp else 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        )
+                    }
+                    BasicTextField(
+                        value = phone,
+                        onValueChange = { next -> phone = next.filter { it.isDigit() || it == ' ' || it == '-' }.take(18) },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            color = Color.White,
+                            fontSize = if (isPhone) 15.sp else 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Phone,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { runCatching { codeFocusRequester.requestFocus() } },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (phone.isNotEmpty()) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        "清空手机号",
+                        Modifier
+                            .size(18.dp)
+                            .clickable(role = Role.Button) { phone = "" },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.90f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                            RoundedCornerShape(22.dp),
+                        )
+                        .padding(horizontal = 12.dp, vertical = if (isPhone) 12.dp else 9.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (captcha.isEmpty()) {
+                        Text(
+                            "短信验证码",
+                            fontSize = if (isPhone) 15.sp else 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        )
+                    }
+                    BasicTextField(
+                        value = captcha,
+                        onValueChange = { next -> captcha = next.filter { it.isDigit() }.take(8) },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            color = Color.White,
+                            fontSize = if (isPhone) 15.sp else 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(codeFocusRequester),
+                    )
+                }
+                FilledTonalButton(
+                    onClick = ::requestSmsCode,
+                    enabled = !sending && countdown == 0,
+                    modifier = Modifier.height(if (isPhone) 46.dp else 40.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    contentPadding = PaddingValues(horizontal = if (isPhone) 14.dp else 10.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                ) {
+                    when {
+                        sending -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        countdown > 0 -> Text("${countdown}s", fontSize = if (isPhone) 13.sp else 11.sp, fontWeight = FontWeight.Bold)
+                        else -> Text("获取验证码", fontSize = if (isPhone) 13.sp else 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+        }
+        val msg = statusMessage
+        if (!msg.isNullOrBlank()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (statusIsError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        msg,
+                        fontSize = if (isPhone) 13.sp else 11.sp,
+                        lineHeight = if (isPhone) 18.sp else 14.sp,
+                        color = if (statusIsError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        item {
+            FilledTonalButton(
+                onClick = ::submitLogin,
+                enabled = !loggingIn && phone.filter { it.isDigit() }.length >= 6 && captcha.filter { it.isDigit() }.length >= 4,
+                modifier = Modifier.fillMaxWidth().height(if (isPhone) 50.dp else 44.dp),
+                shape = RoundedCornerShape(26.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                if (loggingIn) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在登录…", fontSize = if (isPhone) 15.sp else 13.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.AutoMirrored.Rounded.Login, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("验证码登录", fontSize = if (isPhone) 15.sp else 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        item {
+            MenuRow(
+                icon = Icons.Rounded.QrCodeScanner,
+                title = if (riskBlocked) "改用扫码登录（推荐）" else "改用扫码登录",
+                subtitle = "使用另一台设备的网易云音乐扫码",
+                click = onSwitchToQrLogin,
+                selected = riskBlocked,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            MenuRow(
+                icon = Icons.Rounded.Key,
+                title = "使用 Cookie (MUSIC_U) 登录",
+                subtitle = if (riskBlocked) "风控时的备用直连方式" else "粘贴 MUSIC_U 凭证直接登录",
+                click = { showCookieLogin = !showCookieLogin },
+                selected = showCookieLogin,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        if (showCookieLogin || riskBlocked) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.90f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        if (cookieInput.isEmpty()) {
+                            Text(
+                                "粘贴 MUSIC_U=... 或完整 Cookie",
+                                fontSize = if (isPhone) 13.sp else 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            )
+                        }
+                        BasicTextField(
+                            value = cookieInput,
+                            onValueChange = { cookieInput = it.take(4096) },
+                            maxLines = 3,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = Color.White,
+                                fontSize = if (isPhone) 13.sp else 11.sp,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            if (loggingIn) return@FilledTonalButton
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            scope.launch {
+                                loggingIn = true
+                                statusMessage = "正在验证 Cookie…"
+                                statusIsError = false
+                                val res = repository.loginWithCookie(cookieInput)
+                                loggingIn = false
+                                statusMessage = res.message
+                                statusIsError = !res.success
+                                if (res.success) {
+                                    delay(350)
+                                    onLoggedIn()
+                                }
+                            }
+                        },
+                        enabled = !loggingIn && cookieInput.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().height(if (isPhone) 44.dp else 38.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Text("使用 Cookie 登录", fontSize = if (isPhone) 14.sp else 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NetEaseDirectRootPage(
+    repository: NetEaseDirectRepository,
+    downloadRepository: NetEaseDownloadRepository,
+    watchNetEaseCount: Int,
+    onOpenQrLogin: () -> Unit,
+    onOpenPhoneLogin: () -> Unit,
+    onOpenDaily: () -> Unit,
+    onOpenHeartbeat: () -> Unit,
+    onOpenToplists: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenPlaylist: (NetEasePlaylist) -> Unit,
+    onOpenSearch: (String) -> Unit,
+    onSwitchToLocal: () -> Unit,
+    onSwitchToRemoteSync: () -> Unit,
+    pageVisible: Boolean = true,
+) {
+    val account by repository.account.collectAsStateWithLifecycle()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+    val quality by repository.quality.collectAsStateWithLifecycle()
+    val downloadedTracks by downloadRepository.tracks.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+
+    var playlists by remember { mutableStateOf<List<NetEasePlaylist>>(emptyList()) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun loadPlaylists() {
+        scope.launch {
+            loading = true
+            errorMessage = null
+            try {
+                repository.refreshAccount()
+                playlists = repository.fetchPlaylists()
+                if (playlists.isEmpty()) errorMessage = "未获取到歌单，请检查网络"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                errorMessage = "加载失败，请重试"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(account?.uid) {
+        if (account != null && playlists.isEmpty()) loadPlaylists()
+    }
+
+    val isPhone = LocalIsPhone.current
+    if (account == null) {
+        WatchList(edgeButton = {
+            if (isPhone) {
+                FilledTonalButton(
+                    onClick = onOpenPhoneLogin,
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(48.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.Sms, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("手机验证码登录", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                EdgeButton(onClick = onOpenQrLogin) {
+                    Icon(Icons.Rounded.QrCodeScanner, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("扫码登录", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }) { spec ->
+            item { WatchPageHeader("网易云音乐", SurfaceTransformation(spec)) }
+            item {
+                if (isPhone) {
+                    PhoneSourceSegmentedBar(
+                        isNetEase = true,
+                        onSelectLocal = onSwitchToLocal,
+                        onSelectNetEase = {},
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                } else {
+                    SourceModeTogglePill(
+                        isNetEase = true,
+                        label = "网易云音乐",
+                        subtitle = "点击切到本地音乐",
+                        liveDot = false,
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                        onClick = onSwitchToLocal,
+                    )
+                }
+            }
+            item {
+                MenuRow(
+                    icon = if (isPhone) Icons.Rounded.Sms else Icons.Rounded.Sms,
+                    title = "手机验证码登录",
+                    subtitle = "手机号 + 短信验证码直连登录",
+                    click = onOpenPhoneLogin,
+                    selected = isPhone,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            if (isPhone) {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.QrCodeScanner,
+                        title = "扫码登录",
+                        subtitle = "用另一台设备扫码登录",
+                        click = onOpenQrLogin,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
+            item {
+                MenuRow(
+                    Icons.Rounded.Leaderboard,
+                    "网易云音乐榜",
+                    "飙升榜 · 热歌榜 · 新歌榜",
+                    onOpenToplists,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            if (downloadedTracks.isNotEmpty() || watchNetEaseCount > 0) {
+                item {
+                    val totalOffline = downloadedTracks.size + watchNetEaseCount
+                    MenuRow(
+                        Icons.Rounded.DownloadDone,
+                        "已下载与手表网易云",
+                        "$totalOffline 首离线可播",
+                            onOpenDownloads,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Rounded.Cloud, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (isPhone) "网易云直连与离线下载" else "纯手表端直连与离线下载",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (isPhone) "登录后可直接听歌单、每日推荐并离线缓存歌曲，听歌自动累计网易云听歌时长。"
+                        else "扫码登录后可直接听歌单、每日推荐并下载歌曲到手表，离线也能在本播放器播放。",
+                        fontSize = if (isPhone) 12.sp else 11.sp,
+                        lineHeight = if (isPhone) 18.sp else 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            if (!isPhone) {
+                item {
+                    MenuRow(
+                        Icons.Rounded.Watch,
+                        "手表应用联动",
+                        "同步控制官方网易云会话",
+                        onSwitchToRemoteSync,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var searchFocusNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible && searchQuery.isBlank()) {
+            searching = false
+        }
+    }
+
+    WatchList(compact = !isPhone, scrollToTopKey = searchFocusNonce, scrollToItemIndex = if (isPhone) 0 else 4, rotaryActive = pageVisible && !searching) { spec ->
+        item {
+            WatchPageHeader(
+                title = account?.nickname ?: "网易云音乐",
+                transformation = SurfaceTransformation(spec),
+                action = ::loadPlaylists,
+            )
+        }
+        item {
+            if (isPhone) {
+                PhoneSourceSegmentedBar(
+                    isNetEase = true,
+                    onSelectLocal = onSwitchToLocal,
+                    onSelectNetEase = {},
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            } else {
+                SourceModeTogglePill(
+                    isNetEase = true,
+                    label = "网易云音乐",
+                    subtitle = "点击切到本地音乐",
+                    liveDot = true,
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                    onClick = onSwitchToLocal,
+                )
+            }
+        }
+        // Heartbeat Mode (心动模式)
+        item {
+            SurfaceButton(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).transformedHeight(this, spec),
+                selected = true,
+                click = onOpenHeartbeat,
+                transformation = SurfaceTransformation(spec),
+            ) {
+                Icon(
+                    Icons.Rounded.Favorite,
+                    null,
+                    Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(
+                        "心动模式",
+                        fontSize = if (isPhone) 14.sp else 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (isPhone) "根据红心喜好智能推送歌曲" else "根据喜好智能推送",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    "进入心动模式",
+                    Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        // Compact 2x2 quick-action pills so playlists appear immediately on screen 1-2!
+        item {
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NetEaseQuickPill(
+                        icon = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
+                        label = if (searching) "收起" else "搜索",
+                        active = searching,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val next = !searching
+                            searching = next
+                            if (next) {
+                                searchFocusNonce++
+                            } else {
+                                searchQuery = ""
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            }
+                        },
+                    )
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "日推",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenDaily,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Leaderboard,
+                        label = "音乐榜",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenToplists,
+                    )
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Person,
+                        label = "主页",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenProfile,
+                    )
+                }
+            }
+        }
+        // Expandable search bar (only mounted when user explicitly taps 搜索)
+        item {
+            val reduced = LocalReducedMotion.current
+            val searchFocus = remember { FocusRequester() }
+            LaunchedEffect(searchFocusNonce) {
+                if (searchFocusNonce > 0 && searching && pageVisible) {
+                    delay(220)
+                    if (searching && pageVisible) {
+                        runCatching {
+                            searchFocus.requestFocus()
+                            keyboardController?.show()
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = searching,
+                enter = fadeIn(tween(if (reduced) 0 else 200, easing = FastOutSlowInEasing)) +
+                    expandVertically(if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 340f)),
+                exit = fadeOut(tween(if (reduced) 0 else 160, easing = FastOutSlowInEasing)) +
+                    shrinkVertically(if (reduced) snap() else spring(dampingRatio = 0.90f, stiffness = 380f)),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), RoundedCornerShape(22.dp)),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (pageVisible) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
+                                        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = {
+                                            if (searchQuery.isNotBlank()) {
+                                                focusManager.clearFocus(force = true)
+                                                keyboardController?.hide()
+                                                onOpenSearch(searchQuery.trim())
+                                            }
+                                        }),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        decorationBox = { field ->
+                                            if (searchQuery.isBlank()) {
+                                                Text("搜歌名或歌手", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            field()
+                                        },
+                                    )
+                                }
+                                if (searchQuery.isNotEmpty()) {
+                                    Box(
+                                        Modifier.size(24.dp).clip(CircleShape).clickable { searchQuery = "" },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Clear, "清空", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                searchQuery.ifBlank { "搜歌名或歌手" },
+                                fontSize = if (searchQuery.isBlank()) 11.sp else 13.sp,
+                                color = if (searchQuery.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                        }
+                    }
+                    IconControl(
+                        Icons.Rounded.Search,
+                        "在线搜索",
+                        {
+                            if (searchQuery.isNotBlank()) {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                onOpenSearch(searchQuery.trim())
+                            }
+                        },
+                        primary = searchQuery.isNotBlank(),
+                    )
+                }
+            }
+        }
+        // Playlists front and center!
+        if (loading && playlists.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        } else if (errorMessage != null && playlists.isEmpty()) {
+            item {
+                Text(
+                    errorMessage.orEmpty(),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                )
+            }
+        } else {
+            items(playlists, key = { it.id }) { playlist ->
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).transformedHeight(this, spec),
+                    click = { onOpenPlaylist(playlist) },
+                    songRow = true,
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    val cover = rememberNetEaseCover(playlist.coverUrl)
+                    NetEaseThumb(cover, playlist.name, Modifier.size(38.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(playlist.name, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${playlist.trackCount} 首", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        // Secondary management actions placed cleanly below playlists
+        item {
+            val totalBytes = remember(downloadedTracks) { downloadRepository.totalDownloadedBytes() }
+            val dlSubtitle = when {
+                downloadedTracks.isNotEmpty() && watchNetEaseCount > 0 ->
+                    "本机 ${downloadedTracks.size} 首 · 手表网易云 $watchNetEaseCount 首"
+                downloadedTracks.isNotEmpty() ->
+                    "${downloadedTracks.size} 首 · ${formatBytes(totalBytes)}"
+                watchNetEaseCount > 0 ->
+                    "手表网易云已发现 $watchNetEaseCount 首"
+                else -> "含本机下载与手表网易云"
+            }
+            MenuRow(
+                Icons.Rounded.DownloadDone,
+                "已下载歌曲",
+                dlSubtitle,
+                onOpenDownloads,
+                selected = downloadedTracks.isNotEmpty() || watchNetEaseCount > 0,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            MenuRow(
+                Icons.Rounded.GraphicEq,
+                "在线与下载音质",
+                quality.label,
+                { repository.setQuality(quality.next()) },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            MenuRow(
+                Icons.Rounded.Watch,
+                "手表应用联动",
+                "同步控制官方网易云会话",
+                onSwitchToRemoteSync,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            MenuRow(
+                Icons.AutoMirrored.Rounded.Logout,
+                "退出网易云账号",
+                account?.nickname.orEmpty(),
+                {
+                    repository.logout()
+                    playlists = emptyList()
+                },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NetEaseQuickPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val haptics = rememberWatchHaptics()
+    FilledTonalButton(
+        onClick = {
+            haptics.tap()
+            onClick()
+        },
+        modifier = modifier.height(42.dp),
+        shape = RoundedCornerShape(21.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
+            contentColor = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+        ),
+    ) {
+        Icon(
+            icon,
+            null,
+            Modifier.size(16.dp),
+            tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun NetEaseTrackListPage(
+    title: String,
+    loader: suspend () -> List<NetEaseTrack>,
+    emptyMessage: String,
+    repository: NetEaseDirectRepository,
+    downloadRepository: NetEaseDownloadRepository,
+    lyricsRepository: LyricsRepository,
+    activeNetEaseSongId: Long?,
+    onPlayTrack: (NetEaseTrack, List<NetEaseTrack>) -> Unit,
+    onDownloadsChanged: () -> Unit,
+    onPlayNext: ((NetEaseTrack) -> Unit)? = null,
+    loadMore: (suspend (Int) -> List<NetEaseTrack>)? = null,
+    progressiveLoader: (suspend ((List<NetEaseTrack>, Int) -> Unit) -> List<NetEaseTrack>)? = null,
+) {
+    val downloadStatuses by downloadRepository.statuses.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val dlQuality = LocalUiCustomization.current.downloadQuality
+    val haptics = rememberWatchHaptics()
+    var tracks by remember { mutableStateOf<List<NetEaseTrack>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember(title, loadMore) { mutableStateOf(loadMore != null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var expectedTotal by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(title) {
+        loading = true
+        errorMessage = null
+        expectedTotal = 0
+        try {
+            tracks = if (progressiveLoader != null) {
+                progressiveLoader { partial, total ->
+                    tracks = partial
+                    expectedTotal = total
+                }
+            } else {
+                loader()
+            }
+            if (tracks.isEmpty()) errorMessage = emptyMessage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (tracks.isEmpty()) errorMessage = "加载失败，请检查网络"
+        } finally {
+            loading = false
+        }
+    }
+
+    WatchList(compact = true) { spec ->
+        item { WatchPageHeader(title, SurfaceTransformation(spec)) }
+        if (tracks.isNotEmpty()) {
+            item {
+                val countLabel = if (loading && expectedTotal > tracks.size) {
+                    "正在加载全部歌曲 ${tracks.size} / $expectedTotal 首…"
+                } else {
+                    "共 ${tracks.size} 首"
+                }
+                Text(
+                    countLabel,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                )
+            }
+        }
+        if (loading && tracks.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        } else if (errorMessage != null && tracks.isEmpty()) {
+            item {
+                Text(
+                    errorMessage.orEmpty(),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                )
+            }
+        } else {
+            itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { _, track ->
+                val current = activeNetEaseSongId == track.id
+                val dlStatus = downloadStatuses[track.id] ?: DownloadStatus.NotDownloaded
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).transformedHeight(this, spec),
+                    selected = current,
+                    click = { onPlayTrack(track, tracks) },
+                    songRow = true,
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    val cover = rememberNetEaseCover(track.coverUrl)
+                    NetEaseThumb(cover, track.title, Modifier.size(38.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(
+                            track.title,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (current) MaterialTheme.colorScheme.primary else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when (dlStatus) {
+                                is DownloadStatus.Downloading -> "下载中 ${(dlStatus.progress * 100).toInt()}%"
+                                is DownloadStatus.Downloaded -> "${track.artist} · 已下载"
+                                is DownloadStatus.Failed -> dlStatus.reason
+                                DownloadStatus.NotDownloaded -> track.artist
+                            },
+                            fontSize = 10.sp,
+                            color = if (dlStatus is DownloadStatus.Failed) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (onPlayNext != null && !current) {
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    haptics.tap()
+                                    onPlayNext(track)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.PlaylistAdd, "下一首播放", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    TrackDownloadAction(
+                        status = dlStatus,
+                        playing = current,
+                        onDownload = {
+                            haptics.tap()
+                            scope.launch {
+                                val res = downloadRepository.downloadTrack(track, repository, lyricsRepository, dlQuality)
+                                if (res.isSuccess) onDownloadsChanged()
+                            }
+                        },
+                    )
+                }
+            }
+            if (loadMore != null && hasMore) {
+                item {
+                    SurfaceButton(
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        enabled = !loadingMore,
+                        click = {
+                            scope.launch {
+                                loadingMore = true
+                                try {
+                                    val extra = loadMore(tracks.size)
+                                    val existing = tracks.mapTo(HashSet()) { it.id }
+                                    val merged = extra.filter { it.id !in existing }
+                                    if (merged.isEmpty()) {
+                                        hasMore = false
+                                    } else {
+                                        tracks = tracks + merged
+                                    }
+                                } finally {
+                                    loadingMore = false
+                                }
+                            }
+                        },
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            if (loadingMore) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                            } else {
+                                Text("加载更多歌曲", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NetEaseHeartbeatPage(
+    repository: NetEaseDirectRepository,
+    downloadRepository: NetEaseDownloadRepository,
+    lyricsRepository: LyricsRepository,
+    activeNetEaseSongId: Long?,
+    initialSeedSongId: Long?,
+    onPlayTrack: (NetEaseTrack, List<NetEaseTrack>) -> Unit,
+    onDownloadsChanged: () -> Unit,
+) {
+    val downloadStatuses by downloadRepository.statuses.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val dlQuality = LocalUiCustomization.current.downloadQuality
+    val haptics = rememberWatchHaptics()
+    val isPhone = LocalIsPhone.current
+
+    var tracks by remember { mutableStateOf<List<NetEaseTrack>>(emptyList()) }
+    var sourceLabel by remember { mutableStateOf("正在根据喜好生成心动歌单…") }
+    var loading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun loadBatch(seedId: Long?) {
+        scope.launch {
+            loading = true
+            errorMessage = null
+            try {
+                val batch = repository.fetchHeartbeatTracks(seedSongId = seedId)
+                tracks = batch.tracks
+                sourceLabel = batch.sourceLabel
+                if (tracks.isEmpty()) {
+                    errorMessage = batch.sourceLabel
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (tracks.isEmpty()) errorMessage = "心动模式加载失败，请检查网络"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadBatch(initialSeedSongId)
+    }
+
+    WatchList(compact = !isPhone) { spec ->
+        item { WatchPageHeader("心动模式", SurfaceTransformation(spec), action = { loadBatch(null) }) }
+        item {
+            Text(
+                if (tracks.isNotEmpty()) "$sourceLabel · 共 ${tracks.size} 首" else sourceLabel,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            )
+        }
+        if (tracks.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Favorite,
+                        label = "立即播放",
+                        active = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onPlayTrack(tracks.first(), tracks) },
+                    )
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Refresh,
+                        label = if (loading) "刷新中…" else "换一批",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = { if (!loading) loadBatch(null) },
+                    )
+                }
+            }
+        }
+        if (loading && tracks.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        } else if (errorMessage != null && tracks.isEmpty()) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        errorMessage.orEmpty(),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Refresh,
+                        label = "重试",
+                        active = false,
+                        onClick = { loadBatch(null) },
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(tracks, key = { idx, t -> "hb_${t.id}_$idx" }) { _, track ->
+                val current = activeNetEaseSongId == track.id
+                val dlStatus = downloadStatuses[track.id] ?: DownloadStatus.NotDownloaded
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).transformedHeight(this, spec),
+                    selected = current,
+                    click = { onPlayTrack(track, tracks) },
+                    songRow = true,
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    val cover = rememberNetEaseCover(track.coverUrl)
+                    NetEaseThumb(cover, track.title, Modifier.size(38.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(
+                            track.title,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (current) MaterialTheme.colorScheme.primary else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when (dlStatus) {
+                                is DownloadStatus.Downloading -> "下载中 ${(dlStatus.progress * 100).toInt()}%"
+                                is DownloadStatus.Downloaded -> "${track.artist} · 已下载"
+                                is DownloadStatus.Failed -> dlStatus.reason
+                                DownloadStatus.NotDownloaded -> track.artist
+                            },
+                            fontSize = 10.sp,
+                            color = if (dlStatus is DownloadStatus.Failed) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TrackDownloadAction(
+                        status = dlStatus,
+                        playing = current,
+                        onDownload = {
+                            haptics.tap()
+                            scope.launch {
+                                val res = downloadRepository.downloadTrack(track, repository, lyricsRepository, dlQuality)
+                                if (res.isSuccess) onDownloadsChanged()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NetEaseDownloadsPage(
+    downloadRepository: NetEaseDownloadRepository,
+    watchNetEaseSongs: List<Song>,
+    activeNetEaseSongId: Long?,
+    activeLocalMediaId: String?,
+    onPlayTrack: (NetEaseTrack, List<NetEaseTrack>) -> Unit,
+    onPlayWatchSong: (Song, List<Song>) -> Unit,
+    onRescanWatch: () -> Unit,
+    onDownloadsChanged: () -> Unit,
+) {
+    val downloadedTracks by downloadRepository.tracks.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val haptics = rememberWatchHaptics()
+
+    WatchList(compact = true) { spec ->
+        item { WatchPageHeader("已下载", SurfaceTransformation(spec), action = onRescanWatch) }
+        if (downloadedTracks.isEmpty() && watchNetEaseSongs.isEmpty()) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Rounded.DownloadForOffline, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+                    Text("还没有离线歌曲", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "可在歌单/榜单/搜索中点击下载，或点击右上角刷新扫描手表端网易云已下载的歌曲。",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        if (downloadedTracks.isNotEmpty()) {
+            item {
+                Text(
+                    "本应用已下载 (${downloadedTracks.size})",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            val queue = downloadedTracks.map { it.toNetEaseTrack() }
+            items(downloadedTracks, key = { "app-${it.id}" }) { dl ->
+                val track = dl.toNetEaseTrack()
+                val current = activeNetEaseSongId == dl.id
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).transformedHeight(this, spec),
+                    selected = current,
+                    click = { onPlayTrack(track, queue) },
+                    songRow = true,
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    val cover = rememberNetEaseCover(track.coverUrl)
+                    NetEaseThumb(cover, dl.title, Modifier.size(38.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(
+                            dl.title,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (current) MaterialTheme.colorScheme.primary else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${dl.artist} · ${formatBytes(dl.fileSizeBytes)}",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) {
+                                haptics.tap()
+                                scope.launch {
+                                    downloadRepository.deleteDownload(dl.id)
+                                    onDownloadsChanged()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            "删除下载",
+                            Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (watchNetEaseSongs.isNotEmpty()) {
+            item {
+                Text(
+                    "手表网易云已下载 (${watchNetEaseSongs.size})",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            items(watchNetEaseSongs, key = { "watch-${it.id}" }) { song ->
+                val current = activeLocalMediaId == song.id.toString()
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).transformedHeight(this, spec),
+                    selected = current,
+                    click = { onPlayWatchSong(song, watchNetEaseSongs) },
+                    songRow = true,
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    Icon(
+                        Icons.Rounded.Watch,
+                        null,
+                        Modifier.size(20.dp),
+                        tint = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(
+                            song.title,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (current) MaterialTheme.colorScheme.primary else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${song.artist} · 手表网易云",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (current) {
+                        NowPlayingEqualizer(playing = true, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NetEaseToplistPage(
+    repository: NetEaseDirectRepository,
+    onOpenChart: (NetEaseToplist) -> Unit,
+) {
+    var charts by remember { mutableStateOf<List<NetEaseToplist>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        charts = runCatching { repository.fetchToplists() }.getOrDefault(emptyList())
+        loading = false
+    }
+
+    WatchList(compact = true) { spec ->
+        item { WatchPageHeader("网易云音乐榜", SurfaceTransformation(spec)) }
+        if (loading && charts.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        } else {
+            items(charts, key = { it.id }) { chart ->
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).transformedHeight(this, spec),
+                    click = { onOpenChart(chart) },
+                    songRow = true,
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    val cover = rememberNetEaseCover(chart.coverUrl)
+                    NetEaseThumb(cover, chart.name, Modifier.size(38.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(
+                            chart.name,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = listOfNotNull(
+                            chart.updateFrequency.takeIf { it.isNotBlank() },
+                            chart.trackCount.takeIf { it > 0 }?.let { "${it} 首" },
+                        ).joinToString(" · ").ifBlank { "官方榜单" }
+                        Text(sub, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NetEaseProfilePage(
+    repository: NetEaseDirectRepository,
+) {
+    var profile by remember { mutableStateOf<NetEaseUserProfile?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var refreshNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(refreshNonce) {
+        loading = true
+        profile = runCatching { repository.fetchUserProfile() }.getOrNull()
+        loading = false
+    }
+
+    WatchList(compact = true) { spec ->
+        item { WatchPageHeader("网易云主页", SurfaceTransformation(spec), action = { refreshNonce++ }) }
+        val p = profile
+        if (loading && p == null) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        } else if (p == null) {
+            item {
+                Text(
+                    "无法获取主页信息，请检查网络或重新登录",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                )
+            }
+        } else {
+            // Hero avatar + nickname + VIP & village-age pill
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val avatar = rememberNetEaseCover(p.avatarUrl)
+                    Box(
+                        Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.72f), CircleShape)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (avatar != null) {
+                            val avatarImage = remember(avatar) { avatar.asImageBitmap() }
+                            Image(
+                                bitmap = avatarImage,
+                                contentDescription = p.nickname,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Person, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            p.nickname,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 126.dp),
+                        )
+                        if (p.vipType > 0) {
+                            Spacer(Modifier.width(5.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    "VIP",
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    val ageLabel = if (p.createDays >= 365) "${"%.1f".format(p.createDays / 365.0)} 年" else "${p.createDays} 天"
+                    Text(
+                        "Lv.${p.level} · 村龄 $ageLabel",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // 2-Column Stat Cards (non-clickable info tiles — zero fake chevrons, real official duration!)
+            item {
+                val (durationTitle, durationValue, durationNote) = when {
+                    p.totalListenSeconds > 0L -> Triple(
+                        "总听歌时长",
+                        formatListenDuration(p.totalListenSeconds),
+                        if (p.weekListenSeconds > 0L) "本周 ${formatListenDuration(p.weekListenSeconds)}" else "官方同步",
+                    )
+                    p.weekListenSeconds > 0L -> Triple(
+                        "本周听歌",
+                        formatListenDuration(p.weekListenSeconds),
+                        "总时长需VIP",
+                    )
+                    else -> Triple(
+                        "听歌时长",
+                        "未公开",
+                        "仅支持官方数据",
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ProfileStatCard(
+                        icon = Icons.Rounded.Headphones,
+                        label = "累计听歌",
+                        value = "${p.listenSongs}",
+                        sub = "首",
+                        modifier = Modifier.weight(1f),
+                    )
+                    ProfileStatCard(
+                        icon = Icons.Rounded.Schedule,
+                        label = durationTitle,
+                        value = durationValue,
+                        sub = durationNote,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Visual Level Progress Card
+            item {
+                val remaining = (p.nextPlayCount - p.nowPlayCount).coerceAtLeast(0)
+                val pct = (p.levelProgress * 100f).toInt().coerceIn(0, 100)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.MilitaryTech, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(4.dp))
+                            Text("云村等级", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                        Text(
+                            if (p.level >= 10) "Lv.10 · 满级" else "Lv.${p.level} · $pct%",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(if (p.level >= 10) 1f else p.levelProgress.coerceIn(0.03f, 1f))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    if (p.nextPlayCount > 0 && p.level < 10) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            "距 Lv.${p.level + 1} 还需听歌 $remaining 首 (${p.nowPlayCount}/${p.nextPlayCount})",
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // 3-Column Compact Social & Playlist Metrics
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProfileMetricColumn("关注", p.follows.toString(), Modifier.weight(1f))
+                    Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.12f)))
+                    ProfileMetricColumn("粉丝", p.followeds.toString(), Modifier.weight(1f))
+                    Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.12f)))
+                    ProfileMetricColumn("歌单", p.playlistCount.toString(), Modifier.weight(1f))
+                }
+            }
+
+            if (p.signature.isNotBlank()) {
+                item {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.84f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text("个人简介", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(3.dp))
+                        Text(p.signature, fontSize = 11.sp, lineHeight = 15.sp, color = Color.White.copy(alpha = 0.88f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileStatCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            value,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            label,
+            fontSize = 9.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        if (sub.isNotBlank()) {
+            Text(
+                sub,
+                fontSize = 8.sp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileMetricColumn(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+        Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+internal fun formatListenDuration(seconds: Long): String {
+    if (seconds <= 0L) return "0 分钟"
+    val totalMinutes = seconds / 60L
+    val hours = totalMinutes / 60L
+    val mins = totalMinutes % 60L
+    return when {
+        hours >= 100L -> "${hours} 小时"
+        hours >= 10L -> "${"%.1f".format(seconds / 3600.0)} 小时"
+        hours > 0L -> if (mins > 0L) "${hours}时${mins}分" else "${hours} 小时"
+        else -> "${totalMinutes.coerceAtLeast(1L)} 分钟"
+    }
+}
+
+@Composable
+private fun TrackDownloadAction(
+    status: DownloadStatus,
+    playing: Boolean,
+    onDownload: () -> Unit,
+) {
+    when (status) {
+        is DownloadStatus.Downloading -> {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { status.progress.coerceIn(0.05f, 1f) },
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.5.dp,
+                )
+            }
+        }
+        is DownloadStatus.Downloaded -> {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                if (playing) {
+                    NowPlayingEqualizer(playing = true, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Icon(
+                        Icons.Rounded.DownloadDone,
+                        "已下载",
+                        Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+        is DownloadStatus.Failed, DownloadStatus.NotDownloaded -> {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                    .clickable(role = Role.Button, onClick = onDownload),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (status is DownloadStatus.Failed) Icons.Rounded.Refresh else Icons.Rounded.Download,
+                    "下载歌曲",
+                    Modifier.size(18.dp),
+                    tint = if (status is DownloadStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1_048_576L -> "%.1f MB".format(bytes / 1_048_576.0)
+    bytes > 0L -> "${(bytes / 1024L).coerceAtLeast(1L)} KB"
+    else -> "0 KB"
+}
+
+@Composable
+private fun rememberNetEaseCover(url: String): Bitmap? {
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val thumbUrl = remember(url) {
+        url.takeIf { it.isNotBlank() }?.replace("param=1000y1000", "param=200y200")
+    }
+    var bitmap by remember(thumbUrl) { mutableStateOf(ArtworkRepository.cached(null, thumbUrl)) }
+    LaunchedEffect(thumbUrl) {
+        if (thumbUrl != null && bitmap == null) {
+            bitmap = ArtworkRepository.load(context, null, thumbUrl, highResCover = false)
+        }
+    }
+    return bitmap
+}
+
+@Composable
+private fun NetEaseThumb(bitmap: Bitmap?, title: String, modifier: Modifier) {
+    Box(
+        modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            val thumbImage = remember(bitmap) { bitmap.asImageBitmap() }
+            Image(
+                bitmap = thumbImage,
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            )
+        } else {
+            Icon(Icons.Rounded.MusicNote, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

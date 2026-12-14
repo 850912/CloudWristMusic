@@ -1,0 +1,793 @@
+package com.cloudwrist.music.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
+import kotlin.random.Random
+
+enum class ExternalMusicSource(val id: String, val label: String) {
+    AUTO("auto", "智能完整版"),
+    QQ("qq", "QQ 音乐"),
+    NETEASE("netease", "网易云"),
+    KUGOU("kugou", "酷狗音乐"),
+    KUWO("kuwo", "酷我官方"),
+    MIGU("migu", "咪咕官方"),
+}
+
+data class ExternalTrack(
+    val id: String,
+    val source: ExternalMusicSource,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val picId: String = "",
+    val urlId: String = id,
+    val coverUrl: String = "",
+    val durationMs: Long = 0L,
+    val copyrightId: String = "",
+    val directStreamUrl: String = "",
+) {
+    val mediaId: String get() = "$EXTERNAL_MEDIA_PREFIX${source.id}:$id"
+
+    companion object {
+        const val EXTERNAL_MEDIA_PREFIX = "ext:"
+    }
+}
+
+/**
+ * Full-track multi-source open-source music repository (QQ Music, NetEase, Kugou, Kuwo, Migu):
+ * - QQ Music: open-source `api.vkeys.cn/v2/music/tencent` (official QQ catalog, 800px covers, 320k/FLAC)
+ *   + GD Studio JOOX mirror (`music-api.gdstudio.xyz`).
+ * - NetEase Full Catalog: `api.vkeys.cn/v2/music/netease` + GD Studio NetEase mirror (`ext:netease:<id>`, zero scrobble).
+ * - Kugou Official: `mobilecdn.kugou.com/api/v3/search/song` + `trackercdn.kugou.com` / `wwwapi.kugou.com`.
+ * - Kuwo Official & Migu Official (`guohuiyuan/music-lib`).
+ * - AUTO ("智能完整版"): concurrent search across QQ + NetEase + Kugou + Kuwo + Migu with strict studio ranking
+ *   and automatic cross-source full-track fallback (rejecting < 650 KB / < 45s preview clips).
+ */
+class ExternalMusicRepository {
+    suspend fun search(
+        query: String,
+        source: ExternalMusicSource = ExternalMusicSource.AUTO,
+        limit: Int = 24,
+    ): List<ExternalTrack> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext emptyList()
+        when (source) {
+            ExternalMusicSource.AUTO -> coroutineScope {
+                val qqJob = async { searchVkeysQq(trimmed, 12) + searchGdStudio(trimmed, "joox", ExternalMusicSource.QQ, 10) }
+                val wyJob = async { searchVkeysNetEase(trimmed, 10) + searchGdStudio(trimmed, "netease", ExternalMusicSource.NETEASE, 10) }
+                val kgJob = async { searchKugouOfficial(trimmed, 10) }
+                val kwJob = async { searchKuwoOfficial(trimmed, 12) }
+                val mgJob = async { searchMiguOfficial(trimmed, 10) }
+                val merged = qqJob.await() + wyJob.await() + kgJob.await() + kwJob.await() + mgJob.await()
+                rankOfficialStudioTracks(merged, trimmed).take(limit)
+            }
+            ExternalMusicSource.QQ -> rankOfficialStudioTracks(
+                searchVkeysQq(trimmed, limit) + searchGdStudio(trimmed, "joox", ExternalMusicSource.QQ, 12),
+                trimmed,
+            ).take(limit)
+            ExternalMusicSource.NETEASE -> rankOfficialStudioTracks(
+                searchVkeysNetEase(trimmed, limit) + searchGdStudio(trimmed, "netease", ExternalMusicSource.NETEASE, 12),
+                trimmed,
+            ).take(limit)
+            ExternalMusicSource.KUGOU -> rankOfficialStudioTracks(searchKugouOfficial(trimmed, limit), trimmed)
+            ExternalMusicSource.KUWO -> rankOfficialStudioTracks(searchKuwoOfficial(trimmed, limit), trimmed)
+            ExternalMusicSource.MIGU -> rankOfficialStudioTracks(searchMiguOfficial(trimmed, limit), trimmed)
+        }
+    }
+
+    suspend fun resolveStreamUrl(
+        track: ExternalTrack,
+        quality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    ): String? = withContext(Dispatchers.IO) {
+        if (track.directStreamUrl.startsWith("http") && quality != NetEaseQuality.LOSSLESS) {
+            return@withContext normalizeHttps(track.directStreamUrl)
+        }
+        when (track.source) {
+            ExternalMusicSource.QQ -> {
+                val direct = if (track.urlId.startsWith("joox:")) {
+                    resolveGdStudioStreamUrl("joox", track.urlId.removePrefix("joox:"), quality)
+                } else {
+                    resolveVkeysQqStreamUrl(track.id, quality)
+                }
+                direct
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.NETEASE, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+            }
+            ExternalMusicSource.NETEASE -> {
+                val direct = if (track.urlId.startsWith("gd:")) {
+                    resolveGdStudioStreamUrl("netease", track.urlId.removePrefix("gd:"), quality)
+                } else {
+                    resolveVkeysNetEaseStreamUrl(track.id, quality)
+                        ?: resolveGdStudioStreamUrl("netease", track.id, quality)
+                }
+                direct
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+            }
+            ExternalMusicSource.KUGOU -> resolveKugouStreamUrl(track.id, track.copyrightId, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+            ExternalMusicSource.KUWO -> resolveKuwoStreamUrl(track.id, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.NETEASE, quality)
+            ExternalMusicSource.MIGU -> resolveMiguStreamUrl(track, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
+                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
+            ExternalMusicSource.AUTO -> {
+                resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.NETEASE, quality)
+                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+            }
+        }
+    }
+
+    suspend fun resolveCoverUrl(track: ExternalTrack): String = withContext(Dispatchers.IO) {
+        if (track.coverUrl.startsWith("http")) return@withContext normalizeHttps(track.coverUrl)
+        if (track.picId.isNotBlank() && (track.source == ExternalMusicSource.QQ || track.source == ExternalMusicSource.NETEASE)) {
+            val apiSource = if (track.urlId.startsWith("joox:")) "joox" else "netease"
+            val url = "$GD_STUDIO_API?types=pic&source=$apiSource&id=${URLEncoder.encode(track.picId, "UTF-8")}&size=500"
+            val raw = httpGet(url)
+            val resolved = raw?.let { runCatching { JSONObject(it.trim()).optString("url").trim() }.getOrNull() }
+            if (!resolved.isNullOrBlank() && resolved.startsWith("http")) return@withContext normalizeHttps(resolved)
+        }
+        ""
+    }
+
+    private suspend fun resolveByCrossSourceSearch(
+        track: ExternalTrack,
+        fallbackSource: ExternalMusicSource,
+        quality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    ): String? {
+        val q = "${track.title} ${track.artist.substringBefore('/').trim()}".trim()
+        val candidates = when (fallbackSource) {
+            ExternalMusicSource.QQ -> searchVkeysQq(q, 6) + searchGdStudio(q, "joox", ExternalMusicSource.QQ, 6)
+            ExternalMusicSource.NETEASE -> searchGdStudio(q, "netease", ExternalMusicSource.NETEASE, 6) + searchVkeysNetEase(q, 6)
+            ExternalMusicSource.KUGOU -> searchKugouOfficial(q, 6)
+            ExternalMusicSource.KUWO -> searchKuwoOfficial(q, 8)
+            ExternalMusicSource.MIGU -> searchMiguOfficial(q, 8)
+            ExternalMusicSource.AUTO -> emptyList()
+        }
+        val ranked = rankOfficialStudioTracks(candidates, q)
+        for (best in ranked.take(2)) {
+            val resolved = when (best.source) {
+                ExternalMusicSource.QQ -> if (best.urlId.startsWith("joox:")) {
+                    resolveGdStudioStreamUrl("joox", best.urlId.removePrefix("joox:"), quality)
+                } else {
+                    resolveVkeysQqStreamUrl(best.id, quality)
+                }
+                ExternalMusicSource.NETEASE -> if (best.urlId.startsWith("gd:")) {
+                    resolveGdStudioStreamUrl("netease", best.urlId.removePrefix("gd:"), quality)
+                } else {
+                    resolveVkeysNetEaseStreamUrl(best.id, quality)
+                }
+                ExternalMusicSource.KUGOU -> resolveKugouStreamUrl(best.id, best.copyrightId, quality)
+                ExternalMusicSource.KUWO -> resolveKuwoStreamUrl(best.id, quality)
+                ExternalMusicSource.MIGU -> resolveMiguStreamUrl(best, quality)
+                ExternalMusicSource.AUTO -> null
+            }
+            if (!resolved.isNullOrBlank()) return resolved
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // VKeys Open-Source QQ Music & NetEase API (https://api.vkeys.cn)
+    // -------------------------------------------------------------------------
+    private suspend fun searchVkeysQq(query: String, limit: Int): List<ExternalTrack> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val raw = httpGet("https://api.vkeys.cn/v2/music/tencent?word=$encoded&num=$limit") ?: return emptyList()
+        return parseVkeysQqSearchJson(raw)
+    }
+
+    private suspend fun resolveVkeysQqStreamUrl(id: String, quality: NetEaseQuality): String? {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) return null
+        val qOrder = when (quality) {
+            NetEaseQuality.LOSSLESS -> listOf(10, 8, 6, 4)
+            NetEaseQuality.EXHIGH -> listOf(8, 6, 4)
+            NetEaseQuality.STANDARD -> listOf(4, 6, 8)
+        }
+        val paramName = if (cleanId.all { it.isDigit() }) "id" else "mid"
+        for (q in qOrder) {
+            val raw = httpGet("https://api.vkeys.cn/v2/music/tencent?$paramName=${URLEncoder.encode(cleanId, "UTF-8")}&quality=$q")
+                ?: continue
+            val url = runCatching {
+                val obj = JSONObject(raw.trim())
+                if (obj.optInt("code", -1) != 200) return@runCatching null
+                val data = obj.optJSONObject("data") ?: return@runCatching null
+                val streamUrl = data.optString("url").trim()
+                if (streamUrl.startsWith("http") && streamUrl != "null") normalizeHttps(streamUrl) else null
+            }.getOrNull()
+            if (!url.isNullOrBlank()) return url
+        }
+        return null
+    }
+
+    private suspend fun searchVkeysNetEase(query: String, limit: Int): List<ExternalTrack> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val raw = httpGet("https://api.vkeys.cn/v2/music/netease?word=$encoded&num=$limit") ?: return emptyList()
+        return parseVkeysNetEaseSearchJson(raw)
+    }
+
+    private suspend fun resolveVkeysNetEaseStreamUrl(id: String, quality: NetEaseQuality): String? {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) return null
+        val qOrder = when (quality) {
+            NetEaseQuality.LOSSLESS -> listOf(5, 4, 3, 2)
+            NetEaseQuality.EXHIGH -> listOf(4, 3, 2)
+            NetEaseQuality.STANDARD -> listOf(2, 3, 4)
+        }
+        for (q in qOrder) {
+            val raw = httpGet("https://api.vkeys.cn/v2/music/netease?id=${URLEncoder.encode(cleanId, "UTF-8")}&quality=$q")
+                ?: continue
+            val url = runCatching {
+                val obj = JSONObject(raw.trim())
+                if (obj.optInt("code", -1) != 200) return@runCatching null
+                val data = obj.optJSONObject("data") ?: return@runCatching null
+                val streamUrl = data.optString("url").trim()
+                if (streamUrl.startsWith("http") && streamUrl != "null") normalizeHttps(streamUrl) else null
+            }.getOrNull()
+            if (!url.isNullOrBlank()) return url
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // GD Studio Open-Source API (JOOX + Cloud Full Catalog)
+    // -------------------------------------------------------------------------
+    private suspend fun searchGdStudio(
+        query: String,
+        apiSource: String,
+        mappedSource: ExternalMusicSource,
+        limit: Int,
+    ): List<ExternalTrack> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "$GD_STUDIO_API?types=search&source=$apiSource&name=$encoded&count=$limit&pages=1"
+        val raw = httpGet(url, referer = "https://music.gdstudio.xyz/") ?: return emptyList()
+        return parseGdStudioSearchJson(raw, apiSource, mappedSource)
+    }
+
+    private suspend fun resolveGdStudioStreamUrl(
+        apiSource: String,
+        urlId: String,
+        quality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    ): String? {
+        val cleanId = urlId.trim()
+        if (cleanId.isBlank()) return null
+        val brOrder = when (quality) {
+            NetEaseQuality.LOSSLESS -> listOf(999, 740, 320, 192, 128)
+            NetEaseQuality.EXHIGH -> listOf(320, 192, 128)
+            NetEaseQuality.STANDARD -> listOf(128, 192, 320)
+        }
+        val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+        for (br in brOrder) {
+            val url = "$GD_STUDIO_API?types=url&source=$apiSource&id=$encodedId&br=$br"
+            val raw = httpGet(url, referer = "https://music.gdstudio.xyz/") ?: continue
+            val parsed = runCatching {
+                val obj = JSONObject(raw.trim())
+                val streamUrl = obj.optString("url").trim()
+                val sizeBytes = obj.optLong("size", 0L)
+                if (streamUrl.startsWith("http") && (sizeBytes <= 0L || sizeBytes >= MIN_FULL_TRACK_BYTES)) {
+                    normalizeHttps(streamUrl)
+                } else null
+            }.getOrNull()
+            if (!parsed.isNullOrBlank()) return parsed
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // Kugou Official Search + Play Endpoint
+    // -------------------------------------------------------------------------
+    private suspend fun searchKugouOfficial(query: String, limit: Int): List<ExternalTrack> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=$encoded&page=1&pagesize=$limit&showtype=1"
+        val raw = httpGet(url, referer = "https://www.kugou.com/") ?: return emptyList()
+        return parseKugouSearchJson(raw)
+    }
+
+    private suspend fun resolveKugouStreamUrl(
+        hash: String,
+        albumId: String,
+        quality: NetEaseQuality,
+    ): String? {
+        val cleanHash = hash.trim()
+        if (cleanHash.isBlank()) return null
+        val key = md5("${cleanHash}kgcloudv2")
+        val cmd = if (quality == NetEaseQuality.LOSSLESS) 26 else 25
+        val trackerUrl = "https://trackercdn.kugou.com/i/v2/?appid=1005&pid=2&cmd=$cmd&behavior=play&hash=$cleanHash&key=$key&version=9108"
+        val trackerRaw = httpGet(trackerUrl, referer = "https://www.kugou.com/")
+        val trackerStream = trackerRaw?.let {
+            runCatching {
+                val obj = JSONObject(it.trim())
+                val arr = obj.optJSONArray("url")
+                val u = arr?.optString(0)?.trim().orEmpty()
+                if (u.startsWith("http")) normalizeHttps(u) else null
+            }.getOrNull()
+        }
+        if (!trackerStream.isNullOrBlank()) return trackerStream
+
+        val aidPart = if (albumId.isNotBlank()) "&album_id=${URLEncoder.encode(albumId, "UTF-8")}" else ""
+        val webRaw = httpGet(
+            "https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=$cleanHash$aidPart&mid=1234567890abcdef1234567890abcdef&platid=4",
+            referer = "https://www.kugou.com/",
+            extraHeaders = mapOf("Cookie" to "kg_mid=1234567890abcdef1234567890abcdef"),
+        )
+        return webRaw?.let {
+            runCatching {
+                val data = JSONObject(it.trim()).optJSONObject("data") ?: return@runCatching null
+                val u = data.optString("play_url").ifBlank { data.optString("play_backup_url") }.trim()
+                if (u.startsWith("http")) normalizeHttps(u) else null
+            }.getOrNull()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Kuwo Official (guohuiyuan/music-lib)
+    // -------------------------------------------------------------------------
+    private suspend fun searchKuwoOfficial(query: String, limit: Int): List<ExternalTrack> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://www.kuwo.cn/search/searchMusicBykeyWord" +
+            "?vipver=1&client=kt&ft=music&cluster=0&strategy=2012&encoding=utf8" +
+            "&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=0&rn=$limit&all=$encoded"
+        val raw = httpGet(url, referer = "https://www.kuwo.cn/") ?: return emptyList()
+        return parseKuwoOfficialSearchJson(raw)
+    }
+
+    private suspend fun resolveKuwoStreamUrl(
+        rid: String,
+        quality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    ): String? {
+        val cleanId = rid.removePrefix("MUSIC_").trim()
+        if (cleanId.isBlank()) return null
+        val randomUser = "C_APK_guanwang_${System.nanoTime()}${Random.nextInt(100_000, 999_999)}"
+        val brOrder = when (quality) {
+            NetEaseQuality.LOSSLESS -> listOf("2000kflac", "320kmp3", "192kmp3", "128kmp3")
+            NetEaseQuality.EXHIGH -> listOf("320kmp3", "192kmp3", "128kmp3")
+            NetEaseQuality.STANDARD -> listOf("128kmp3", "192kmp3", "320kmp3")
+        }
+        for (br in brOrder) {
+            val mobiUrl = "https://mobi.kuwo.cn/mobi.s" +
+                "?f=web&source=kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&from=PC" +
+                "&type=convert_url_with_sign&br=$br&rid=$cleanId&user=$randomUser"
+            val raw = httpGet(mobiUrl, referer = "https://www.kuwo.cn/")
+            val resolved = raw?.let {
+                runCatching {
+                    val data = JSONObject(it).optJSONObject("data") ?: return@runCatching null
+                    val u = data.optString("url").trim()
+                    val dur = data.optLong("duration", 0L)
+                    if (u.startsWith("http") && (dur <= 0L || dur >= 45L)) u else null
+                }.getOrNull()
+            }
+            if (!resolved.isNullOrBlank()) {
+                return normalizeHttps(resolved)
+            }
+        }
+        val v1 = httpGet(
+            "https://www.kuwo.cn/api/v1/www/music/playUrl?mid=$cleanId&type=music&httpsStatus=1",
+            referer = "https://www.kuwo.cn/",
+        )
+        val v1Url = v1?.let {
+            runCatching {
+                JSONObject(it).optJSONObject("data")?.optString("url")
+            }.getOrNull()
+        }
+        if (!v1Url.isNullOrBlank() && v1Url.startsWith("http")) return normalizeHttps(v1Url)
+
+        val direct = httpGet(
+            "https://antiserver.kuwo.cn/anti.s?type=convert_url&rid=MUSIC_$cleanId&format=mp3&response=url",
+            referer = "https://www.kuwo.cn/",
+        )?.trim()
+        if (!direct.isNullOrBlank() && direct.startsWith("http")) return normalizeHttps(direct)
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // Migu Official (guohuiyuan/music-lib)
+    // -------------------------------------------------------------------------
+    private suspend fun searchMiguOfficial(query: String, limit: Int): List<ExternalTrack> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val switchJson = URLEncoder.encode(
+            """{"song":1,"album":0,"singer":0,"tagSong":0,"mvSong":0,"songlist":0,"bestShow":1}""",
+            "UTF-8",
+        )
+        val url = "https://pd.musicapp.migu.cn/MIGUM2.0/v1.0/content/search_all.do" +
+            "?ua=Android_migu&version=5.0.1&text=$encoded&pageNo=1&pageSize=$limit&searchSwitch=$switchJson"
+        val raw = httpGet(url, referer = "https://music.migu.cn/") ?: return emptyList()
+        return parseMiguOfficialSearchJson(raw)
+    }
+
+    private suspend fun resolveMiguStreamUrl(
+        track: ExternalTrack,
+        quality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    ): String? {
+        if (track.directStreamUrl.startsWith("http") && quality != NetEaseQuality.LOSSLESS) {
+            return normalizeHttps(track.directStreamUrl)
+        }
+        val contentId = track.id.trim()
+        if (contentId.isBlank()) return null
+        val cpidPart = if (track.copyrightId.isNotBlank()) "&copyrightId=${URLEncoder.encode(track.copyrightId, "UTF-8")}" else ""
+        val toneOrder = when (quality) {
+            NetEaseQuality.LOSSLESS -> listOf("ZQ", "SQ", "HQ", "PQ")
+            NetEaseQuality.EXHIGH -> listOf("HQ", "PQ", "SQ")
+            NetEaseQuality.STANDARD -> listOf("PQ", "HQ")
+        }
+        for (tone in toneOrder) {
+            val url = "https://c.musicapp.migu.cn/MIGUM2.0/v2.1/content/listen-url" +
+                "?netType=01&resourceType=2&contentId=${URLEncoder.encode(contentId, "UTF-8")}$cpidPart&toneFlag=$tone"
+            val raw = httpGet(
+                url,
+                referer = "https://music.migu.cn/",
+                extraHeaders = mapOf(
+                    "User-Agent" to "Android_migu/7.41.13 okhttp/3.12.13",
+                    "channel" to "0146921",
+                    "version" to "7.41.13",
+                ),
+            ) ?: continue
+            val resolved = runCatching {
+                val data = JSONObject(raw).optJSONObject("data") ?: return@runCatching null
+                val direct = data.optString("url").trim()
+                if (direct.startsWith("http") || direct.startsWith("//")) return@runCatching direct
+                val songItem = data.optJSONObject("songItem")
+                val rates = songItem?.optJSONArray("newRateFormats") ?: songItem?.optJSONArray("rateFormats")
+                if (rates != null) {
+                    for (i in rates.length() - 1 downTo 0) {
+                        val fmt = rates.optJSONObject(i) ?: continue
+                        val cand = fmt.optString("androidUrl").ifBlank { fmt.optString("url") }.trim()
+                        if (cand.isNotBlank()) return@runCatching cand
+                    }
+                }
+                null
+            }.getOrNull()
+            if (!resolved.isNullOrBlank()) {
+                val fixed = normalizeMiguUrl(resolved)
+                if (fixed.startsWith("http")) return fixed
+            }
+        }
+        return null
+    }
+
+    private suspend fun httpGet(
+        urlStr: String,
+        referer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String? {
+        coroutineContext.ensureActive()
+        val conn = runCatching { URL(urlStr).openConnection() as HttpURLConnection }.getOrNull() ?: return null
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 7_500
+            conn.setRequestProperty(
+                "User-Agent",
+                extraHeaders["User-Agent"]
+                    ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            )
+            if (referer != null) conn.setRequestProperty("Referer", referer)
+            for ((k, v) in extraHeaders) {
+                if (k != "User-Agent") conn.setRequestProperty(k, v)
+            }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { String(it.readBounded(1_572_864), Charsets.UTF_8) }
+        } catch (_: IOException) {
+            coroutineContext.ensureActive()
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    companion object {
+        private const val GD_STUDIO_API = "https://music-api.gdstudio.xyz/api.php"
+        private const val MIN_FULL_TRACK_BYTES = 650_000L
+
+        private val DERIVATIVE_KEYWORDS = listOf(
+            "翻唱", "二创", "dj", "remix", "伴奏", "30秒", "试听版", "试听片段", "片段",
+            "live", "现场", "演唱会", "颁奖典礼", "铃声", "纯音乐", "吉他版", "钢琴版",
+            "变速", "慢摇", "升调", "降调", "cover", "karaoke", "instrumental", "夜店",
+            "完整版翻唱", "女生版", "男生版", "烟嗓", "戏腔", "合集", "串烧", "原唱",
+        )
+
+        private fun md5(input: String): String =
+            MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
+        private fun normalizeHttps(url: String): String =
+            when {
+                url.startsWith("//") -> "https:$url"
+                url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
+                else -> url
+            }
+
+        private fun normalizeMiguUrl(raw: String): String {
+            val trimmed = raw.trim()
+            return when {
+                trimmed.startsWith("ftp://218.200.160.122:21/") ->
+                    "https://freetyst.nf.migu.cn/" + trimmed.removePrefix("ftp://218.200.160.122:21/")
+                else -> normalizeHttps(trimmed)
+            }
+        }
+
+        private fun normalizeForMatch(s: String): String =
+            SongInfoMatch.simplify(s).lowercase().replace(Regex("[\\s\\p{Punct}（）【】《》·—]+"), "")
+
+        internal fun rankOfficialStudioTracks(tracks: List<ExternalTrack>, query: String): List<ExternalTrack> {
+            if (tracks.isEmpty()) return emptyList()
+            val qLower = SongInfoMatch.simplify(query).trim().lowercase()
+            val qCompact = normalizeForMatch(qLower)
+            val tokens = qLower
+                .split(Regex("[\\s\\-_,，/·]+"))
+                .map { it.trim() }
+                .filter { tok -> tok.length >= 2 || tok.any { it.code in 0x4E00..0x9FFF } }
+                .distinct()
+            val userAskedDerivative = DERIVATIVE_KEYWORDS.any { qLower.contains(it) }
+
+            data class Scored(val track: ExternalTrack, val score: Int, val dedupeKey: String)
+
+            val scoredList = tracks.mapNotNull { track ->
+                val titleSimp = SongInfoMatch.simplify(track.title)
+                val artistSimp = SongInfoMatch.simplify(track.artist)
+                val titleNorm = normalizeForMatch(titleSimp)
+                val artistNorm = normalizeForMatch(artistSimp)
+                val combinedLower = "${titleSimp.lowercase()} ${artistSimp.lowercase()} ${SongInfoMatch.simplify(track.album).lowercase()}"
+                val combinedNorm = "$titleNorm$artistNorm"
+
+                val matchedTokens = if (tokens.isEmpty()) 1 else tokens.count { tok ->
+                    val tn = normalizeForMatch(tok)
+                    tn.isNotBlank() && (titleNorm.contains(tn) || artistNorm.contains(tn) || combinedLower.contains(tok))
+                }
+                if (tokens.size >= 2 && matchedTokens < 2 && titleNorm != qCompact) return@mapNotNull null
+                if (tokens.size == 1 && matchedTokens == 0 && !combinedNorm.contains(qCompact)) return@mapNotNull null
+
+                var s = matchedTokens * 40
+                if (titleNorm == qCompact) s += 80
+                else if (tokens.isNotEmpty() && titleNorm == normalizeForMatch(tokens.first())) s += 55
+                if (tokens.size >= 2 && matchedTokens == tokens.size) s += 65
+
+                if (!userAskedDerivative) {
+                    val hasDeriv = DERIVATIVE_KEYWORDS.any { kw ->
+                        titleSimp.lowercase().contains(kw) || artistSimp.lowercase().contains(kw)
+                    }
+                    if (hasDeriv) s -= 95
+                }
+                if (track.durationMs in 1L..45_000L) s -= 120
+                else if (track.durationMs >= 90_000L) s += 16
+
+                when (track.source) {
+                    ExternalMusicSource.QQ -> s += 14
+                    ExternalMusicSource.KUWO -> s += 10
+                    ExternalMusicSource.KUGOU -> s += 9
+                    ExternalMusicSource.MIGU -> s += 8
+                    ExternalMusicSource.NETEASE -> s += 7
+                    ExternalMusicSource.AUTO -> Unit
+                }
+                if (track.coverUrl.startsWith("http")) s += 4
+
+                val dedupeKey = "${titleNorm}|${artistNorm.take(18)}"
+                Scored(track, s, dedupeKey)
+            }
+
+            val deduped = LinkedHashMap<String, Scored>()
+            for (item in scoredList.sortedByDescending { it.score }) {
+                val existing = deduped[item.dedupeKey]
+                if (existing == null) {
+                    deduped[item.dedupeKey] = item
+                } else if (existing.track.coverUrl.isBlank() && item.track.coverUrl.startsWith("http")) {
+                    deduped[item.dedupeKey] = existing.copy(track = existing.track.copy(coverUrl = item.track.coverUrl))
+                }
+            }
+            return deduped.values
+                .sortedByDescending { it.score }
+                .map { it.track }
+        }
+
+        internal fun parseVkeysQqSearchJson(raw: String): List<ExternalTrack> {
+            val root = runCatching { JSONObject(raw.trim()) }.getOrNull() ?: return emptyList()
+            if (root.optInt("code", -1) != 200) return emptyList()
+            val arr = root.optJSONArray("data") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString()
+                    ?: obj.optString("mid").trim().takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val title = obj.optString("song").trim()
+                if (title.isBlank()) return@mapNotNull null
+                val artist = obj.optString("singer").trim().ifBlank { "未知歌手" }
+                val album = obj.optString("album").trim()
+                val cover = obj.optString("cover").trim().let { if (it.startsWith("http")) normalizeHttps(it) else "" }
+                ExternalTrack(
+                    id = id,
+                    source = ExternalMusicSource.QQ,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    picId = obj.optString("mid").trim(),
+                    urlId = id,
+                    coverUrl = cover,
+                )
+            }
+        }
+
+        internal fun parseVkeysNetEaseSearchJson(raw: String): List<ExternalTrack> {
+            val root = runCatching { JSONObject(raw.trim()) }.getOrNull() ?: return emptyList()
+            if (root.optInt("code", -1) != 200) return emptyList()
+            val arr = root.optJSONArray("data") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString() ?: return@mapNotNull null
+                val title = obj.optString("song").trim()
+                if (title.isBlank()) return@mapNotNull null
+                val artist = obj.optString("singer").trim().ifBlank { "未知歌手" }
+                val album = obj.optString("album").trim()
+                val cover = obj.optString("cover").trim().let {
+                    if (it.startsWith("http")) {
+                        val sec = normalizeHttps(it)
+                        if (sec.contains(".music.126.net") && !sec.contains("param=")) "$sec?param=800y800" else sec
+                    } else ""
+                }
+                ExternalTrack(
+                    id = id,
+                    source = ExternalMusicSource.NETEASE,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    picId = id,
+                    urlId = id,
+                    coverUrl = cover,
+                )
+            }
+        }
+
+        internal fun parseKugouSearchJson(raw: String): List<ExternalTrack> {
+            val root = runCatching { JSONObject(raw.trim()) }.getOrNull() ?: return emptyList()
+            val arr = root.optJSONObject("data")?.optJSONArray("info") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val hash = obj.optString("hash").trim()
+                val title = obj.optString("songname").trim()
+                if (hash.isBlank() || title.isBlank()) return@mapNotNull null
+                val artist = obj.optString("singername").trim().ifBlank { "未知歌手" }
+                val album = obj.optString("album_name").trim()
+                val albumId = obj.optString("album_id").trim()
+                val durSec = obj.optLong("duration", 0L).coerceAtLeast(0L)
+                ExternalTrack(
+                    id = hash,
+                    source = ExternalMusicSource.KUGOU,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    picId = hash,
+                    urlId = hash,
+                    durationMs = durSec * 1_000L,
+                    copyrightId = albumId,
+                )
+            }
+        }
+
+        internal fun parseGdStudioSearchJson(
+            raw: String,
+            apiSource: String,
+            source: ExternalMusicSource,
+        ): List<ExternalTrack> {
+            val arr = runCatching { JSONArray(raw.trim()) }.getOrNull() ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optString("id").trim()
+                val title = obj.optString("name").trim()
+                if (id.isBlank() || title.isBlank()) return@mapNotNull null
+                val artistsArr = obj.optJSONArray("artist")
+                val artist = if (artistsArr != null && artistsArr.length() > 0) {
+                    (0 until artistsArr.length()).mapNotNull { idx ->
+                        artistsArr.optString(idx).trim().takeIf { it.isNotBlank() }
+                    }.joinToString(" / ")
+                } else {
+                    obj.optString("artist").trim().ifBlank { "未知歌手" }
+                }
+                val album = obj.optString("album").trim()
+                val picId = obj.optString("pic_id").trim()
+                val urlId = obj.optString("url_id").trim().ifBlank { id }
+                val cover = when {
+                    apiSource == "joox" && picId.isNotBlank() -> "https://image.joox.com/JOOXcover/0/$picId/500"
+                    else -> ""
+                }
+                val prefix = if (apiSource == "joox") "joox:" else "gd:"
+                ExternalTrack(
+                    id = id,
+                    source = source,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    picId = picId,
+                    urlId = "$prefix$urlId",
+                    coverUrl = cover,
+                )
+            }
+        }
+
+        internal fun parseKuwoOfficialSearchJson(raw: String): List<ExternalTrack> {
+            val normalized = raw.trim().replace("'", "\"")
+            val root = runCatching { JSONObject(normalized) }.getOrNull() ?: return emptyList()
+            val arr = root.optJSONArray("abslist") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                if (obj.has("bitSwitch") && obj.optInt("bitSwitch", 1) == 0) return@mapNotNull null
+                val rid = obj.optString("MUSICRID").removePrefix("MUSIC_").trim()
+                val title = obj.optString("SONGNAME").ifBlank { obj.optString("NAME") }.trim()
+                if (rid.isBlank() || title.isBlank()) return@mapNotNull null
+                val artist = obj.optString("ARTIST").trim().ifBlank { "未知歌手" }
+                val album = obj.optString("ALBUM").trim()
+                val durSec = obj.optString("DURATION").toLongOrNull() ?: 0L
+                val rawPic = obj.optString("hts_MVPIC").ifBlank { obj.optString("web_albumpic_short") }.trim()
+                val cover = when {
+                    rawPic.startsWith("http") -> normalizeHttps(rawPic)
+                    rawPic.isNotBlank() -> "https://img4.kuwo.cn/star/albumcover/${rawPic.removePrefix("/")}"
+                    else -> ""
+                }
+                ExternalTrack(
+                    id = rid,
+                    source = ExternalMusicSource.KUWO,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    picId = rid,
+                    urlId = rid,
+                    coverUrl = cover,
+                    durationMs = durSec * 1_000L,
+                )
+            }
+        }
+
+        internal fun parseMiguOfficialSearchJson(raw: String): List<ExternalTrack> {
+            val root = runCatching { JSONObject(raw.trim()) }.getOrNull() ?: return emptyList()
+            val arr = root.optJSONObject("songResultData")?.optJSONArray("result") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val contentId = obj.optString("contentId").ifBlank { obj.optString("id") }.trim()
+                val copyrightId = obj.optString("copyrightId").trim()
+                val title = obj.optString("name").trim()
+                if (contentId.isBlank() || title.isBlank()) return@mapNotNull null
+                val singers = obj.optJSONArray("singers")
+                val artist = if (singers != null && singers.length() > 0) {
+                    (0 until singers.length()).mapNotNull { idx ->
+                        singers.optJSONObject(idx)?.optString("name")?.takeIf { it.isNotBlank() }
+                    }.joinToString(" / ")
+                } else {
+                    "未知歌手"
+                }
+                val albums = obj.optJSONArray("albums")
+                val album = albums?.optJSONObject(0)?.optString("name").orEmpty().trim()
+                val imgItems = obj.optJSONArray("imgItems")
+                val coverRaw = imgItems?.optJSONObject(0)?.optString("img").orEmpty().trim()
+                val cover = if (coverRaw.isNotBlank()) normalizeHttps(coverRaw) else ""
+                ExternalTrack(
+                    id = contentId,
+                    source = ExternalMusicSource.MIGU,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    picId = contentId,
+                    urlId = contentId,
+                    coverUrl = cover,
+                    copyrightId = copyrightId,
+                )
+            }
+        }
+    }
+}

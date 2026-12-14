@@ -1,0 +1,938 @@
+package com.cloudwrist.music.playback
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.cloudwrist.music.MainActivity
+import com.cloudwrist.music.data.NetEaseDirectRepository
+import com.cloudwrist.music.data.NetEaseDownloadRepository
+import com.cloudwrist.music.data.ExternalMusicRepository
+import com.cloudwrist.music.data.ExternalTrack
+import com.cloudwrist.music.data.ListeningStatsRepository
+import com.cloudwrist.music.data.NetEaseTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+internal data class ScrobblePayload(
+    val songId: Long,
+    val playedSeconds: Long,
+    val completed: Boolean,
+)
+
+/**
+ * Tracks actual elapsed playing time (ignoring paused intervals) for the active song
+ * and emits a single verified [ScrobblePayload] once the track finishes or is skipped after >= 30s.
+ */
+internal class ScrobbleSessionTracker(
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+) {
+    private var activeSongId: Long = 0L
+    private var activeDurationMs: Long = 0L
+    private var accumulatedPlayMs: Long = 0L
+    private var playingSinceMs: Long? = null
+    private var reported: Boolean = false
+
+    fun onTrackChanged(songId: Long, durationMs: Long, isPlaying: Boolean): ScrobblePayload? {
+        val pending = flush(completed = false)
+        activeSongId = songId.coerceAtLeast(0L)
+        activeDurationMs = durationMs.coerceAtLeast(0L)
+        accumulatedPlayMs = 0L
+        playingSinceMs = if (isPlaying && activeSongId > 0L) nowMs() else null
+        reported = false
+        return pending
+    }
+
+    fun updateDuration(durationMs: Long) {
+        if (durationMs > 0L) activeDurationMs = durationMs
+    }
+
+    fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (activeSongId <= 0L) return
+        val now = nowMs()
+        if (isPlaying) {
+            if (playingSinceMs == null) playingSinceMs = now
+        } else {
+            val started = playingSinceMs
+            if (started != null && now > started) {
+                accumulatedPlayMs += (now - started)
+            }
+            playingSinceMs = null
+        }
+    }
+
+    fun onTrackCompleted(willRepeatSameTrack: Boolean): ScrobblePayload? {
+        val payload = flush(completed = true)
+        if (willRepeatSameTrack && activeSongId > 0L) {
+            accumulatedPlayMs = 0L
+            playingSinceMs = nowMs()
+            reported = false
+        }
+        return payload
+    }
+
+    fun flush(completed: Boolean): ScrobblePayload? {
+        if (reported || activeSongId <= 0L) return null
+        val now = nowMs()
+        val started = playingSinceMs
+        if (started != null && now > started) {
+            accumulatedPlayMs += (now - started)
+            playingSinceMs = null
+        }
+        val minRequiredMs = when {
+            activeDurationMs in 1L..59_999L -> (activeDurationMs / 2L).coerceAtLeast(10_000L)
+            else -> 30_000L
+        }
+        if (accumulatedPlayMs < minRequiredMs) return null
+        reported = true
+        val maxSec = if (activeDurationMs > 0L) (activeDurationMs / 1_000L).coerceAtLeast(1L) else 3_600L
+        val playedSec = (accumulatedPlayMs / 1_000L).coerceIn(1L, maxSec)
+        return ScrobblePayload(
+            songId = activeSongId,
+            playedSeconds = playedSec,
+            completed = completed,
+        )
+    }
+}
+
+internal object NetEasePlaybackHost {
+    private var service: MusicService? = null
+    private var pending: Triple<NetEaseTrack, List<NetEaseTrack>, Boolean>? = null
+
+    private val _loadingTrack = MutableStateFlow<NetEaseTrack?>(null)
+    val loadingTrack: StateFlow<NetEaseTrack?> = _loadingTrack.asStateFlow()
+
+    private val _currentTrack = MutableStateFlow<NetEaseTrack?>(null)
+    val currentTrack: StateFlow<NetEaseTrack?> = _currentTrack.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    private val _heartbeatActive = MutableStateFlow(false)
+    val heartbeatActive: StateFlow<Boolean> = _heartbeatActive.asStateFlow()
+
+    private val _queueSnapshot = MutableStateFlow<Pair<List<NetEaseTrack>, Int>>(emptyList<NetEaseTrack>() to -1)
+    val queueSnapshot: StateFlow<Pair<List<NetEaseTrack>, Int>> = _queueSnapshot.asStateFlow()
+
+    fun attach(target: MusicService) {
+        service = target
+        pending?.let { (track, queue, hb) ->
+            pending = null
+            target.playNetEaseQueue(track, queue, hb)
+        }
+    }
+
+    fun detach(target: MusicService) {
+        if (service === target) service = null
+    }
+
+    fun play(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
+        _error.value = null
+        _currentTrack.value = track
+        _heartbeatActive.value = heartbeatMode
+        val target = service
+        if (target != null) {
+            target.playNetEaseQueue(track, queue, heartbeatMode)
+        } else {
+            pending = Triple(track, queue, heartbeatMode)
+            _loadingTrack.value = track
+        }
+    }
+
+    fun hasQueue(): Boolean = service?.hasNetEaseQueue() == true
+
+    fun step(delta: Int): Boolean = service?.stepNetEase(delta) == true
+
+    fun jumpTo(index: Int): Boolean = service?.jumpToNetEaseIndex(index) == true
+
+    fun removeAt(index: Int): Boolean = service?.removeNetEaseAt(index) == true
+
+    fun playNext(track: NetEaseTrack): Boolean = service?.insertNetEaseNext(track) == true
+
+    fun clear() {
+        pending = null
+        _loadingTrack.value = null
+        _currentTrack.value = null
+        _error.value = null
+        _heartbeatActive.value = false
+        _queueSnapshot.value = emptyList<NetEaseTrack>() to -1
+        service?.clearNetEaseQueue()
+    }
+
+    internal fun updateQueue(queue: List<NetEaseTrack>, index: Int) {
+        _queueSnapshot.value = queue to index
+    }
+
+    internal fun updateHeartbeatActive(active: Boolean) {
+        _heartbeatActive.value = active
+    }
+
+    fun clearError() {
+        _error.value = null
+    }
+
+    internal fun updateLoading(track: NetEaseTrack?) {
+        _loadingTrack.value = track
+    }
+
+    internal fun updateCurrent(track: NetEaseTrack?) {
+        _currentTrack.value = track
+    }
+
+    internal fun updateError(message: String?) {
+        _error.value = message
+    }
+}
+
+internal data class AppStatsPayload(
+    val title: String,
+    val artist: String,
+    val source: String,
+    val playedSeconds: Long,
+)
+
+/**
+ * Tracks actual elapsed play time for ALL songs played inside the app (Local, NetEase, External)
+ * for the in-app ListeningStatsRepository (distinct from NetEase ScrobbleSessionTracker).
+ */
+internal class AppStatsSessionTracker(
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+) {
+    private var activeTitle: String = ""
+    private var activeArtist: String = ""
+    private var activeSource: String = ""
+    private var accumulatedPlayMs: Long = 0L
+    private var playingSinceMs: Long? = null
+    private var reported: Boolean = false
+
+    fun onTrackChanged(title: String, artist: String, source: String, isPlaying: Boolean): AppStatsPayload? {
+        val pending = flush()
+        activeTitle = title.trim()
+        activeArtist = artist.trim()
+        activeSource = source
+        accumulatedPlayMs = 0L
+        playingSinceMs = if (isPlaying && activeTitle.isNotBlank()) nowMs() else null
+        reported = false
+        return pending
+    }
+
+    fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (activeTitle.isBlank()) return
+        val now = nowMs()
+        if (isPlaying) {
+            if (playingSinceMs == null) playingSinceMs = now
+        } else {
+            val started = playingSinceMs
+            if (started != null && now > started) accumulatedPlayMs += (now - started)
+            playingSinceMs = null
+        }
+    }
+
+    fun onTrackCompleted(willRepeatSameTrack: Boolean): AppStatsPayload? {
+        val payload = flush()
+        if (willRepeatSameTrack && activeTitle.isNotBlank()) {
+            accumulatedPlayMs = 0L
+            playingSinceMs = nowMs()
+            reported = false
+        }
+        return payload
+    }
+
+    fun flush(): AppStatsPayload? {
+        if (reported || activeTitle.isBlank()) return null
+        val now = nowMs()
+        val started = playingSinceMs
+        if (started != null && now > started) {
+            accumulatedPlayMs += (now - started)
+            playingSinceMs = null
+        }
+        if (accumulatedPlayMs < 15_000L) return null
+        reported = true
+        return AppStatsPayload(
+            title = activeTitle,
+            artist = activeArtist,
+            source = activeSource,
+            playedSeconds = (accumulatedPlayMs / 1_000L).coerceAtLeast(15L),
+        )
+    }
+}
+
+internal object ExternalPlaybackHost {
+    private var service: MusicService? = null
+    private var pending: Pair<ExternalTrack, List<ExternalTrack>>? = null
+
+    private val _loadingTrack = MutableStateFlow<ExternalTrack?>(null)
+    val loadingTrack: StateFlow<ExternalTrack?> = _loadingTrack.asStateFlow()
+
+    private val _currentTrack = MutableStateFlow<ExternalTrack?>(null)
+    val currentTrack: StateFlow<ExternalTrack?> = _currentTrack.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    fun attach(target: MusicService) {
+        service = target
+        pending?.let { (track, queue) ->
+            pending = null
+            target.playExternalQueue(track, queue)
+        }
+    }
+
+    fun detach(target: MusicService) {
+        if (service === target) service = null
+    }
+
+    fun play(track: ExternalTrack, queue: List<ExternalTrack>) {
+        _error.value = null
+        _currentTrack.value = track
+        val target = service
+        if (target != null) {
+            target.playExternalQueue(track, queue)
+        } else {
+            pending = track to queue
+            _loadingTrack.value = track
+        }
+    }
+
+    fun hasQueue(): Boolean = service?.hasExternalQueue() == true
+    fun step(delta: Int): Boolean = service?.stepExternal(delta) == true
+    fun getQueue(): Pair<List<ExternalTrack>, Int> = service?.getExternalQueueSnapshot() ?: (emptyList<ExternalTrack>() to -1)
+    fun jumpTo(index: Int): Boolean = service?.jumpToExternalIndex(index) == true
+    fun removeAt(index: Int): Boolean = service?.removeExternalAt(index) == true
+
+    fun clear() {
+        pending = null
+        _loadingTrack.value = null
+        _currentTrack.value = null
+        _error.value = null
+        service?.clearExternalQueue()
+    }
+
+    fun clearError() { _error.value = null }
+    internal fun updateLoading(track: ExternalTrack?) { _loadingTrack.value = track }
+    internal fun updateCurrent(track: ExternalTrack?) { _currentTrack.value = track }
+    internal fun updateError(message: String?) { _error.value = message }
+}
+
+@OptIn(UnstableApi::class)
+class MusicService : MediaSessionService() {
+    private var mediaSession: MediaSession? = null
+    private var exoPlayer: ExoPlayer? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var netEaseRepository: NetEaseDirectRepository
+    private lateinit var netEaseDownloadRepository: NetEaseDownloadRepository
+    private lateinit var statsRepository: ListeningStatsRepository
+    private val externalRepository = ExternalMusicRepository()
+
+    private var netEaseQueue: List<NetEaseTrack> = emptyList()
+    private var netEaseIndex: Int = -1
+    private var heartbeatModeActive: Boolean = false
+    private var heartbeatAppendJob: Job? = null
+    private var externalQueue: List<ExternalTrack> = emptyList()
+    private var externalIndex: Int = -1
+    private var resolveJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var sleepStopAtTrackEnd: Boolean = false
+    private lateinit var audioEffects: AudioEffectsManager
+    private val scrobbleTracker = ScrobbleSessionTracker()
+    private val appStatsTracker = AppStatsSessionTracker()
+    private val scrobbleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        netEaseRepository = NetEaseDirectRepository(this)
+        netEaseDownloadRepository = NetEaseDownloadRepository(this)
+        statsRepository = ListeningStatsRepository(this)
+        audioEffects = AudioEffectsManager(this)
+        PlaybackExtrasHost.syncInitial(audioEffects.currentPreset, audioEffects.currentSpeed, audioEffects.customBands)
+        val player = ExoPlayer.Builder(this)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+        exoPlayer = player
+        player.setPlaybackSpeed(audioEffects.currentSpeed)
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                audioEffects.bindSession(audioSessionId)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                scrobbleTracker.onIsPlayingChanged(isPlaying)
+                appStatsTracker.onIsPlayingChanged(isPlaying)
+                publishWidgetSnapshot(player)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && sleepStopAtTrackEnd) {
+                    sleepStopAtTrackEnd = false
+                    PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
+                    player.pause()
+                }
+                val songId = extractCloudSongId(mediaItem)
+                val dur = player.duration.coerceAtLeast(0L)
+                val completedPrev = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                if (completedPrev) {
+                    dispatchScrobble(scrobbleTracker.onTrackCompleted(willRepeatSameTrack = false))
+                    dispatchAppStats(appStatsTracker.onTrackCompleted(willRepeatSameTrack = false))
+                }
+                val skippedPrev = scrobbleTracker.onTrackChanged(songId, dur, player.isPlaying)
+                if (!completedPrev) dispatchScrobble(skippedPrev)
+
+                val mTitle = mediaItem?.mediaMetadata?.title?.toString().orEmpty()
+                val mArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
+                val mSource = classifyTrackSource(mediaItem)
+                val skippedStats = appStatsTracker.onTrackChanged(mTitle, mArtist, mSource, player.isPlaying)
+                if (!completedPrev) dispatchAppStats(skippedStats)
+                publishWidgetSnapshot(player)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    scrobbleTracker.updateDuration(player.duration.coerceAtLeast(0L))
+                    audioEffects.bindSession(player.audioSessionId)
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    val repeatOne = player.repeatMode == Player.REPEAT_MODE_ONE
+                    dispatchScrobble(scrobbleTracker.onTrackCompleted(willRepeatSameTrack = repeatOne))
+                    dispatchAppStats(appStatsTracker.onTrackCompleted(willRepeatSameTrack = repeatOne))
+                    if (sleepStopAtTrackEnd) {
+                        sleepStopAtTrackEnd = false
+                        PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
+                        player.pause()
+                        publishWidgetSnapshot(player)
+                        return
+                    }
+                    if (netEaseQueue.isNotEmpty()) {
+                        when {
+                            repeatOne -> {
+                                player.seekTo(0L)
+                                player.play()
+                            }
+                            player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ALL || netEaseIndex < netEaseQueue.lastIndex -> {
+                                stepNetEase(1)
+                            }
+                        }
+                    } else if (externalQueue.isNotEmpty()) {
+                        when {
+                            repeatOne -> {
+                                player.seekTo(0L)
+                                player.play()
+                            }
+                            player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ALL || externalIndex < externalQueue.lastIndex -> {
+                                stepExternal(1)
+                            }
+                        }
+                    }
+                }
+            }
+        })
+
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands {
+                val base = super.getAvailableCommands()
+                if (netEaseQueue.size <= 1 && externalQueue.size <= 1) return base
+                return base.buildUpon()
+                    .addAll(
+                        COMMAND_SEEK_TO_NEXT,
+                        COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        COMMAND_SEEK_TO_PREVIOUS,
+                        COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    )
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                if ((netEaseQueue.size > 1 || externalQueue.size > 1) && command in setOf(
+                        COMMAND_SEEK_TO_NEXT,
+                        COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        COMMAND_SEEK_TO_PREVIOUS,
+                        COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    )
+                ) return true
+                return super.isCommandAvailable(command)
+            }
+
+            override fun hasNextMediaItem(): Boolean =
+                if (netEaseQueue.size > 1 || externalQueue.size > 1) true else super.hasNextMediaItem()
+
+            override fun hasPreviousMediaItem(): Boolean =
+                if (netEaseQueue.size > 1 || externalQueue.size > 1) true else super.hasPreviousMediaItem()
+
+            override fun seekToNext() {
+                if (!stepNetEase(1) && !stepExternal(1)) super.seekToNext()
+            }
+
+            override fun seekToNextMediaItem() {
+                if (!stepNetEase(1) && !stepExternal(1)) super.seekToNextMediaItem()
+            }
+
+            override fun seekToPrevious() {
+                if (!stepNetEase(-1) && !stepExternal(-1)) super.seekToPrevious()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                if (!stepNetEase(-1) && !stepExternal(-1)) super.seekToPreviousMediaItem()
+            }
+        }
+
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(sessionActivity)
+            .build()
+        NetEasePlaybackHost.attach(this)
+        ExternalPlaybackHost.attach(this)
+        PlaybackExtrasHost.attach(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_WIDGET_TOGGLE -> {
+                exoPlayer?.let { p ->
+                    if (p.isPlaying) p.pause() else if (p.mediaItemCount > 0) p.play()
+                    publishWidgetSnapshot(p)
+                }
+            }
+            ACTION_WIDGET_NEXT -> {
+                if (!stepNetEase(1) && !stepExternal(1)) {
+                    exoPlayer?.seekToNextMediaItem()
+                }
+            }
+            ACTION_WIDGET_PREV -> {
+                if (!stepNetEase(-1) && !stepExternal(-1)) {
+                    exoPlayer?.seekToPreviousMediaItem()
+                }
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun publishWidgetSnapshot(player: ExoPlayer) {
+        val item = player.currentMediaItem
+        val title = item?.mediaMetadata?.title?.toString().orEmpty()
+            .ifBlank { NetEasePlaybackHost.currentTrack.value?.title.orEmpty() }
+            .ifBlank { "云腕音乐" }
+        val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
+            .ifBlank { NetEasePlaybackHost.currentTrack.value?.artist.orEmpty() }
+            .ifBlank { "点击打开播放" }
+        val isNetEase = item?.mediaId?.startsWith(PlayerUiState.NETEASE_MEDIA_PREFIX) == true || netEaseQueue.isNotEmpty()
+        WidgetStateStore.saveAndNotify(this, title, artist, player.isPlaying, isNetEase)
+    }
+
+    internal fun playNetEaseQueue(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
+        clearExternalQueue()
+        heartbeatAppendJob?.cancel()
+        heartbeatModeActive = heartbeatMode
+        NetEasePlaybackHost.updateHeartbeatActive(heartbeatMode)
+        netEaseQueue = queue.ifEmpty { listOf(track) }
+        netEaseIndex = netEaseQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        resolveAndPlayCurrent()
+        maybeAppendHeartbeatTracks()
+    }
+
+    internal fun clearNetEaseQueue() {
+        dispatchScrobble(scrobbleTracker.flush(completed = false))
+        resolveJob?.cancel()
+        resolveJob = null
+        heartbeatAppendJob?.cancel()
+        heartbeatAppendJob = null
+        heartbeatModeActive = false
+        NetEasePlaybackHost.updateHeartbeatActive(false)
+        netEaseQueue = emptyList()
+        netEaseIndex = -1
+        NetEasePlaybackHost.updateQueue(emptyList(), -1)
+    }
+
+    internal fun hasNetEaseQueue(): Boolean = netEaseQueue.isNotEmpty()
+
+    internal fun stepNetEase(delta: Int): Boolean {
+        if (netEaseQueue.isEmpty()) return false
+        val player = exoPlayer ?: return false
+        dispatchScrobble(scrobbleTracker.flush(completed = false))
+        netEaseIndex = if (player.shuffleModeEnabled && netEaseQueue.size > 1) {
+            netEaseQueue.indices.filter { it != netEaseIndex }.random()
+        } else {
+            val raw = netEaseIndex + delta
+            when {
+                raw in netEaseQueue.indices -> raw
+                raw >= netEaseQueue.size -> 0
+                else -> netEaseQueue.lastIndex
+            }
+        }
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        resolveAndPlayCurrent()
+        maybeAppendHeartbeatTracks()
+        return true
+    }
+
+    internal fun jumpToNetEaseIndex(index: Int): Boolean {
+        if (index !in netEaseQueue.indices) return false
+        dispatchScrobble(scrobbleTracker.flush(completed = false))
+        netEaseIndex = index
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        resolveAndPlayCurrent()
+        maybeAppendHeartbeatTracks()
+        return true
+    }
+
+    internal fun removeNetEaseAt(index: Int): Boolean {
+        if (index !in netEaseQueue.indices || netEaseQueue.size <= 1) return false
+        val mutable = netEaseQueue.toMutableList()
+        mutable.removeAt(index)
+        netEaseQueue = mutable
+        if (index < netEaseIndex) {
+            netEaseIndex -= 1
+        } else if (index == netEaseIndex) {
+            netEaseIndex = netEaseIndex.coerceAtMost(netEaseQueue.lastIndex)
+            resolveAndPlayCurrent()
+        }
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        return true
+    }
+
+    internal fun insertNetEaseNext(track: NetEaseTrack): Boolean {
+        if (netEaseQueue.isEmpty()) {
+            playNetEaseQueue(track, listOf(track), heartbeatMode = false)
+            return true
+        }
+        val mutable = netEaseQueue.toMutableList()
+        val insertAt = (netEaseIndex + 1).coerceIn(0, mutable.size)
+        mutable.add(insertAt, track)
+        netEaseQueue = mutable
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        return true
+    }
+
+    private fun maybeAppendHeartbeatTracks() {
+        if (!heartbeatModeActive || netEaseQueue.isEmpty()) return
+        if (netEaseIndex < netEaseQueue.size - 2) return
+        if (heartbeatAppendJob?.isActive == true) return
+        val seedId = netEaseQueue.getOrNull(netEaseIndex)?.id ?: return
+        heartbeatAppendJob = serviceScope.launch {
+            val batch = runCatching { netEaseRepository.fetchHeartbeatTracks(seedSongId = seedId) }.getOrNull()
+                ?: return@launch
+            if (!heartbeatModeActive || batch.tracks.isEmpty()) return@launch
+            val existingIds = netEaseQueue.mapTo(HashSet()) { it.id }
+            val fresh = batch.tracks.filter { it.id !in existingIds }
+            if (fresh.isNotEmpty()) {
+                netEaseQueue = netEaseQueue + fresh
+                NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+            }
+        }
+    }
+
+    internal fun startSleepTimerMinutes(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(1, 240)
+        sleepTimerJob?.cancel()
+        sleepStopAtTrackEnd = false
+        val totalMs = safeMinutes * 60_000L
+        val endElapsed = SystemClock.elapsedRealtime() + totalMs
+        PlaybackExtrasHost.updateSleepTimer(SleepTimerState(active = true, endOfTrack = false, remainingMs = totalMs))
+        sleepTimerJob = serviceScope.launch {
+            while (true) {
+                val rem = (endElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                PlaybackExtrasHost.updateSleepTimer(SleepTimerState(active = true, endOfTrack = false, remainingMs = rem))
+                if (rem <= 4_000L && rem > 0L) {
+                    exoPlayer?.volume = (rem.toFloat() / 4_000f).coerceIn(0.05f, 1f)
+                }
+                if (rem <= 0L) {
+                    exoPlayer?.let { p ->
+                        p.pause()
+                        p.volume = 1f
+                        publishWidgetSnapshot(p)
+                    }
+                    PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
+                    break
+                }
+                delay(1_000L)
+            }
+        }
+    }
+
+    internal fun startSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepStopAtTrackEnd = true
+        exoPlayer?.volume = 1f
+        PlaybackExtrasHost.updateSleepTimer(SleepTimerState(active = true, endOfTrack = true, remainingMs = 0L))
+    }
+
+    internal fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepStopAtTrackEnd = false
+        exoPlayer?.volume = 1f
+        PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
+    }
+
+    internal fun applyEqPreset(preset: EqPreset) {
+        audioEffects.setPreset(preset)
+        exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
+    }
+
+    internal fun applyCustomEqBands(bands: List<Float>) {
+        audioEffects.setCustomBands(bands)
+        exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
+    }
+
+    internal fun applyPlaybackSpeed(speed: Float) {
+        val safe = speed.coerceIn(0.5f, 2.0f)
+        audioEffects.setSpeed(safe)
+        exoPlayer?.setPlaybackSpeed(safe)
+    }
+
+    private fun resolveAndPlayCurrent() {
+        val player = exoPlayer ?: return
+        val track = netEaseQueue.getOrNull(netEaseIndex) ?: return
+        resolveJob?.cancel()
+        NetEasePlaybackHost.updateError(null)
+        NetEasePlaybackHost.updateCurrent(track)
+        NetEasePlaybackHost.updateLoading(track)
+        resolveJob = serviceScope.launch {
+            netEaseDownloadRepository.reload()
+            val localFile = netEaseDownloadRepository.findDownloadedFile(track.id)
+            val playbackUri = if (localFile != null) {
+                Uri.fromFile(localFile)
+            } else {
+                val streamUrl = netEaseRepository.resolveTrackUrl(track.id)
+                if (streamUrl.isNullOrBlank()) {
+                    NetEasePlaybackHost.updateLoading(null)
+                    NetEasePlaybackHost.updateError("「${track.title}」暂无可用音源（需 VIP 或受版权限制）")
+                    return@launch
+                }
+                Uri.parse(streamUrl)
+            }
+            val metadata = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .setAlbumTitle(track.album)
+                .apply {
+                    if (track.coverUrl.isNotBlank()) setArtworkUri(Uri.parse(track.coverUrl))
+                }
+                .build()
+            val item = MediaItem.Builder()
+                .setMediaId("${PlayerUiState.NETEASE_MEDIA_PREFIX}${track.id}")
+                .setUri(playbackUri)
+                .setMediaMetadata(metadata)
+                .build()
+            player.setMediaItem(item)
+            NetEasePlaybackHost.updateLoading(null)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    internal fun playExternalQueue(track: ExternalTrack, queue: List<ExternalTrack>) {
+        clearNetEaseQueue()
+        externalQueue = queue.ifEmpty { listOf(track) }
+        externalIndex = externalQueue.indexOfFirst { it.id == track.id && it.source == track.source }.coerceAtLeast(0)
+        resolveAndPlayCurrentExternal()
+    }
+
+    internal fun clearExternalQueue() {
+        dispatchAppStats(appStatsTracker.flush())
+        if (externalQueue.isNotEmpty()) {
+            resolveJob?.cancel()
+            resolveJob = null
+        }
+        externalQueue = emptyList()
+        externalIndex = -1
+    }
+
+    internal fun hasExternalQueue(): Boolean = externalQueue.isNotEmpty()
+
+    internal fun getExternalQueueSnapshot(): Pair<List<ExternalTrack>, Int> = externalQueue to externalIndex
+
+    internal fun jumpToExternalIndex(index: Int): Boolean {
+        if (index !in externalQueue.indices) return false
+        dispatchAppStats(appStatsTracker.flush())
+        externalIndex = index
+        resolveAndPlayCurrentExternal()
+        return true
+    }
+
+    internal fun removeExternalAt(index: Int): Boolean {
+        if (index !in externalQueue.indices || externalQueue.size <= 1) return false
+        val mutable = externalQueue.toMutableList()
+        mutable.removeAt(index)
+        externalQueue = mutable
+        if (index < externalIndex) {
+            externalIndex -= 1
+        } else if (index == externalIndex) {
+            externalIndex = externalIndex.coerceAtMost(externalQueue.lastIndex)
+            resolveAndPlayCurrentExternal()
+        }
+        return true
+    }
+
+    internal fun stepExternal(delta: Int): Boolean {
+        if (externalQueue.isEmpty()) return false
+        val player = exoPlayer ?: return false
+        dispatchAppStats(appStatsTracker.flush())
+        externalIndex = if (player.shuffleModeEnabled && externalQueue.size > 1) {
+            externalQueue.indices.filter { it != externalIndex }.random()
+        } else {
+            val raw = externalIndex + delta
+            when {
+                raw in externalQueue.indices -> raw
+                raw >= externalQueue.size -> 0
+                else -> externalQueue.lastIndex
+            }
+        }
+        resolveAndPlayCurrentExternal()
+        return true
+    }
+
+    private fun resolveAndPlayCurrentExternal() {
+        val player = exoPlayer ?: return
+        val track = externalQueue.getOrNull(externalIndex) ?: return
+        resolveJob?.cancel()
+        ExternalPlaybackHost.updateError(null)
+        ExternalPlaybackHost.updateCurrent(track)
+        ExternalPlaybackHost.updateLoading(track)
+        resolveJob = serviceScope.launch {
+            val coverUrl = externalRepository.resolveCoverUrl(track)
+            val resolvedTrack = if (coverUrl.isNotBlank()) track.copy(coverUrl = coverUrl) else track
+            if (coverUrl.isNotBlank()) ExternalPlaybackHost.updateCurrent(resolvedTrack)
+            val streamUrl = externalRepository.resolveStreamUrl(resolvedTrack)
+            if (streamUrl.isNullOrBlank()) {
+                ExternalPlaybackHost.updateLoading(null)
+                ExternalPlaybackHost.updateError("「${track.title}」在${track.source.label}暂无可用音源，可切换其他音源试试")
+                return@launch
+            }
+            val metadata = MediaMetadata.Builder()
+                .setTitle(resolvedTrack.title)
+                .setArtist(resolvedTrack.artist)
+                .setAlbumTitle(resolvedTrack.album)
+                .apply {
+                    if (resolvedTrack.coverUrl.isNotBlank()) setArtworkUri(Uri.parse(resolvedTrack.coverUrl))
+                }
+                .build()
+            val item = MediaItem.Builder()
+                .setMediaId(resolvedTrack.mediaId)
+                .setUri(Uri.parse(streamUrl))
+                .setMediaMetadata(metadata)
+                .build()
+            player.setMediaItem(item)
+            ExternalPlaybackHost.updateLoading(null)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    private fun classifyTrackSource(item: MediaItem?): String {
+        val id = item?.mediaId.orEmpty()
+        return when {
+            id.startsWith(PlayerUiState.NETEASE_MEDIA_PREFIX) -> "网易云音乐"
+            id.startsWith(ExternalTrack.EXTERNAL_MEDIA_PREFIX) -> "全网聚合"
+            (item?.mediaMetadata?.extras?.getLong("cloud_id", 0L) ?: 0L) > 0L -> "网易云离线"
+            else -> "本地音乐"
+        }
+    }
+
+    private fun dispatchAppStats(payload: AppStatsPayload?) {
+        if (payload == null) return
+        scrobbleScope.launch {
+            runCatching {
+                statsRepository.recordPlay(
+                    title = payload.title,
+                    artist = payload.artist,
+                    source = payload.source,
+                    playedSeconds = payload.playedSeconds,
+                )
+            }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    private fun extractCloudSongId(item: MediaItem?): Long {
+        if (item == null) return 0L
+        val mediaId = item.mediaId
+        if (mediaId.startsWith(PlayerUiState.NETEASE_MEDIA_PREFIX)) {
+            mediaId.removePrefix(PlayerUiState.NETEASE_MEDIA_PREFIX).toLongOrNull()?.let {
+                if (it > 0L) return it
+            }
+        }
+        return item.mediaMetadata.extras?.getLong("cloud_id", 0L)?.takeIf { it > 0L } ?: 0L
+    }
+
+    private fun dispatchScrobble(payload: ScrobblePayload?) {
+        if (payload == null) return
+        scrobbleScope.launch {
+            runCatching {
+                netEaseRepository.scrobbleTrack(
+                    songId = payload.songId,
+                    playedSeconds = payload.playedSeconds,
+                    completed = payload.completed,
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        dispatchScrobble(scrobbleTracker.flush(completed = false))
+        dispatchAppStats(appStatsTracker.flush())
+        NetEasePlaybackHost.detach(this)
+        ExternalPlaybackHost.detach(this)
+        PlaybackExtrasHost.detach(this)
+        sleepTimerJob?.cancel()
+        heartbeatAppendJob?.cancel()
+        resolveJob?.cancel()
+        serviceScope.cancel()
+        audioEffects.releaseEffects()
+        mediaSession?.run {
+            exoPlayer?.release()
+            release()
+        }
+        exoPlayer = null
+        mediaSession = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_WIDGET_TOGGLE = "com.cloudwrist.music.action.WIDGET_TOGGLE"
+        const val ACTION_WIDGET_PREV = "com.cloudwrist.music.action.WIDGET_PREV"
+        const val ACTION_WIDGET_NEXT = "com.cloudwrist.music.action.WIDGET_NEXT"
+
+        fun dispatchControlAction(context: Context, action: String) {
+            runCatching {
+                val intent = Intent(context.applicationContext, MusicService::class.java).setAction(action)
+                context.applicationContext.startService(intent)
+            }
+        }
+    }
+}

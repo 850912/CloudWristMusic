@@ -1,0 +1,1057 @@
+package com.cloudwrist.music.ui
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
+import com.cloudwrist.music.R
+import androidx.wear.compose.foundation.lazy.itemsIndexed
+import androidx.wear.compose.material3.*
+import androidx.wear.compose.material3.lazy.transformedHeight
+import com.cloudwrist.music.data.LyricLine
+import com.cloudwrist.music.data.LyricTimeline
+import com.cloudwrist.music.data.LyricsResult
+import com.cloudwrist.music.data.NetEaseDirectRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+enum class PosterBackgroundStyle(val label: String, val supportsCardShadow: Boolean) {
+    BLUR_COVER("高斯模糊", false),
+    COVER_COLOR("封面取色", false),
+    MIDNIGHT("午夜纯黑", true),
+    CREAM_PAPER("奶油纸白", true),
+}
+
+enum class PosterExportMode(val label: String) {
+    STATIC_IMAGE("静态图"),
+    MOTION_PHOTO("动态实况"),
+    MOTION_VIDEO("动态视频"),
+}
+
+internal object LyricSharePosterRenderer {
+
+    @Volatile
+    private var cachedHarmonyTypeface: Typeface? = null
+
+    @Volatile
+    private var cachedHarmonyBoldTypeface: Typeface? = null
+
+    @Volatile
+    private var cachedFeedbackQrBitmap: Bitmap? = null
+
+    private fun feedbackQrBitmap(context: Context): Bitmap? {
+        cachedFeedbackQrBitmap?.takeIf { !it.isRecycled }?.let { return it }
+        val opts = BitmapFactory.Options().apply { inScaled = false }
+        val decoded = runCatching {
+            BitmapFactory.decodeResource(context.applicationContext.resources, R.drawable.feedback_qr_code, opts)
+        }.getOrNull()
+        if (decoded != null) cachedFeedbackQrBitmap = decoded
+        return decoded
+    }
+
+    internal fun harmonyTypeface(context: Context): Typeface {
+        cachedHarmonyTypeface?.let { return it }
+        val loaded = runCatching {
+            ResourcesCompat.getFont(context.applicationContext, R.font.harmonyos_sans_sc_regular)
+        }.getOrNull() ?: Typeface.DEFAULT
+        cachedHarmonyTypeface = loaded
+        return loaded
+    }
+
+    internal fun harmonyBoldTypeface(context: Context): Typeface {
+        cachedHarmonyBoldTypeface?.let { return it }
+        val base = harmonyTypeface(context)
+        val bold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { Typeface.create(base, 700, false) }.getOrNull()
+        } else {
+            null
+        } ?: Typeface.create(base, Typeface.BOLD)
+        cachedHarmonyBoldTypeface = bold
+        return bold
+    }
+
+    fun render(
+        context: Context,
+        title: String,
+        artist: String,
+        artwork: Bitmap?,
+        lines: List<LyricLine>,
+        style: PosterBackgroundStyle,
+        includeTranslation: Boolean,
+        includeQrCode: Boolean,
+        cardShadow: Boolean,
+        songShareUrl: String?,
+        targetWidth: Int = 2160,
+    ): Bitmap {
+        // Default 2160px (2x 1080p Ultra-HD) static poster with true-bold vector FILL typography (zero fake-bold stroke smear)
+        val width = targetWidth.coerceIn(720, 2160)
+        val scale = width.toFloat() / 1080f
+        val padH = 92f * scale
+        val contentWidth = (width - padH * 2).toInt()
+        val isLight = style == PosterBackgroundStyle.CREAM_PAPER
+        val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
+        val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
+        val harmonyBold = harmonyBoldTypeface(context)
+
+        val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
+        val lyricPaint = TextPaint(crispFlags).apply {
+            color = primaryText
+            textSize = 56f * scale
+            typeface = harmonyBold
+            this.style = Paint.Style.FILL
+            letterSpacing = 0.012f
+        }
+        val transPaint = TextPaint(crispFlags).apply {
+            color = secondaryText
+            textSize = 34f * scale
+            typeface = harmonyBold
+            this.style = Paint.Style.FILL
+            letterSpacing = 0.005f
+        }
+
+        val safeLines = lines.ifEmpty {
+            listOf(LyricLine(0L, title.ifBlank { "云腕音乐" }))
+        }
+
+        val layouts = safeLines.map { line ->
+            val mainLayout = StaticLayout.Builder
+                .obtain(line.text, 0, line.text.length, lyricPaint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(12f * scale, 1.0f)
+                .build()
+            val transText = if (includeTranslation) line.translation.trim() else ""
+            val transLayout = if (transText.isNotEmpty()) {
+                StaticLayout.Builder
+                    .obtain(transText, 0, transText.length, transPaint, contentWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(6f * scale, 1.0f)
+                    .build()
+            } else null
+            mainLayout to transLayout
+        }
+
+        val topGap = 96f * scale
+        val coverSize = 148f * scale
+        val headerToLyricsGap = 72f * scale
+        val lyricsGap = 40f * scale
+        val transGap = 14f * scale
+        val lyricsHeight = layouts.sumOf { (main, trans) ->
+            main.height + (trans?.let { it.height + transGap.toInt() } ?: 0)
+        }.toFloat() + (layouts.size - 1).coerceAtLeast(0) * lyricsGap
+        val lyricsToFooterGap = 80f * scale
+        val footerHeight = 168f * scale
+        val rawCanonical1080 = ((topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToFooterGap + footerHeight) / scale).toInt()
+        val canonical1080 = (((rawCanonical1080 + 12) / 24) * 24).coerceIn(672, 2592)
+        val height = ((canonical1080 * width) / 1080).coerceAtLeast(672)
+
+        val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        // 1-3 & 5. Crisp background, card shadow, header, and footer
+        drawStaticChrome(
+            canvas = canvas,
+            context = context,
+            width = width,
+            height = height,
+            scale = scale,
+            title = title,
+            artist = artist,
+            artwork = artwork,
+            style = style,
+            includeQrCode = includeQrCode,
+            cardShadow = cardShadow,
+            songShareUrl = songShareUrl,
+        )
+
+        // 4. Lyrics Block (razor-sharp 2K typography)
+        var y = topGap + coverSize + headerToLyricsGap
+        for ((mainLayout, transLayout) in layouts) {
+            canvas.save()
+            canvas.translate(padH, y)
+            mainLayout.draw(canvas)
+            y += mainLayout.height
+            if (transLayout != null) {
+                y += transGap
+                canvas.translate(0f, mainLayout.height + transGap)
+                transLayout.draw(canvas)
+                y += transLayout.height
+            }
+            canvas.restore()
+            y += lyricsGap
+        }
+
+        return out
+    }
+
+    /**
+     * Draws the exact static poster background, solid-only card shadow, header (cover + title + artist),
+     * and footer (divider + brand + optional QR code) at any target scale (e.g. 720p video).
+     */
+    internal fun drawStaticChrome(
+        canvas: Canvas,
+        context: Context,
+        width: Int,
+        height: Int,
+        scale: Float,
+        title: String,
+        artist: String,
+        artwork: Bitmap?,
+        style: PosterBackgroundStyle,
+        includeQrCode: Boolean,
+        cardShadow: Boolean,
+        songShareUrl: String?,
+    ) {
+        val padH = 92f * scale
+        val isLight = style == PosterBackgroundStyle.CREAM_PAPER
+        val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
+        val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
+        val mutedText = if (isLight) AndroidColor.argb(130, 24, 24, 28) else AndroidColor.argb(140, 255, 255, 255)
+        val harmonyBase = harmonyTypeface(context)
+        val harmonyBold = harmonyBoldTypeface(context)
+
+        drawBackground(canvas, width, height, artwork, style)
+
+        if (style.supportsCardShadow && cardShadow) {
+            val inset = 44f * scale
+            val cardRect = RectF(inset, inset, width - inset, height - inset)
+            val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLight) AndroidColor.rgb(252, 249, 242) else AndroidColor.rgb(24, 24, 30)
+                setShadowLayer(42f * scale, 0f, 18f * scale, AndroidColor.argb(if (isLight) 42 else 130, 0, 0, 0))
+            }
+            canvas.drawRoundRect(cardRect, 52f * scale, 52f * scale, cardPaint)
+        }
+
+        val topGap = 96f * scale
+        val coverSize = 148f * scale
+        val coverRect = RectF(padH, topGap, padH + coverSize, topGap + coverSize)
+        if (artwork != null) {
+            val saveCount = canvas.save()
+            val clipPath = Path().apply { addRoundRect(coverRect, 28f * scale, 28f * scale, Path.Direction.CW) }
+            canvas.clipPath(clipPath)
+            val srcRect = centerCropRect(artwork.width, artwork.height)
+            canvas.drawBitmap(artwork, srcRect, coverRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            canvas.restoreToCount(saveCount)
+        } else {
+            val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLight) AndroidColor.argb(26, 0, 0, 0) else AndroidColor.argb(38, 255, 255, 255)
+            }
+            canvas.drawRoundRect(coverRect, 28f * scale, 28f * scale, fallbackPaint)
+        }
+
+        val metaX = padH + coverSize + 34f * scale
+        val metaMaxW = (width - padH - metaX).toInt().coerceAtLeast(100)
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
+            color = primaryText
+            textSize = 44f * scale
+            typeface = harmonyBold
+            this.style = Paint.Style.FILL
+        }
+        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
+            color = secondaryText
+            textSize = 32f * scale
+            typeface = harmonyBold
+            this.style = Paint.Style.FILL
+        }
+        val safeTitle = title.ifBlank { "未知曲目" }
+        val titleLayout = StaticLayout.Builder
+            .obtain(safeTitle, 0, safeTitle.length, titlePaint, metaMaxW)
+            .setMaxLines(2)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        val artistStr = artist.ifBlank { "未知音乐人" }
+        val artistLayout = StaticLayout.Builder
+            .obtain(artistStr, 0, artistStr.length, artistPaint, metaMaxW)
+            .setMaxLines(1)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        val totalMetaH = titleLayout.height + 10f * scale + artistLayout.height
+        val metaStartY = topGap + (coverSize - totalMetaH) / 2f
+        canvas.save()
+        canvas.translate(metaX, metaStartY)
+        titleLayout.draw(canvas)
+        canvas.translate(0f, titleLayout.height + 10f * scale)
+        artistLayout.draw(canvas)
+        canvas.restore()
+
+        val footerHeight = 168f * scale
+        val footerTop = height - footerHeight
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isLight) AndroidColor.argb(30, 0, 0, 0) else AndroidColor.argb(42, 255, 255, 255)
+            strokeWidth = (2f * scale).coerceAtLeast(1f)
+        }
+        canvas.drawLine(padH, footerTop, width - padH, footerTop, dividerPaint)
+
+        val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
+            color = secondaryText
+            textSize = 33f * scale
+            typeface = harmonyBold
+            this.style = Paint.Style.FILL
+        }
+        val subBrandPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.DITHER_FLAG).apply {
+            color = mutedText
+            textSize = 24f * scale
+            typeface = harmonyBase
+        }
+        canvas.drawText("云腕音乐", padH, footerTop + 74f * scale, brandPaint)
+        val footerSub = if (includeQrCode) "扫码进入反馈页 · 酷安 / 抖音" else "CloudWrist Music · Lyrics Card"
+        canvas.drawText(footerSub, padH, footerTop + 112f * scale, subBrandPaint)
+
+        if (includeQrCode) {
+            val qrBmp = feedbackQrBitmap(context)
+            if (qrBmp != null) {
+                val qrOuterSize = 114f * scale
+                val qrRight = width - padH
+                val qrLeft = qrRight - qrOuterSize
+                val qrTop = footerTop + (footerHeight - qrOuterSize) / 2f
+                val qrCardRect = RectF(qrLeft, qrTop, qrRight, qrTop + qrOuterSize)
+                val qrBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AndroidColor.WHITE
+                }
+                canvas.drawRoundRect(qrCardRect, 14f * scale, 14f * scale, qrBgPaint)
+                val qrPad = 6f * scale
+                val qrDst = RectF(
+                    qrLeft + qrPad,
+                    qrTop + qrPad,
+                    qrRight - qrPad,
+                    qrTop + qrOuterSize - qrPad,
+                )
+                val qrPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(qrBmp, null, qrDst, qrPaint)
+            }
+        }
+    }
+
+    private fun drawBackground(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        artwork: Bitmap?,
+        style: PosterBackgroundStyle,
+    ) {
+        when (style) {
+            PosterBackgroundStyle.BLUR_COVER -> {
+                if (artwork != null) {
+                    val blurred = fastBlur(artwork, radius = 24)
+                    val src = centerCropRect(blurred.width, blurred.height, targetRatio = width.toFloat() / height.toFloat())
+                    canvas.drawBitmap(
+                        blurred,
+                        src,
+                        RectF(0f, 0f, width.toFloat(), height.toFloat()),
+                        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
+                    )
+                    // Soft dark readability scrim
+                    val scrim = Paint().apply {
+                        shader = LinearGradient(
+                            0f, 0f, 0f, height.toFloat(),
+                            intArrayOf(
+                                AndroidColor.argb(115, 10, 10, 16),
+                                AndroidColor.argb(145, 10, 10, 16),
+                                AndroidColor.argb(180, 8, 8, 12),
+                            ),
+                            floatArrayOf(0f, 0.55f, 1f),
+                            Shader.TileMode.CLAMP,
+                        )
+                    }
+                    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrim)
+                } else {
+                    drawColorGradient(canvas, width, height, AndroidColor.rgb(34, 38, 62), AndroidColor.rgb(16, 16, 24))
+                }
+            }
+            PosterBackgroundStyle.COVER_COLOR -> {
+                val (c1, c2) = extractDominantGradientColors(artwork)
+                drawColorGradient(canvas, width, height, c1, c2)
+            }
+            PosterBackgroundStyle.MIDNIGHT -> {
+                canvas.drawColor(AndroidColor.rgb(12, 12, 16))
+            }
+            PosterBackgroundStyle.CREAM_PAPER -> {
+                canvas.drawColor(AndroidColor.rgb(245, 241, 232))
+            }
+        }
+    }
+
+    private fun drawColorGradient(canvas: Canvas, width: Int, height: Int, c1: Int, c2: Int) {
+        val linear = Paint().apply {
+            shader = LinearGradient(
+                0f, 0f, width.toFloat(), height.toFloat(),
+                c1, c2,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), linear)
+        val glow = Paint().apply {
+            shader = RadialGradient(
+                width * 0.25f, height * 0.22f, width * 0.9f,
+                AndroidColor.argb(95, AndroidColor.red(c1), AndroidColor.green(c1), AndroidColor.blue(c1)),
+                AndroidColor.TRANSPARENT,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glow)
+    }
+
+    internal fun extractDominantGradientColors(artwork: Bitmap?): Pair<Int, Int> {
+        if (artwork == null) return AndroidColor.rgb(66, 46, 86) to AndroidColor.rgb(18, 18, 28)
+        val small = Bitmap.createScaledBitmap(artwork, 16, 16, true)
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        var count = 0L
+        for (y in 0 until small.height) {
+            for (x in 0 until small.width) {
+                val px = small.getPixel(x, y)
+                rSum += AndroidColor.red(px)
+                gSum += AndroidColor.green(px)
+                bSum += AndroidColor.blue(px)
+                count++
+            }
+        }
+        val avgR = (rSum / count.coerceAtLeast(1L)).toInt()
+        val avgG = (gSum / count.coerceAtLeast(1L)).toInt()
+        val avgB = (bSum / count.coerceAtLeast(1L)).toInt()
+        val hsv = FloatArray(3)
+        AndroidColor.RGBToHSV(avgR, avgG, avgB, hsv)
+        hsv[1] = hsv[1].coerceIn(0.32f, 0.72f)
+        hsv[2] = hsv[2].coerceIn(0.28f, 0.50f)
+        val primary = AndroidColor.HSVToColor(hsv)
+        val hsv2 = floatArrayOf((hsv[0] + 28f) % 360f, (hsv[1] * 0.85f).coerceIn(0.25f, 0.65f), (hsv[2] * 0.48f).coerceIn(0.10f, 0.24f))
+        val secondary = AndroidColor.HSVToColor(hsv2)
+        return primary to secondary
+    }
+
+    private fun centerCropRect(srcW: Int, srcH: Int, targetRatio: Float = 1f): Rect {
+        val srcRatio = srcW.toFloat() / srcH.toFloat().coerceAtLeast(1f)
+        return if (srcRatio > targetRatio) {
+            val newW = (srcH * targetRatio).toInt().coerceAtMost(srcW)
+            val left = (srcW - newW) / 2
+            Rect(left, 0, left + newW, srcH)
+        } else {
+            val newH = (srcW / targetRatio).toInt().coerceAtMost(srcH)
+            val top = (srcH - newH) / 2
+            Rect(0, top, srcW, top + newH)
+        }
+    }
+
+    private fun fastBlur(source: Bitmap, radius: Int): Bitmap {
+        val small = Bitmap.createScaledBitmap(source, 192, 192, true)
+        val w = small.width
+        val h = small.height
+        val pix = IntArray(w * h)
+        small.getPixels(pix, 0, w, 0, 0, w, h)
+        val temp = IntArray(w * h)
+        val r = radius.coerceIn(1, 24)
+        // 2-pass separable box blur closely approximates Gaussian blur
+        repeat(2) {
+            for (y in 0 until h) {
+                var rAcc = 0
+                var gAcc = 0
+                var bAcc = 0
+                val row = y * w
+                for (i in -r..r) {
+                    val c = pix[row + i.coerceIn(0, w - 1)]
+                    rAcc += AndroidColor.red(c)
+                    gAcc += AndroidColor.green(c)
+                    bAcc += AndroidColor.blue(c)
+                }
+                val div = r * 2 + 1
+                for (x in 0 until w) {
+                    temp[row + x] = AndroidColor.rgb(rAcc / div, gAcc / div, bAcc / div)
+                    val outC = pix[row + (x - r).coerceIn(0, w - 1)]
+                    val inC = pix[row + (x + r + 1).coerceIn(0, w - 1)]
+                    rAcc += AndroidColor.red(inC) - AndroidColor.red(outC)
+                    gAcc += AndroidColor.green(inC) - AndroidColor.green(outC)
+                    bAcc += AndroidColor.blue(inC) - AndroidColor.blue(outC)
+                }
+            }
+            for (x in 0 until w) {
+                var rAcc = 0
+                var gAcc = 0
+                var bAcc = 0
+                for (i in -r..r) {
+                    val c = temp[i.coerceIn(0, h - 1) * w + x]
+                    rAcc += AndroidColor.red(c)
+                    gAcc += AndroidColor.green(c)
+                    bAcc += AndroidColor.blue(c)
+                }
+                val div = r * 2 + 1
+                for (y in 0 until h) {
+                    pix[y * w + x] = AndroidColor.rgb(rAcc / div, gAcc / div, bAcc / div)
+                    val outC = temp[(y - r).coerceIn(0, h - 1) * w + x]
+                    val inC = temp[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                    rAcc += AndroidColor.red(inC) - AndroidColor.red(outC)
+                    gAcc += AndroidColor.green(inC) - AndroidColor.green(outC)
+                    bAcc += AndroidColor.blue(inC) - AndroidColor.blue(outC)
+                }
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pix, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    suspend fun saveToGallery(context: Context, bitmap: Bitmap, title: String): Boolean = withContext(Dispatchers.IO) {
+        val safeName = title.replace(Regex("[^\\w\\u4e00-\\u9fa5-]"), "_").take(24).ifBlank { "lyrics" }
+        val fileName = "CloudWrist_${safeName}_${System.currentTimeMillis()}.png"
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/CloudWristMusic")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return@withContext false
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } ?: return@withContext false
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                context.contentResolver.update(uri, values, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "CloudWristMusic")
+                dir.mkdirs()
+                val file = File(dir, fileName)
+                FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun sharePoster(context: Context, bitmap: Bitmap, title: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.cacheDir, "posters").apply { mkdirs() }
+            val file = File(dir, "lyric_poster_${System.currentTimeMillis()}.png")
+            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, "分享歌词 · $title")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            withContext(Dispatchers.Main) {
+                context.startActivity(Intent.createChooser(intent, "分享歌词海报").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            true
+        }.getOrDefault(false)
+    }
+}
+
+@Composable
+internal fun LyricSharePosterPage(
+    title: String,
+    artist: String,
+    artwork: Bitmap?,
+    lyrics: LyricsResult?,
+    positionMs: Long,
+    cloudSongId: Long?,
+    localTrackUri: String? = null,
+    repository: NetEaseDirectRepository? = null,
+    simplifyTraditional: Boolean = false,
+    lyricOffsetMs: Long = 0L,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isPhone = LocalIsPhone.current
+    val preferWordSynced = LocalUiCustomization.current.preferWordSyncedLyrics
+    // Identical parsing pipeline to AppleMusicLyricsPage so poster/motion photo/video text matches 1:1
+    val allLines = remember(lyrics, simplifyTraditional, preferWordSynced) {
+        val raw = lyrics?.let {
+            LyricTimeline.parse(it, preferWordSynced = preferWordSynced).ifEmpty {
+                LyricTimeline.stripLeadingMetadata(
+                    it.text.lines().map(LyricTimeline::plainText).filter(String::isNotBlank).map { text -> LyricLine(-1, text) }
+                )
+            }
+        }.orEmpty().filter { it.text.isNotBlank() }
+        if (simplifyTraditional) LyricTimeline.simplifyForDisplay(raw) else raw
+    }
+    val effectivePosMs = (positionMs + lyricOffsetMs).coerceAtLeast(0L)
+    val defaultSelection = remember(allLines, effectivePosMs) {
+        if (allLines.isEmpty()) emptySet()
+        else {
+            val activeIdx = allLines.indexOfLast { it.timeMs <= effectivePosMs }.coerceAtLeast(0)
+            val start = (activeIdx - 1).coerceAtLeast(0)
+            val end = (start + 3).coerceAtMost(allLines.size)
+            (start until end).toSet()
+        }
+    }
+    var selectedIndices by remember(allLines) { mutableStateOf(defaultSelection) }
+    var exportMode by remember { mutableStateOf(PosterExportMode.STATIC_IMAGE) }
+    var bgStyle by remember { mutableStateOf(PosterBackgroundStyle.BLUR_COVER) }
+    var includeTranslation by remember { mutableStateOf(true) }
+    var includeQr by remember { mutableStateOf(true) }
+    var cardShadow by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var progressLabel by remember { mutableStateOf("") }
+    var progressFraction by remember { mutableFloatStateOf(0f) }
+
+    val clipWindow = remember(allLines, selectedIndices) {
+        LyricMotionPosterEncoder.computeClipWindow(allLines, selectedIndices)
+    }
+
+    val selectedLines = remember(allLines, selectedIndices) {
+        selectedIndices.sorted().mapNotNull { allLines.getOrNull(it) }
+    }
+    val songShareUrl = remember(cloudSongId) {
+        cloudSongId?.takeIf { it > 0L }?.let { "https://music.163.com/song?id=$it" }
+    }
+
+    val previewBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeQr, cardShadow, songShareUrl,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            LyricSharePosterRenderer.render(
+                context = context,
+                title = title,
+                artist = artist,
+                artwork = artwork,
+                lines = selectedLines,
+                style = bgStyle,
+                includeTranslation = includeTranslation,
+                includeQrCode = includeQr,
+                cardShadow = cardShadow,
+                songShareUrl = songShareUrl,
+                targetWidth = 1080,
+            )
+        }
+    }
+
+    WatchList(compact = !isPhone) { spec ->
+        item { WatchPageHeader("歌词海报", SurfaceTransformation(spec)) }
+
+        // Live poster preview
+        item {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = previewBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "歌词海报预览",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth(if (isPhone) 0.78f else 0.86f)
+                            .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f))
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp)),
+                    )
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        }
+
+        // Export mode selector: Static Poster / Motion Photo (Live Photo) / Motion Video (MP4)
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PosterExportMode.entries.forEach { mode ->
+                    val active = mode == exportMode
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                            )
+                            .clickable(enabled = !saving) { exportMode = mode },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            mode.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (exportMode != PosterExportMode.STATIC_IMAGE) {
+            item {
+                val secs = String.format(java.util.Locale.US, "%.1f", clipWindow.durationMs / 1000f)
+                val modeDesc = if (exportMode == PosterExportMode.MOTION_PHOTO) {
+                    "封面同静态图 · 相册播放亮起歌词+音乐"
+                } else {
+                    "MP4 动态歌词卡片 · 适合直接发微信/短视频"
+                }
+                val wordTag = if (clipWindow.hasWordSynced) "逐字动画" else "逐行亮起"
+                Text(
+                    "$wordTag · 约 ${secs}s · $modeDesc",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                )
+            }
+        }
+
+        if (saving && progressLabel.isNotEmpty()) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "$progressLabel ${(progressFraction * 100).toInt()}%",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        val runExport: (shareInsteadOfSave: Boolean) -> Unit = { shareInsteadOfSave ->
+            if (!saving) {
+                saving = true
+                progressLabel = ""
+                progressFraction = 0f
+                scope.launch {
+                    try {
+                        when (exportMode) {
+                            PosterExportMode.STATIC_IMAGE -> {
+                                progressLabel = "正在渲染 2K 超清歌词海报…"
+                                progressFraction = 0.5f
+                                val hdBmp = withContext(Dispatchers.Default) {
+                                    runCatching {
+                                        LyricSharePosterRenderer.render(
+                                            context = context,
+                                            title = title,
+                                            artist = artist,
+                                            artwork = artwork,
+                                            lines = selectedLines,
+                                            style = bgStyle,
+                                            includeTranslation = includeTranslation,
+                                            includeQrCode = includeQr,
+                                            cardShadow = cardShadow,
+                                            songShareUrl = songShareUrl,
+                                            targetWidth = 2160,
+                                        )
+                                    }.getOrNull()
+                                } ?: previewBitmap
+                                if (hdBmp != null) {
+                                    try {
+                                        if (shareInsteadOfSave) {
+                                            val ok = LyricSharePosterRenderer.sharePoster(context, hdBmp, title)
+                                            if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val ok = LyricSharePosterRenderer.saveToGallery(context, hdBmp, title)
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "已保存超清歌词海报到相册" else "保存失败，请检查存储权限",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    } finally {
+                                        if (hdBmp !== previewBitmap) hdBmp.recycle()
+                                    }
+                                }
+                            }
+                            PosterExportMode.MOTION_PHOTO, PosterExportMode.MOTION_VIDEO -> {
+                                val wantMotionPhoto = exportMode == PosterExportMode.MOTION_PHOTO
+                                val result = LyricMotionPosterEncoder.generate(
+                                    context = context,
+                                    title = title,
+                                    artist = artist,
+                                    artwork = artwork,
+                                    allLines = allLines,
+                                    selectedIndices = selectedIndices,
+                                    style = bgStyle,
+                                    includeTranslation = includeTranslation,
+                                    includeQrCode = includeQr,
+                                    cardShadow = cardShadow,
+                                    songShareUrl = songShareUrl,
+                                    localTrackUri = localTrackUri,
+                                    cloudSongId = cloudSongId,
+                                    repository = repository,
+                                    lyricOffsetMs = lyricOffsetMs,
+                                    packageAsMotionPhoto = wantMotionPhoto,
+                                    onProgress = { stage, frac ->
+                                        progressLabel = stage
+                                        progressFraction = frac
+                                    },
+                                )
+                                if (result == null) {
+                                    Toast.makeText(context, "生成动态海报失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                } else if (wantMotionPhoto && result.motionPhotoFile != null) {
+                                    if (shareInsteadOfSave) {
+                                        val ok = LyricMotionPosterEncoder.shareFile(
+                                            context, result.motionPhotoFile, "image/jpeg", title, "分享动态实况图"
+                                        )
+                                        if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val ok = LyricMotionPosterEncoder.saveMotionPhotoToGallery(context, result.motionPhotoFile, title)
+                                        val audioTip = if (result.hasAudio) "（含原声音乐）" else "（无原声音轨）"
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "已保存实况图到相机相册$audioTip，发微信请选原图并开启实况" else "保存失败，请检查存储权限",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                } else {
+                                    if (shareInsteadOfSave) {
+                                        val ok = LyricMotionPosterEncoder.shareFile(
+                                            context, result.mp4File, "video/mp4", title, "分享动态歌词视频"
+                                        )
+                                        if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val ok = LyricMotionPosterEncoder.saveMotionVideoToGallery(context, result.mp4File, title)
+                                        val audioTip = if (result.hasAudio) "（含原声音乐）" else "（无原声音轨）"
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "已保存动态歌词视频到相册$audioTip" else "保存失败，请检查存储权限",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        saving = false
+                        progressLabel = ""
+                        progressFraction = 0f
+                    }
+                }
+            }
+        }
+
+        // Save & Share actions
+        if (isPhone) {
+            item {
+                val saveText = when {
+                    saving -> "生成中…"
+                    exportMode == PosterExportMode.MOTION_PHOTO -> "保存实况图"
+                    exportMode == PosterExportMode.MOTION_VIDEO -> "保存视频"
+                    else -> "保存图片"
+                }
+                val shareText = when (exportMode) {
+                    PosterExportMode.MOTION_PHOTO -> "分享实况图"
+                    PosterExportMode.MOTION_VIDEO -> "分享视频"
+                    PosterExportMode.STATIC_IMAGE -> "分享图片"
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { runExport(false) },
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(saveText, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = { runExport(true) },
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Share, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(shareText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.Download,
+                    title = if (saving) "正在生成…" else "保存${exportMode.label}",
+                    subtitle = "保存到设备相册",
+                    click = { runExport(false) },
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+
+        // Background style selector (HyperLyrics Enhanced style)
+        item {
+            Text(
+                "海报背景风格",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+            )
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PosterBackgroundStyle.entries.forEach { st ->
+                    val active = st == bgStyle
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                            )
+                            .clickable { bgStyle = st },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            st.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Optional toggles (translation, QR code, solid-bg shadow)
+        item {
+            ToggleRow(
+                title = "包含歌词翻译",
+                subtitle = "有双语翻译时同步显示",
+                checked = includeTranslation,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = { includeTranslation = !includeTranslation },
+            )
+        }
+        item {
+            ToggleRow(
+                title = "显示反馈二维码",
+                subtitle = "扫码进入反馈页（酷安 / 抖音）",
+                checked = includeQr,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = { includeQr = !includeQr },
+            )
+        }
+        if (bgStyle.supportsCardShadow) {
+            item {
+                ToggleRow(
+                    title = "卡片柔和阴影",
+                    subtitle = "仅纯色背景启用",
+                    checked = cardShadow,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = { cardShadow = !cardShadow },
+                )
+            }
+        }
+
+        // Lyric line selection (up to 6 lines)
+        if (allLines.isNotEmpty()) {
+            item {
+                Text(
+                    "点选歌词句（已选 ${selectedIndices.size}/6）",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+                )
+            }
+            itemsIndexed(allLines, key = { idx, l -> "poster_${l.timeMs}_$idx" }) { idx, line ->
+                val checked = idx in selectedIndices
+                SurfaceButton(
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    selected = checked,
+                    click = {
+                        selectedIndices = if (checked) {
+                            if (selectedIndices.size > 1) selectedIndices - idx else selectedIndices
+                        } else {
+                            if (selectedIndices.size < 6) selectedIndices + idx else selectedIndices
+                        }
+                    },
+                    transformation = SurfaceTransformation(spec),
+                ) {
+                    Icon(
+                        if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        null,
+                        Modifier.size(16.dp),
+                        tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        line.text,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (checked) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}

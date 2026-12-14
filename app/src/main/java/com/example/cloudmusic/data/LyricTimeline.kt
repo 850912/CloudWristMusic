@@ -1,0 +1,616 @@
+package com.cloudwrist.music.data
+
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class LyricWord(val startMs: Long, val durationMs: Long, val text: String)
+
+@Immutable
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+    val translation: String = "",
+    val words: List<LyricWord> = emptyList(),
+    val endTimeMs: Long = 0L,
+    val isDuet: Boolean = false,
+    val isBg: Boolean = false,
+    val romanization: String = "",
+)
+
+object LyricTimeline {
+    private val timestamp = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
+    private val offset = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE)
+    private val timedLineHeader = Regex("^\\[(\\d+),(\\d+)](.*)$")
+    private val yrcWordToken = Regex("\\((\\d+),(\\d+),(?:\\d+)\\)")
+    private val krcWordToken = Regex("<(\\d+),(\\d+),(?:\\d+)>")
+    private val wordTimestamp = Regex("<(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?>")
+    private val leadingCreditPattern = Regex(
+        """^(?:""" +
+            """(?:(?:前奏|间奏|尾奏|主歌|副歌|桥段|过门|引子|序曲|尾声|器乐|乐器|弦乐|管弦|管乐|铜管|木管|民乐|国乐|电声|电子|电音|摇滚|爵士|说唱|Rap|钢琴|吉他|电吉他|木吉他|古典吉他|箱琴|贝斯|贝司|键盘|鼓|架子鼓|打击乐|合成器|大提琴|小提琴|中提琴|古筝|古琴|二胡|笛子|长笛|琵琶|箫|唢呐|口琴|萨克斯|小号|圆号|节奏|旋律|和声|合声|和音|人声|声乐|配乐|伴奏|原创|原|重|重新|联合|共同|合作|协助|辅助|追加|额外|现场|Live|中文|粤语|英文|日文|韩文|改编|译)\s*)?(?:编曲|作曲|作词|填词|谱曲|编写|编排|编配|配器|演奏|弹奏|吹奏|拉奏|独奏|领奏|Solo|录制|录音|录唱|混音|混录|混缩|母带|制作|制作人?|监制|统筹|指导|设计|编辑|修音|调音|调校|调教|对轨|处理|后期|采样|编程|演唱|配唱|伴唱|和声|合声|和音|伴音|协力|协助|助理)|""" +
+            """词|曲|词曲|词编|曲编|词曲编|词曲唱|编混|原词|原曲|中文词|粤语词|英文词|日文词|改编词|改编曲|总制作人|执行制作人?|执行制作|音乐制作|制作统筹|制作总监|制作团队|制作公司|制作方|制作单位|""" +
+            """总监制|联合监制|执行监制|音乐监制|项目监制|监棚|总监|音乐总监|艺术总监|企划总监|项目总监|视觉统筹|发行统筹|宣发统筹|歌曲统筹|出品人?|出品方?|出品公司|出品单位|发行|发行方?|发行公司|发行单位|发行平台|音乐发行|版权发行|全球发行|数字发行|联合出品|联合发行|厂牌|唱片公司|工作室|录音工作室|混音工作室|母带工作室|制作工作室|""" +
+            """企划|音乐企划|特别企划|联合企划|企划统筹|企划团队|企划方|项目企划|项目统筹|艺人统筹|词曲统筹|统筹|统筹策划|总策划|策划|宣发|宣传|宣推|宣推团队|推广|推广曲|推广平台|联合推广|营销|营销团队|营销推广|""" +
+            """混音师|混音助理|混音室|混音棚|混音工程|混音工程师|分轨|分轨混音|分轨制作|分轨后期|贴唱|贴唱混音|贴唱后期|""" +
+            """母带工程|母带处理|母带师|母带助理|母带工程师|母带室|母带棚|录音师|录音助理|录音工程师|录音棚|录音室|录混|音频工程师|""" +
+            """声乐指导|声乐监制|主唱|原唱|原唱歌手|翻唱|独唱|合唱|合唱团|童声合唱|歌手|艺人|表演者|特别出演|友情出演|""" +
+            """吉他|电吉他|木吉他|古典吉他|箱琴|贝斯|贝司|钢琴|电钢琴|键盘|鼓|鼓手|架子鼓|打击乐|弦乐|弦乐团|弦乐指挥|管弦|管弦乐团|大提琴|小提琴|中提琴|古筝|古琴|二胡|笛子|长笛|琵琶|箫|唢呐|口琴|萨克斯|萨克斯风|小号|圆号|民乐|配乐|伴奏|乐器|乐队|指挥|合成器|采样来源|原曲采样|""" +
+            """前奏|间奏|尾奏|封面|封面设计|封面制作|曲绘|PV|MV|文案|视觉|视觉设计|设计|美工|海报|海报设计|题字|鸣谢|特别鸣谢|鸣谢单位|支持单位|指导单位|版权|版权方?|版权公司|代理公司|版权运营|版权所有|版权声明|词曲版权|词曲代理|词版权|曲版权|授权|商用授权|商业授权|词曲授权|商务合作|特别合作|战略合作|音乐合作|""" +
+            """O\.?P\.?|S\.?P\.?|A&R|Original\s+Publisher|Sub[- ]?Publisher|Publisher|Publishing|Distributor|Distribution|Label|Copyright|ISRC|""" +
+            """(?:(?:Intro|Outro|Interlude|String|Vocal|Music|Co[- ]?)\s+)?(?:Lyrics?|Lyricist|Composed|Composer|Arranged|Arrangement|Arranger|Produced|Producer|Executive\s+Producer|""" +
+            """Vocals?|Backing\s+Vocals?|Chorus|Mixed|Mixing|Mix\s+Engineer|Mastered|Mastering|Mastering\s+Engineer|Recorded|Recording|Recording\s+Engineer|Sound\s+Engineer|Audio|Post[- ]?Production|Guitar|Acoustic\s+Guitar|Electric\s+Guitar|Bass|Piano|Keyboard(?:s)?|Drums|Drum\s+Programming|Synth(?:esizer)?|Strings?|Art\s+Direction|Cover\s+Design|Visual\s+Design)""" +
+            """)(?:\s*[/／&＆、·+]\s*[\u4e00-\u9fa5A-Za-z]{1,10})*(?:\s*[（(][^）)]{1,24}[）)])?\s*(?:by)?\s*(?:[:：/／]|[-—–]\s+|\s+[-—–]\s*).*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Matches space-separated credit lines without colon/dash (e.g. "前奏编曲 张三", "和音 张三", "混音 李四", "吉他 王五", "OP 某公司")
+    private val spaceSeparatedCreditPattern = Regex(
+        """^(?:""" +
+            """(?:(?:前奏|间奏|尾奏|主歌|副歌|桥段|过门|器乐|乐器|弦乐|管弦|民乐|钢琴|吉他|键盘|贝斯|鼓|电子|电音|摇滚|和声|合声|人声|配乐|伴奏|原创|重|重新|联合|协助|现场)\s*)?(?:作词|作曲|填词|谱曲|词曲|编曲|编写|编排|演奏|录制|录音|混音|混缩|母带|制作人?|监制)|""" +
+            """联合监制|执行监制|出品人?|发行|企划|统筹|后期|混音师|母带师|录音师|""" +
+            """和声|合声|和音|合音|配唱|配唱制作人|吉他|电吉他|木吉他|贝斯|贝司|钢琴|键盘|鼓手|弦乐|""" +
+            """OP|SP|ISRC|Lyrics|Lyricist|Composer|Arranger|Producer|Mixing|Mastering|Vocals""" +
+            """)(?:\s*[/／&＆、·+]\s*[\u4e00-\u9fa5A-Za-z]{1,8})*\s+[\u4e00-\u9fa5A-Za-z0-9·•()（）/／&＆、\s]{1,28}$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Matches standalone instrumental / section placeholder lines (e.g. "前奏", "（间奏）", "纯音乐，请欣赏")
+    private val standaloneInstrumentalPattern = Regex(
+        """^[\s（(\[【「『—\-~～·•]*?(?:纯音乐[，,\s]*请(?:您)?欣赏|此歌曲为没有填词的纯音乐.*|前奏|间奏|尾奏|音乐前奏|音乐间奏|音乐尾奏|Instrumental)[\s）)\]】」』—\-~～·•]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Matches anti-cover / copyright / licensing disclaimer lines anywhere in lyrics (with or without colon)
+    private val copyrightDisclaimerPattern = Regex(
+        """.*(?:""" +
+            """禁止翻唱|不得翻唱|谢绝翻唱|请勿翻唱|严禁翻唱|禁止二创|禁止商用|""" +
+            """未经(?:著作权人|版权方|权利人|官方|书面)?(?:许可|授权).{0,24}(?:翻唱|翻录|使用|商用|转载|传播)|""" +
+            """版权所有.{0,12}(?:翻版必究|违者必究|未经许可|保留一切权利)|""" +
+            """(?:本歌曲|本作品|该歌曲).{0,16}(?:商用授权|商业授权|版权归|未经许可)|""" +
+            """(?:商业|商用|词曲|翻唱)授权.{0,12}(?:联系|请|：|:)|""" +
+            """著作权人书面许可""" +
+            """).*""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Matches standalone project/campaign/label banners (e.g. "「飓风计划」", "青云计划", "网易飓风工作室", "特别企划·xxx")
+    private val projectBannerPattern = Regex(
+        """^[「【《\[\(（『]?\s*(?:""" +
+            """(?:特别企划|联合企划|音乐企划|企划|出品|发行|制作|后期|监制|推广|版权)\s*[·•\-—:：\s].{1,30}|""" +
+            """[\u4e00-\u9fa5A-Za-z0-9·•\-]{1,14}(?:计划|企划|工作室|音乐人|厂牌|唱片|Music\s*Lab|LAB|Project)(?:\s*[·•\-—]\s*[\u4e00-\u9fa5A-Za-z0-9]{1,14})?""" +
+            """)\s*[」】》\]\)）』]?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isMetadataOrCreditLine(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return true
+        if (t.startsWith("{") && t.endsWith("}") && (t.contains("\"tx\"") || t.contains("\"c\"") || t.contains("\"t\""))) return true
+        if (leadingCreditPattern.matches(t)) return true
+        if (spaceSeparatedCreditPattern.matches(t)) return true
+        if (copyrightDisclaimerPattern.matches(t)) return true
+        if (projectBannerPattern.matches(t)) return true
+        if (standaloneInstrumentalPattern.matches(t)) return true
+        return false
+    }
+
+    private fun time(match: MatchResult): Long? {
+        val seconds = match.groupValues[2].toLong()
+        if (seconds >= 60) return null
+        val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+        return match.groupValues[1].toLong() * 60_000 + seconds * 1_000 + fraction
+    }
+
+    private val numericDecEntity = Regex("&#(\\d+);")
+    private val numericHexEntity = Regex("&#[xX]([0-9a-fA-F]+);")
+
+    fun decodeEntities(raw: String): String {
+        if (raw.isEmpty() || (!raw.contains('&') && !raw.contains('%'))) return raw
+        var out = raw
+            .replace("&amp;", "&")
+            .replace("&apos;", "'")
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace("&#39;", "'")
+            .replace("&#34;", "\"")
+            .replace("&#38;", "&")
+            .replace("&#58;", ":")
+            .replace("&#10;", " ")
+            .replace("%20", " ")
+            .replace("%27", "'")
+            .replace("%26", "&")
+        if (out.contains("&#")) {
+            out = numericDecEntity.replace(out) { m ->
+                val code = m.groupValues[1].toIntOrNull()
+                if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else m.value
+            }
+            out = numericHexEntity.replace(out) { m ->
+                val code = m.groupValues[1].toIntOrNull(16)
+                if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else m.value
+            }
+        }
+        return out
+    }
+
+    fun plainText(text: String): String =
+        decodeEntities(wordTimestamp.replace(timestamp.replace(text, ""), "").trim())
+
+    /**
+     * Prevents positive lyric offset from prematurely illuminating the first word
+     * when playback has not started yet (position == 0 and paused).
+     */
+    fun effectiveLyricPosition(reportedMs: Long, offsetMs: Int, playing: Boolean): Long {
+        val safeReported = reportedMs.coerceAtLeast(0L)
+        if (!playing && safeReported <= 0L) return 0L
+        return (safeReported + offsetMs).coerceAtLeast(0L)
+    }
+
+    /**
+     * Strict Apple Music / AMLL sustained-note (真正拉长音) detector:
+     * - CJK (Chinese / Japanese / Korean): at most 2 CJK chars (rejects multi-char phrases merged into 1 span),
+     *   total held duration >= 1200ms AND average per-character duration >= 1000ms.
+     * - Latin / English: single word (no whitespace), 2..7 letters, held >= 1250ms.
+     * Prevents falsely glowing ordinary slow-tempo lyrics.
+     */
+    fun shouldEmphasizeWord(wordText: String, durationMs: Long): Boolean {
+        if (durationMs < 1_200L) return false
+        val trimmed = wordText.trim()
+        if (trimmed.isEmpty()) return false
+        val cjkCount = trimmed.count { ch ->
+            val code = ch.code
+            (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF) ||
+                (code in 0x3040..0x30FF) || (code in 0xAC00..0xD7AF)
+        }
+        if (cjkCount > 0) {
+            if (cjkCount > 2) return false
+            return (durationMs / cjkCount) >= 1_000L
+        }
+        if (trimmed.any { it.isWhitespace() }) return false
+        val letterCount = trimmed.count { it.isLetter() }
+        return durationMs >= 1_250L && letterCount in 2..7 && trimmed.length <= 7
+    }
+
+    fun isLongSyllable(durationMs: Long, isLastInLine: Boolean): Boolean =
+        durationMs >= 1_000L || (isLastInLine && durationMs >= 800L)
+
+    /**
+     * Returns true iff [result] actually contains usable word-by-word timing data
+     * (from AMLL TTML, NetEase YRC, Kugou KRC, or enhanced LRC).
+     */
+    fun hasWordSyncedContent(result: LyricsResult?): Boolean {
+        if (result == null) return false
+        if (result.ttmlText.isBlank() && result.wordSyncedText.isBlank() && !result.text.contains('<')) {
+            return false
+        }
+        return parse(result, preferWordSynced = true).any { line ->
+            line.words.isNotEmpty() && line.words.joinToString("") { it.text } == line.text
+        }
+    }
+
+    /**
+     * Returns true iff [result] actually parses into timestamped (synced) lyric lines.
+     * Prevents plain unsynced text (no `[mm:ss.xx]` timestamps) from being cached or treated as synced.
+     */
+    fun hasSyncedTimeline(result: LyricsResult?): Boolean {
+        if (result == null) return false
+        val lines = parse(result, preferWordSynced = true)
+        val timedCount = lines.count { it.timeMs >= 0L }
+        return timedCount >= 2 || (lines.size == 1 && timedCount == 1)
+    }
+
+    private fun enhancedWords(content: String, shift: Long): List<LyricWord> {
+        val markers = wordTimestamp.findAll(content).toList()
+        return markers.mapIndexedNotNull { index, marker ->
+            val start = time(marker) ?: return@mapIndexedNotNull null
+            val next = markers.getOrNull(index + 1)
+            val value = content.substring(marker.range.last + 1, next?.range?.first ?: content.length)
+            if (value.isBlank()) return@mapIndexedNotNull null
+            val end = next?.let(::time) ?: (start + 400)
+            LyricWord((start + shift).coerceAtLeast(0), (end - start).coerceAtLeast(1), value)
+        }
+    }
+
+    fun parse(text: String): List<LyricLine> {
+        val shift = offset.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return text.lineSequence().flatMap { raw ->
+            val times = timestamp.findAll(raw).toList()
+            val content = timestamp.replace(raw, "").trim()
+            val plain = plainText(content)
+            val timedWords = enhancedWords(content, shift)
+            if (plain.isBlank()) emptySequence()
+            else if (times.isEmpty()) {
+                timedWords.firstOrNull()?.let { first ->
+                    val end = timedWords.lastOrNull()?.let { it.startMs + it.durationMs } ?: 0L
+                    sequenceOf(LyricLine(first.startMs, plain, words = timedWords, endTimeMs = end))
+                } ?: emptySequence()
+            } else times.asSequence().mapNotNull { match ->
+                val start = time(match) ?: return@mapNotNull null
+                val firstStart = times.firstNotNullOfOrNull(::time) ?: start
+                val delta = start - firstStart
+                val shiftedWords = timedWords.map { it.copy(startMs = (it.startMs + delta).coerceAtLeast(0)) }
+                val end = shiftedWords.lastOrNull()?.let { it.startMs + it.durationMs } ?: 0L
+                LyricLine(
+                    timeMs = (start + shift).coerceAtLeast(0),
+                    text = plain,
+                    words = shiftedWords,
+                    endTimeMs = end,
+                )
+            }
+        }.sortedBy { it.timeMs }.distinct().toList()
+    }
+
+    /**
+     * Strips leading credit/metadata lines (作词/作曲/编曲/制作人/混音/OP/SP/JSON credit headers,
+     * and 00:00 "Title - Artist" headers) while stopping immediately at the first real lyric line.
+     */
+    fun stripLeadingMetadata(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        // 1. Strip leading credit / project-plan / copyright / "Title - Artist" metadata lines
+        var start = 0
+        val maxHeadScan = minOf(lines.size - 1, 32)
+        while (start < maxHeadScan) {
+            val line = lines[start]
+            val text = line.text.trim()
+            val isMeta = isMetadataOrCreditLine(text) ||
+                (start <= 2 && line.timeMs in 0L..12_000L && (text.contains(" - ") || text.contains(" — ") || text.contains(" – ")) && text.length <= 48)
+            if (isMeta) {
+                start++
+            } else {
+                break
+            }
+        }
+        // 2. Strip trailing credit / project-plan / copyright lines at the end of lyrics
+        var end = lines.size
+        val minTailIdx = maxOf(start + 1, lines.size - 12)
+        while (end > minTailIdx) {
+            val text = lines[end - 1].text.trim()
+            if (isMetadataOrCreditLine(text)) {
+                end--
+            } else {
+                break
+            }
+        }
+        val sliced = if (start < end) lines.subList(start, end) else lines
+        // 3. Remove any remaining credit/metadata, project banner, or copyright/anti-cover lines anywhere in the song
+        val filtered = sliced.filterNot { line ->
+            val t = line.text.trim()
+            isMetadataOrCreditLine(t)
+        }.ifEmpty { sliced }
+        return filtered.map { line ->
+            val decText = decodeEntities(line.text)
+            val decTrans = decodeEntities(line.translation)
+            val decRoman = decodeEntities(line.romanization)
+            val decWords = if (line.words.isEmpty()) emptyList() else line.words.map { w -> w.copy(text = decodeEntities(w.text)) }
+            if (decText == line.text && decTrans == line.translation && decRoman == line.romanization && decWords == line.words) {
+                line
+            } else {
+                line.copy(text = decText, translation = decTrans, romanization = decRoman, words = decWords)
+            }
+        }
+    }
+
+    fun activeIndex(lines: List<LyricLine>, positionMs: Long): Int {
+        var low = 0
+        var high = lines.lastIndex
+        var result = -1
+        while (low <= high) {
+            val middle = (low + high).ushr(1)
+            if (lines[middle].timeMs <= positionMs) {
+                result = middle
+                low = middle + 1
+            } else {
+                high = middle - 1
+            }
+        }
+        return result
+    }
+
+    fun effectiveEndMs(lines: List<LyricLine>, index: Int): Long {
+        if (index !in lines.indices) return 0L
+        val line = lines[index]
+        if (line.endTimeMs > line.timeMs) return line.endTimeMs
+        val lastWordEnd = line.words.lastOrNull()?.let { it.startMs + it.durationMs }
+        if (lastWordEnd != null && lastWordEnd > line.timeMs) return lastWordEnd
+        for (j in (index + 1) until lines.size) {
+            if (lines[j].timeMs > line.timeMs) return lines[j].timeMs
+        }
+        return line.timeMs + 4_000L
+    }
+
+    /**
+     * Returns all concurrently active lyric line indices at [positionMs], supporting:
+     * 1) Overlapping vocal tails (previous line still finishing while next line starts),
+     * 2) Simultaneous duet / chorus / background vocal lines singing at the same time.
+     */
+    fun activeIndices(
+        lines: List<LyricLine>,
+        positionMs: Long,
+        primaryIndex: Int = activeIndex(lines, positionMs),
+    ): Set<Int> {
+        if (lines.isEmpty() || primaryIndex !in lines.indices) return emptySet()
+        val result = linkedSetOf(primaryIndex)
+        val from = (primaryIndex - 3).coerceAtLeast(0)
+        val to = (primaryIndex + 2).coerceAtMost(lines.lastIndex)
+        for (i in from..to) {
+            val line = lines[i]
+            if (positionMs >= line.timeMs && positionMs < effectiveEndMs(lines, i)) {
+                result += i
+            }
+        }
+        return result
+    }
+
+    /**
+     * Packs `(scrollAnchor, coActive)` into a single primitive `Long` (zero Set allocation, Compose-stable):
+     * - High 32 bits: `scrollAnchor` (earliest still-singing line; stays steady during genuine overlap).
+     * - Low 32 bits: `coActive` (second simultaneously-singing line, or `-1` when only one line is active).
+     * Requires a genuine >= 350ms overlap (or simultaneous start within 200ms) so minor YRC/TTML
+     * tail rounding on ordinary solo lines never double-triggers recomposition or twitches the list.
+     */
+    /**
+     * True vocal end time for overlap detection: prefers the actual last sung word's end
+     * over YRC/KRC padded line container durations (which often include 300-800ms of trailing
+     * silence after the last word, falsely freezing scroll and causing a pause between lines).
+     */
+    fun vocalEndMs(lines: List<LyricLine>, index: Int): Long {
+        if (index !in lines.indices) return 0L
+        val line = lines[index]
+        val lastWordEnd = line.words.lastOrNull()?.let { it.startMs + it.durationMs }
+        if (lastWordEnd != null && lastWordEnd > line.timeMs) {
+            return if (line.endTimeMs > line.timeMs) minOf(line.endTimeMs, lastWordEnd) else lastWordEnd
+        }
+        return effectiveEndMs(lines, index)
+    }
+
+    fun activePairPacked(
+        lines: List<LyricLine>,
+        positionMs: Long,
+        primaryIndex: Int = activeIndex(lines, positionMs),
+    ): Long {
+        if (lines.isEmpty() || primaryIndex !in lines.indices) {
+            return packPair(-1, -1)
+        }
+        var earliest = primaryIndex
+        var latest = primaryIndex
+        val from = (primaryIndex - 2).coerceAtLeast(0)
+        val to = (primaryIndex + 1).coerceAtMost(lines.lastIndex)
+        val primaryLine = lines[primaryIndex]
+        val primaryStart = primaryLine.timeMs
+        val primaryVocalEnd = vocalEndMs(lines, primaryIndex)
+        for (i in from..to) {
+            if (i == primaryIndex) continue
+            val line = lines[i]
+            val endMs = vocalEndMs(lines, i)
+            if (positionMs < line.timeMs || positionMs >= endMs) continue
+            val simultaneousStart = kotlin.math.abs(line.timeMs - primaryStart) <= 200L
+            val minOverlapMs = if (line.isDuet != primaryLine.isDuet || line.isBg || primaryLine.isBg) 400L else 650L
+            val genuineOverlap = if (i < primaryIndex) {
+                (endMs - primaryStart) >= minOverlapMs && positionMs < (endMs - 40L)
+            } else {
+                (primaryVocalEnd - line.timeMs) >= minOverlapMs
+            }
+            if (simultaneousStart || genuineOverlap) {
+                if (i < earliest) earliest = i
+                if (i > latest) latest = i
+            }
+        }
+        val co = if (latest != earliest) latest else -1
+        return packPair(earliest, co)
+    }
+
+    fun packPair(anchor: Int, coActive: Int): Long =
+        (anchor.toLong() shl 32) or (coActive.toLong() and 0xFFFF_FFFFL)
+
+    fun unpackAnchor(packed: Long): Int = (packed shr 32).toInt()
+    fun unpackCoActive(packed: Long): Int = packed.toInt()
+
+    private val explicitDuetTag = setOf("男", "女", "合", "合唱", "男声", "女声", "male", "female", "all", "both", "a", "b")
+    private val chorusTag = setOf("合", "合唱", "all", "both", "合声", "齐唱")
+    private val anySpeakerPrefix = Regex(
+        "^(\\s*[（(\\[]?([\\u4e00-\\u9fa5A-Za-z0-9·•]{1,10})[）)\\]]?\\s*[:：]\\s*)(.+)$",
+    )
+
+    private fun trimLeadingCharsFromWords(words: List<LyricWord>, charsToDrop: Int): List<LyricWord> {
+        if (words.isEmpty() || charsToDrop <= 0) return words
+        var remaining = charsToDrop
+        val out = ArrayList<LyricWord>(words.size)
+        for (w in words) {
+            if (remaining <= 0) {
+                out += w
+            } else if (w.text.length <= remaining) {
+                remaining -= w.text.length
+            } else {
+                val kept = w.text.substring(remaining)
+                val frac = remaining.toDouble() / w.text.length.coerceAtLeast(1)
+                val shift = (w.durationMs * frac).toLong()
+                out += w.copy(
+                    startMs = w.startMs + shift,
+                    durationMs = (w.durationMs - shift).coerceAtLeast(1L),
+                    text = kept,
+                )
+                remaining = 0
+            }
+        }
+        return out
+    }
+
+    /**
+     * Detects 2+ singer/role prefixes (e.g. "周杰伦：", "梁静茹：", "男：", "女：", "合："),
+     * assigns clean left/right duet alignment (`isDuet`), and strips the singer/role label
+     * from both `line.text` and `line.words` so lyrics never clutter the screen with speaker names.
+     */
+    internal fun annotateDuetSpeakers(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        val matches = lines.map { line ->
+            anySpeakerPrefix.matchEntire(line.text)
+        }
+        val detectedTags = matches.mapNotNull { it?.groupValues?.get(2)?.trim()?.lowercase() }
+        val distinctNonChorus = detectedTags.filterNot { it in chorusTag }.distinct()
+        val hasExplicitTags = detectedTags.any { it in explicitDuetTag }
+        val shouldStripAndAnnotate = distinctNonChorus.size >= 2 || (hasExplicitTags && detectedTags.size >= 2)
+        if (!shouldStripAndAnnotate) return lines
+
+        val alreadyHasDuetFlags = lines.any { it.isDuet }
+        var primarySpeaker: String? = null
+        var secondarySpeaker: String? = null
+        var currentSpeaker: String? = null
+
+        return lines.mapIndexed { idx, line ->
+            val m = matches[idx]
+            val strippedLine = if (m != null) {
+                val prefixLen = m.groupValues[1].length
+                val tag = m.groupValues[2].trim().lowercase()
+                val body = m.groupValues[3]
+                when {
+                    tag in chorusTag -> currentSpeaker = null
+                    primarySpeaker == null -> {
+                        primarySpeaker = tag
+                        currentSpeaker = tag
+                    }
+                    tag == primarySpeaker -> currentSpeaker = tag
+                    else -> {
+                        if (secondarySpeaker == null) secondarySpeaker = tag
+                        currentSpeaker = tag
+                    }
+                }
+                val newWords = if (line.words.isNotEmpty() && line.words.joinToString("") { it.text } == line.text) {
+                    trimLeadingCharsFromWords(line.words, prefixLen)
+                } else {
+                    line.words
+                }
+                line.copy(text = body, words = newWords)
+            } else {
+                line
+            }
+            if (alreadyHasDuetFlags) {
+                strippedLine
+            } else {
+                val isSecond = secondarySpeaker != null && currentSpeaker != null && currentSpeaker != primarySpeaker
+                if (isSecond) strippedLine.copy(isDuet = true) else strippedLine
+            }
+        }
+    }
+
+    fun parse(result: LyricsResult, preferWordSynced: Boolean = true): List<LyricLine> {
+        // Prioritize native AMLL TTML when present so duet, background vocal (x-bg),
+        // exact endTimeMs, and romanization metadata are preserved losslessly.
+        val ttmlLines = if (result.ttmlText.isNotBlank()) {
+            TtmlParser.parseLines(result.ttmlText).let { parsed ->
+                if (preferWordSynced) parsed else parsed.map { if (it.words.isEmpty()) it else it.copy(words = emptyList()) }
+            }
+        } else emptyList()
+
+        val rawBase = if (ttmlLines.isNotEmpty()) {
+            ttmlLines
+        } else if (preferWordSynced) {
+            parseWords(result.wordSyncedText)
+                .ifEmpty { parse(result.wordSyncedText) }
+                .ifEmpty { parse(result.text) }
+        } else {
+            parse(result.text)
+                .map { if (it.words.isEmpty()) it else it.copy(words = emptyList()) }
+                .ifEmpty {
+                    parseWords(result.wordSyncedText).map { it.copy(words = emptyList()) }
+                }
+        }
+        val base = annotateDuetSpeakers(stripLeadingMetadata(rawBase))
+        if (base.isEmpty()) return emptyList()
+        val translations = parseTranslations(result.translatedText)
+        if (translations.isEmpty()) return base
+        return base.map { line ->
+            if (line.translation.isNotBlank()) return@map line
+            val translated = translations
+                .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
+                ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
+                ?.text
+                ?.trim()
+                ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
+                .orEmpty()
+            line.copy(translation = translated)
+        }
+    }
+
+    internal fun parseTranslations(text: String): List<LyricLine> {
+        if (text.isBlank()) return emptyList()
+        val lrc = parse(text).filterNot { it.text.trim() == "//" }
+        val yrc = parseWords(text).filterNot { it.text.trim() == "//" }
+        return if (yrc.size > lrc.size) yrc else lrc
+    }
+
+    internal fun simplifyForDisplay(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        val hasJapaneseOrKorean = lines.any { line ->
+            line.text.any { ch ->
+                ch in '\u3040'..'\u30FF' || ch in '\uAC00'..'\uD7AF'
+            }
+        }
+        return lines.map { line ->
+            val nextTranslation = if (line.translation.isNotBlank()) SongInfoMatch.simplify(line.translation) else ""
+            if (hasJapaneseOrKorean) {
+                line.copy(translation = nextTranslation)
+            } else if (line.words.isNotEmpty() && line.words.joinToString("") { it.text } == line.text) {
+                val nextWords = line.words.map { w -> w.copy(text = SongInfoMatch.simplify(w.text)) }
+                val nextText = nextWords.joinToString("") { it.text }
+                line.copy(text = nextText, translation = nextTranslation, words = nextWords)
+            } else {
+                line.copy(text = SongInfoMatch.simplify(line.text), translation = nextTranslation)
+            }
+        }
+    }
+
+    /**
+     * Parses both NetEase YRC (absolute word timestamps `(startMs,durationMs,0)`)
+     * and Kugou KRC (line-relative word offsets `<offsetMs,durationMs,0>`), as well as
+     * bracket-header enhanced LRC.
+     */
+    private fun parseWords(text: String): List<LyricLine> {
+        if (text.isBlank()) return emptyList()
+        val shift = offset.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return text.lineSequence().mapNotNull { raw ->
+            val match = timedLineHeader.find(raw.trim()) ?: return@mapNotNull null
+            val lineStart = (match.groupValues[1].toLongOrNull() ?: return@mapNotNull null)
+            val lineDur = (match.groupValues[2].toLongOrNull() ?: 0L).coerceAtLeast(0L)
+            val content = match.groupValues[3]
+            val yrcTokens = yrcWordToken.findAll(content).toList()
+            val krcTokens = if (yrcTokens.isEmpty()) krcWordToken.findAll(content).toList() else emptyList()
+
+            val words = when {
+                yrcTokens.isNotEmpty() -> {
+                    yrcTokens.mapIndexedNotNull { index, token ->
+                        val start = token.groupValues[1].toLongOrNull() ?: return@mapIndexedNotNull null
+                        val duration = (token.groupValues[2].toLongOrNull() ?: 0L).coerceAtLeast(1L)
+                        val nextStart = yrcTokens.getOrNull(index + 1)?.range?.first ?: content.length
+                        val value = content.substring(token.range.last + 1, nextStart)
+                        if (value.isEmpty()) null else LyricWord((start + shift).coerceAtLeast(0L), duration, value)
+                    }
+                }
+                krcTokens.isNotEmpty() -> {
+                    krcTokens.mapIndexedNotNull { index, token ->
+                        val relOffset = token.groupValues[1].toLongOrNull() ?: return@mapIndexedNotNull null
+                        val duration = (token.groupValues[2].toLongOrNull() ?: 0L).coerceAtLeast(1L)
+                        val nextStart = krcTokens.getOrNull(index + 1)?.range?.first ?: content.length
+                        val value = content.substring(token.range.last + 1, nextStart)
+                        if (value.isEmpty()) null else LyricWord((lineStart + relOffset + shift).coerceAtLeast(0L), duration, value)
+                    }
+                }
+                else -> enhancedWords(content, shift)
+            }
+
+            val plain = if (words.isNotEmpty()) {
+                words.joinToString("") { it.text }
+            } else {
+                plainText(content.replace(yrcWordToken, "").replace(krcWordToken, ""))
+            }
+            val effectiveLineStart = (lineStart + shift).coerceAtLeast(0L)
+            val effectiveEnd = if (lineDur > 0L) {
+                effectiveLineStart + lineDur
+            } else {
+                words.lastOrNull()?.let { it.startMs + it.durationMs } ?: 0L
+            }
+            plain.takeIf(String::isNotBlank)?.let {
+                LyricLine(effectiveLineStart, it, words = words, endTimeMs = effectiveEnd)
+            }
+        }.sortedBy { it.timeMs }.toList()
+    }
+}

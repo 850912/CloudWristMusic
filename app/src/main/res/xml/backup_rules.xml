@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="account.xml" />
+    <exclude domain="sharedpref" path="netease_direct.xml" />
+    <exclude domain="sharedpref" path="saved_lyrics.xml" />
+    <exclude domain="file" path="lyrics" />
+    <exclude domain="file" path="artwork_cache" />
+</full-backup-content>

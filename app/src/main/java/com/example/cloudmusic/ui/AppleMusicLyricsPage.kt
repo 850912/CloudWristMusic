@@ -1,0 +1,1686 @@
+package com.cloudwrist.music.ui
+
+import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.Text
+import com.cloudwrist.music.data.LyricLine
+import com.cloudwrist.music.data.LyricTimeline
+import com.cloudwrist.music.data.LyricsResult
+import com.cloudwrist.music.data.LyricsSource
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+@Immutable
+internal class LyricBlurCache(
+    val d1: RenderEffect?,
+    val d2: RenderEffect?,
+    val d3: RenderEffect?,
+    val d4: RenderEffect?,
+    val d5: RenderEffect?,
+)
+
+/**
+ * Low-latency phase-locked monotonic lyric clock:
+ * - Tighter snap threshold and smooth PLL convergence eliminate seek/resume lag.
+ * - Strictly monotonic during continuous playback so Media3/Bluetooth buffer jitter never bounces backward.
+ */
+private class LyricClockAnchor(initialMs: Long) {
+    private var baseClockMs: Double = initialMs.coerceAtLeast(0L).toDouble()
+    private var baseRealtimeMs: Long = SystemClock.elapsedRealtime()
+    private var lastSampledMs: Long = initialMs.coerceAtLeast(0L)
+
+    fun reset(ms: Long) {
+        val safe = ms.coerceAtLeast(0L)
+        baseClockMs = safe.toDouble()
+        baseRealtimeMs = SystemClock.elapsedRealtime()
+        lastSampledMs = safe
+    }
+
+    fun sync(reportedMs: Long, playing: Boolean) {
+        val safeReported = reportedMs.coerceAtLeast(0L)
+        val nowRealtime = SystemClock.elapsedRealtime()
+        val predicted = if (playing) baseClockMs + (nowRealtime - baseRealtimeMs) else baseClockMs
+        val drift = safeReported - predicted
+        baseClockMs = when {
+            !playing -> {
+                lastSampledMs = safeReported
+                safeReported.toDouble()
+            }
+            drift > 700.0 || drift < -850.0 -> {
+                lastSampledMs = safeReported
+                safeReported.toDouble()
+            }
+            drift < 0.0 -> predicted + drift * 0.18
+            else -> predicted + drift * 0.45
+        }
+        baseRealtimeMs = nowRealtime
+    }
+
+    fun sample(playing: Boolean): Long {
+        val raw = if (!playing) {
+            baseClockMs.toLong()
+        } else {
+            (baseClockMs + (SystemClock.elapsedRealtime() - baseRealtimeMs)).toLong()
+        }.coerceAtLeast(0L)
+        val result = if (playing) maxOf(raw, lastSampledMs) else raw
+        lastSampledMs = result
+        return result
+    }
+}
+
+@Composable
+internal fun rememberLyricBlurCache(enabled: Boolean, radius: Int, strength: Int): LyricBlurCache {
+    val density = LocalDensity.current
+    val powerSaver = LocalReducedMotion.current
+    val isPhone = LocalIsPhone.current
+    val isXiaomiWatch = LocalIsXiaomiWatch.current
+    return remember(enabled, radius, strength, density, powerSaver, isPhone, isXiaomiWatch) {
+        if (!enabled || powerSaver || isXiaomiWatch || radius <= 0 || strength <= 0) {
+            LyricBlurCache(null, null, null, null, null)
+        } else {
+            with(density) {
+                // Strictly monotonic density-independent dp curve (never clamped in raw px),
+                // so depth-of-field blur deepens smoothly from line +1 -> +2 -> +3 -> +4 -> +5+ on high-DPI phones.
+                val factor = ((radius / 6f) * (strength / 60f)).coerceIn(0.30f, 2.60f)
+                fun makeBlur(dpVal: Float): RenderEffect {
+                    val px = (dpVal * factor).dp.toPx().coerceAtLeast(1.4f)
+                    return BlurEffect(px, px, TileMode.Decal)
+                }
+                if (isPhone) {
+                    LyricBlurCache(
+                        d1 = makeBlur(2.6f),
+                        d2 = makeBlur(5.0f),
+                        d3 = makeBlur(7.8f),
+                        d4 = makeBlur(10.8f),
+                        d5 = makeBlur(14.0f),
+                    )
+                } else {
+                    LyricBlurCache(
+                        d1 = makeBlur(0.9f),
+                        d2 = makeBlur(1.8f),
+                        d3 = makeBlur(2.8f),
+                        d4 = makeBlur(3.7f),
+                        d5 = makeBlur(4.5f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * AMLL (Apple Music-like Lyrics) inspired Wear OS lyrics page:
+ * - Native AMLL TTML support: word-by-word syllables, duets (`ttm:agent="v2"`),
+ *   background vocals (`ttm:role="x-bg"`), translations, and exact interlude gaps.
+ * - Physics-based spring focal scrolling anchored at 42% viewport height (widest band on round watches).
+ * - Draw-phase AMLL syllable float + sustained-note luminous halo with zero per-frame Compose recomposition.
+ */
+@Composable
+internal fun AppleLyricsPage(
+    title: String,
+    artist: String,
+    artwork: Bitmap?,
+    result: LyricsResult?,
+    loading: Boolean,
+    position: State<Long>,
+    duration: Long = 0L,
+    playing: Boolean,
+    fontSize: Int,
+    blurLyrics: Boolean,
+    radius: Int,
+    strength: Int,
+    centered: Boolean,
+    simplifyTraditional: Boolean = true,
+    lyricOffset: Int,
+    seek: (Long) -> Unit,
+    visible: Boolean = true,
+    onRetry: () -> Unit = {},
+    onTogglePlay: (() -> Unit)? = null,
+    immersive: Boolean = false,
+    onImmersiveChange: (Boolean) -> Unit = {},
+) {
+    val haptics = rememberWatchHaptics()
+    val isPhoneForBars = LocalIsPhone.current
+    val hostView = LocalView.current
+    DisposableEffect(isPhoneForBars, visible, immersive, hostView) {
+        val window = generateSequence(hostView.context) { ctx ->
+            (ctx as? android.content.ContextWrapper)?.baseContext
+        }.filterIsInstance<android.app.Activity>().firstOrNull()?.window
+        val controller = if (window != null) WindowCompat.getInsetsController(window, hostView) else null
+        val shouldHideStatusBar = isPhoneForBars && visible && immersive
+        if (controller != null) {
+            if (shouldHideStatusBar) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+        onDispose {
+            if (shouldHideStatusBar) {
+                controller?.show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+    }
+    val customization = LocalUiCustomization.current
+    val preferWordSynced = customization.preferWordSyncedLyrics
+    val trackKey = remember(title, artist, result) { "$title|$artist|${result?.hashCode() ?: 0}" }
+
+    val lines = remember(result, simplifyTraditional, preferWordSynced) {
+        val raw = result?.let {
+            LyricTimeline.parse(it, preferWordSynced = preferWordSynced).ifEmpty {
+                LyricTimeline.stripLeadingMetadata(
+                    it.text.lines().map(LyricTimeline::plainText).filter(String::isNotBlank).map { text -> LyricLine(-1, text) }
+                )
+            }
+        }.orEmpty()
+        if (simplifyTraditional) LyricTimeline.simplifyForDisplay(raw) else raw
+    }
+
+    val synced = remember(lines) { lines.any { it.timeMs >= 0 } }
+    val hasRealWordTimings = remember(lines) {
+        lines.any { it.words.isNotEmpty() && it.words.joinToString("") { w -> w.text } == it.text }
+    }
+    val reduced = LocalReducedMotion.current
+    val animationsOff = reduced || customization.animationMode == AnimationMode.OFF
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+
+    val anchor = remember(trackKey) {
+        LyricClockAnchor(LyricTimeline.effectiveLyricPosition(position.value, lyricOffset, playing))
+    }
+    // Dual-clock decoupling: drawClockState drives 60/120fps GPU DrawScope sweep (0 composition work),
+    // while lyricClockState updates at ~13Hz for line-index & interlude derivedStateOf (eliminating 60fps main-thread scans!)
+    val drawClockState = remember(trackKey) {
+        mutableLongStateOf(LyricTimeline.effectiveLyricPosition(position.value, lyricOffset, playing))
+    }
+    val lyricClockState = remember(trackKey) {
+        mutableLongStateOf(LyricTimeline.effectiveLyricPosition(position.value, lyricOffset, playing))
+    }
+    val clockProvider = remember(drawClockState) { { drawClockState.longValue } }
+
+    LaunchedEffect(trackKey, visible, playing, lyricOffset) {
+        val effective = LyricTimeline.effectiveLyricPosition(position.value, lyricOffset, playing)
+        if (visible) {
+            anchor.reset(effective)
+            drawClockState.longValue = effective
+            lyricClockState.longValue = effective
+        }
+    }
+
+    LaunchedEffect(position, trackKey, lyricOffset, playing) {
+        snapshotFlow { position.value }.collect { reported ->
+            val effective = LyricTimeline.effectiveLyricPosition(reported, lyricOffset, playing)
+            anchor.sync(effective, playing)
+            val sampled = anchor.sample(playing)
+            drawClockState.longValue = sampled
+            lyricClockState.longValue = sampled
+        }
+    }
+
+    // Single atomic derivedStateOf keyed on (lines, synced, lyricClockState, playing) so there is NEVER
+    // a stale delegate capture when `playing` flips false -> true, with monotonic 550ms hysteresis on
+    // both primary active index and scrollAnchor so ExoPlayer sync jitter never bounces lines backward.
+    val stableActiveRef = remember(trackKey, lines) { intArrayOf(-1, -1) }
+    val activePair by remember(lines, synced, lyricClockState, playing) {
+        derivedStateOf {
+            if (!synced) {
+                stableActiveRef[0] = -1
+                stableActiveRef[1] = -1
+                return@derivedStateOf LyricTimeline.packPair(-1, -1)
+            }
+            val pos = lyricClockState.longValue
+            if (!playing && pos <= 0L) {
+                stableActiveRef[0] = -1
+                stableActiveRef[1] = -1
+                return@derivedStateOf LyricTimeline.packPair(-1, -1)
+            }
+            val rawIdx = LyricTimeline.activeIndex(lines, pos)
+            val prevIdx = stableActiveRef[0]
+            val resolvedPrimary = if (
+                playing &&
+                prevIdx in lines.indices &&
+                rawIdx == prevIdx - 1 &&
+                pos >= lines[prevIdx].timeMs - 550L
+            ) {
+                prevIdx
+            } else {
+                rawIdx
+            }
+            stableActiveRef[0] = resolvedPrimary
+            if (resolvedPrimary !in lines.indices) {
+                stableActiveRef[1] = -1
+                return@derivedStateOf LyricTimeline.packPair(-1, -1)
+            }
+            val packed = LyricTimeline.activePairPacked(lines, pos, resolvedPrimary)
+            val rawAnchor = LyricTimeline.unpackAnchor(packed)
+            val rawCo = LyricTimeline.unpackCoActive(packed)
+            val prevAnchor = stableActiveRef[1]
+            val resolvedAnchor = if (
+                playing &&
+                prevAnchor in lines.indices &&
+                rawAnchor == prevAnchor - 1 &&
+                pos >= lines[prevAnchor].timeMs - 550L
+            ) {
+                prevAnchor
+            } else {
+                rawAnchor
+            }
+            stableActiveRef[1] = resolvedAnchor
+            val finalCo = if (rawCo == resolvedAnchor) -1 else rawCo
+            LyricTimeline.packPair(resolvedAnchor, finalCo)
+        }
+    }
+    val scrollActive = LyricTimeline.unpackAnchor(activePair)
+    val coActive = LyricTimeline.unpackCoActive(activePair)
+    val active = if (coActive > scrollActive) coActive else scrollActive
+    val hasDuet = remember(lines) { lines.any { it.isDuet } }
+    val activeHasWords = remember(lines, scrollActive, coActive, hasRealWordTimings, customization.wordHighlight, reduced) {
+        hasRealWordTimings &&
+            customization.wordHighlight &&
+            !reduced &&
+            ((scrollActive in lines.indices && lines[scrollActive].words.isNotEmpty()) ||
+                (coActive in lines.indices && lines[coActive].words.isNotEmpty()))
+    }
+
+    // Use exact AMLL TTML endTimeMs when present for accurate interlude dot placement
+    val interludeGaps = remember(lines, synced) {
+        if (!synced) emptyMap()
+        else buildMap<Int, Pair<Long, Long>> {
+            for (i in 0 until lines.lastIndex) {
+                val cur = lines[i]
+                if (cur.isBg) continue
+                val nextMs = lines[i + 1].timeMs
+                val endMs = cur.endTimeMs.takeIf { it > cur.timeMs }
+                    ?: cur.words.lastOrNull()?.let { it.startMs + it.durationMs }
+                    ?: (cur.timeMs + 3_500L)
+                if (nextMs - endMs >= 4_200L) {
+                    put(i, (endMs + 220L) to (nextMs - 200L))
+                }
+            }
+        }
+    }
+
+    val hasIntroGap = remember(lines, synced) {
+        synced && lines.isNotEmpty() && lines.first().timeMs > 2_200L
+    }
+    val introEndMs = remember(lines, hasIntroGap) {
+        if (hasIntroGap) lines.first().timeMs.coerceAtLeast(1L) else 1L
+    }
+    val showIntroDots by remember(hasIntroGap, active, introEndMs, lyricClockState) {
+        derivedStateOf {
+            if (!hasIntroGap) return@derivedStateOf false
+            active < 0 && lyricClockState.longValue < introEndMs - 120L
+        }
+    }
+    val showActiveInterlude by remember(interludeGaps, active, lyricClockState) {
+        derivedStateOf {
+            val range = interludeGaps[active] ?: return@derivedStateOf false
+            lyricClockState.longValue in range.first..range.second
+        }
+    }
+
+    val needsHighRefreshState = rememberUpdatedState(activeHasWords || showIntroDots || showActiveInterlude)
+    KeepScreenOn(enabled = visible && playing && lines.isNotEmpty() && customization.keepLyricsScreenOn && !reduced)
+
+    // VSync-locked frame pacing via withFrameNanos eliminates 35fps judder on 60/120Hz displays!
+    LaunchedEffect(visible, playing, trackKey, lifecycleState) {
+        if (visible && playing && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            while (true) {
+                if (!reduced && needsHighRefreshState.value) {
+                    withFrameNanos {
+                        val sampled = anchor.sample(true)
+                        drawClockState.longValue = sampled
+                        if (abs(sampled - lyricClockState.longValue) >= 40L) {
+                            lyricClockState.longValue = sampled
+                        }
+                    }
+                } else {
+                    delay(if (reduced) 200 else 90)
+                    val sampled = anchor.sample(true)
+                    drawClockState.longValue = sampled
+                    lyricClockState.longValue = sampled
+                }
+            }
+        }
+    }
+
+    val blurCache = rememberLyricBlurCache(blurLyrics, radius, strength)
+    val state = rememberLazyListState()
+    val focus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val dragged by state.interactionSource.collectIsDraggedAsState()
+    var following by remember(trackKey) { mutableStateOf(true) }
+    var lastManualBrowseMs by remember { mutableLongStateOf(0L) }
+    var viewportHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val isPhone = LocalIsPhone.current
+    val focalFraction = if (isPhone) 0.27f else 0.42f
+    val topPadding = with(density) { (viewportHeight * focalFraction).toDp() }
+    val bottomPadding = with(density) { (viewportHeight * if (isPhone) 0.64f else 0.50f).toDp() }
+
+    LaunchedEffect(visible, lines.isNotEmpty()) {
+        if (visible && lines.isNotEmpty()) {
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+        }
+    }
+    LaunchedEffect(dragged) {
+        if (dragged) {
+            following = false
+            lastManualBrowseMs = SystemClock.uptimeMillis()
+        }
+    }
+    LaunchedEffect(following, dragged, lastManualBrowseMs, synced, playing) {
+        if (!following && !dragged && synced && playing) {
+            delay(4_000)
+            following = true
+        }
+    }
+
+    LaunchedEffect(trackKey) {
+        following = true
+        if (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0) {
+            state.scrollToItem(0)
+        }
+    }
+
+    // AMLL physics spring auto-scroll anchored smoothly without twitching on line transitions
+    LaunchedEffect(
+        visible,
+        trackKey,
+        scrollActive,
+        following,
+        lines,
+        fontSize,
+        viewportHeight,
+        centered,
+        customization.lyricSpacing,
+        customization.showTranslation,
+        animationsOff,
+        hasIntroGap,
+    ) {
+        if (visible && following && lines.isNotEmpty() && viewportHeight > 0) {
+            val itemOffset = if (hasIntroGap) 1 else 0
+            val listIndex = if (hasIntroGap && scrollActive < 0) 0 else (scrollActive.coerceAtLeast(0) + itemOffset)
+            val visibleItem = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIndex }
+            if (visibleItem == null) {
+                state.scrollToItem(listIndex, -(viewportHeight * (focalFraction - 0.06f)).toInt())
+            }
+            val item = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIndex }
+                ?: snapshotFlow { state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIndex } }.first { it != null }
+            if (item != null) {
+                val viewportStart = state.layoutInfo.viewportStartOffset
+                val viewportEnd = state.layoutInfo.viewportEndOffset
+                val focalY = viewportStart + (viewportEnd - viewportStart) * focalFraction
+                val itemCenter = item.offset + item.size / 2f
+                val delta = itemCenter - focalY
+                if (abs(delta) > 1.5f) {
+                    val animation: FiniteAnimationSpec<Float> = when {
+                        animationsOff -> snap()
+                        customization.animationMode == AnimationMode.SOFT -> spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = 140f,
+                        )
+                        else -> spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = 180f,
+                        )
+                    }
+                    state.animateScrollBy(delta, animation)
+                }
+            }
+        }
+    }
+
+    // Cached edge vignette mask (zero per-frame Brush allocation!)
+    val edgeFadeModifier = if (customization.edgeFade && !reduced) {
+        Modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithCache {
+                val maskBrush = Brush.verticalGradient(
+                    0.00f to Color.Transparent,
+                    0.08f to Color.Black.copy(alpha = 0.45f),
+                    0.17f to Color.Black,
+                    0.81f to Color.Black,
+                    0.92f to Color.Black.copy(alpha = 0.45f),
+                    1.00f to Color.Transparent,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                }
+            }
+    } else {
+        Modifier
+    }
+
+    val effectiveFontSize = if (isPhone) (fontSize + 11).coerceIn(24, 36) else fontSize
+    var lastInteractionMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    val currentOnImmersiveChange by rememberUpdatedState(onImmersiveChange)
+
+    // Phone-only Lyrics Immersive Mode: hide top bar & Dock after 4.5s of inactivity while playing
+    // Note: Keep BoxWithConstraints height CONSTANT so viewportHeight never resizes or twitches LazyColumn!
+    LaunchedEffect(isPhone, visible, playing, lines.isNotEmpty(), dragged, lastInteractionMs) {
+        if (!isPhone) return@LaunchedEffect
+        if (!visible || !playing || lines.isEmpty() || dragged) {
+            currentOnImmersiveChange(false)
+            return@LaunchedEffect
+        }
+        delay(4_500L)
+        currentOnImmersiveChange(true)
+    }
+    DisposableEffect(isPhone) {
+        onDispose { if (isPhone) currentOnImmersiveChange(false) }
+    }
+
+    // Lock status-bar top inset to its max observed value so hiding the status bar in immersive mode
+    // NEVER resizes viewportHeight or causes the LazyColumn to jump/twitch.
+    val liveStatusTopPx = WindowInsets.statusBars.getTop(density)
+    var lockedStatusTopPx by remember { mutableIntStateOf(liveStatusTopPx) }
+    if (liveStatusTopPx > lockedStatusTopPx) {
+        lockedStatusTopPx = liveStatusTopPx
+    }
+    val stableStatusTopDp = with(density) { lockedStatusTopPx.toDp() }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (isPhone) {
+                    Modifier
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.any { it.pressed }) {
+                                        lastInteractionMs = SystemClock.uptimeMillis()
+                                        currentOnImmersiveChange(false)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(top = stableStatusTopDp)
+                        .navigationBarsPadding()
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        val horizontalLyricPad = when {
+            isPhone && !centered -> 18.dp
+            isPhone -> 24.dp
+            else -> (maxWidth * 0.11f).coerceIn(20.dp, 28.dp)
+        }
+        if (lines.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(34.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("正在获取歌词", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.Rounded.Lyrics, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+                    Text("暂无歌词", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    title,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!loading) {
+                    Spacer(Modifier.height(12.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.tap()
+                            onRetry()
+                        },
+                        modifier = Modifier.height(38.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("重新获取", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isPhone) Modifier.widthIn(max = 560.dp) else Modifier)
+                    .then(edgeFadeModifier)
+                    .onGloballyPositioned { viewportHeight = it.size.height }
+                    .onRotaryScrollEvent {
+                        val delta = if (it.verticalScrollPixels != 0f) it.verticalScrollPixels else it.horizontalScrollPixels
+                        if (delta != 0f) {
+                            following = false
+                            lastManualBrowseMs = SystemClock.uptimeMillis()
+                            scope.launch { state.scrollBy(delta) }
+                        }
+                        true
+                    }
+                    .focusRequester(focus)
+                    .focusable(),
+                state = state,
+                contentPadding = PaddingValues(
+                    start = horizontalLyricPad,
+                    end = horizontalLyricPad,
+                    top = topPadding,
+                    bottom = bottomPadding,
+                ),
+                verticalArrangement = Arrangement.spacedBy((customization.lyricSpacing + if (isPhone) 18 else 10).dp),
+            ) {
+                if (hasIntroGap) {
+                    item(key = "apple-intro-dots") {
+                        AppleInterludeDotsSlot(
+                            visible = showIntroDots,
+                            animate = playing && !reduced,
+                            rangeStartMs = 0L,
+                            rangeEndMs = introEndMs,
+                            clock = clockProvider,
+                            centered = centered,
+                        )
+                    }
+                }
+                itemsIndexed(lines, key = { index, line -> "${line.timeMs}:${line.isBg}:$index" }) { index, line ->
+                    val isCurrent = index == scrollActive || (coActive >= 0 && index == coActive)
+                    val signedDelta = if (scrollActive < 0) index + 1 else index - scrollActive
+                    val onSeekLine = remember(line.timeMs, seek, anchor, lyricClockState, lyricOffset) {
+                        {
+                            haptics.tap()
+                            val target = (line.timeMs + lyricOffset).coerceAtLeast(0L)
+                            anchor.reset(target)
+                            drawClockState.longValue = target
+                            lyricClockState.longValue = target
+                            seek(line.timeMs)
+                            following = true
+                        }
+                    }
+                    val hasInterludeAfter = index in interludeGaps
+                    Column(Modifier.fillMaxWidth()) {
+                        AppleLyricRow(
+                            line = line,
+                            current = isCurrent,
+                            signedDelta = signedDelta,
+                            activeWaveKey = scrollActive,
+                            browsing = !following,
+                            synced = synced,
+                            playing = playing,
+                            fontSize = effectiveFontSize,
+                            centered = centered,
+                            hasDuet = hasDuet,
+                            blurCache = blurCache,
+                            clock = clockProvider,
+                            seek = onSeekLine,
+                        )
+                        if (hasInterludeAfter) {
+                            val gapRange = interludeGaps[index]
+                            AppleInterludeDotsSlot(
+                                visible = isCurrent && showActiveInterlude,
+                                animate = playing && !reduced,
+                                rangeStartMs = gapRange?.first ?: 0L,
+                                rangeEndMs = gapRange?.second ?: 1L,
+                                clock = clockProvider,
+                                centered = centered,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phone-only Apple Music compact Now-Playing top bar (auto-hides in immersive mode; zero impact on Wear OS!)
+        AnimatedVisibility(
+            visible = isPhone && title.isNotBlank() && !immersive,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (artwork != null) {
+                    val coverImg = remember(artwork) { artwork.asImageBitmap() }
+                    Image(
+                        bitmap = coverImg,
+                        contentDescription = title,
+                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (artist.isNotBlank()) {
+                        Text(
+                            artist,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (onTogglePlay != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable(role = Role.Button) {
+                                haptics.tap()
+                                onTogglePlay()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            if (playing) "暂停" else "播放",
+                            Modifier.size(22.dp),
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        // AMLL compact frosted track header pill during manual browse (watch-only when phone has persistent top bar)
+        AnimatedVisibility(
+            visible = !isPhone && !following && lines.isNotEmpty(),
+            enter = fadeIn(tween(220)) + slideInVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { -it / 2 },
+            exit = fadeOut(tween(180)) + slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 28.dp, end = 28.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.64f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (artwork != null) {
+                    val coverImg = remember(artwork) { artwork.asImageBitmap() }
+                    Image(
+                        bitmap = coverImg,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Column(Modifier.widthIn(max = 112.dp)) {
+                    Text(
+                        title,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitleLine = when {
+                        result?.source == LyricsSource.LOCAL && hasRealWordTimings -> "本地 · 逐字"
+                        result?.source == LyricsSource.LOCAL -> "本地歌词"
+                        hasRealWordTimings && result?.source == LyricsSource.AMLL -> "AMLL 逐字"
+                        hasRealWordTimings -> "逐字歌词"
+                        else -> artist
+                    }
+                    if (subtitleLine.isNotBlank()) {
+                        Text(
+                            subtitleLine,
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            color = if (hasRealWordTimings) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Signature Wear OS + AM touch: razor-thin Monet progress arc hugging the bottom circular bezel
+        if (!isPhone && duration > 0L && following && lines.isNotEmpty() && !reduced) {
+            val arcColor = MaterialTheme.colorScheme.primary
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val strokePx = 2.2.dp.toPx()
+                        val inset = 4.dp.toPx()
+                        val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                        val arcTopLeft = Offset(inset, inset)
+                        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        val trackColor = Color.White.copy(alpha = 0.10f)
+                        val activeColor = lerp(Color.White, arcColor, 0.55f).copy(alpha = 0.46f)
+                        onDrawBehind {
+                            val frac = (clockProvider().toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                            // Bottom 64-degree bezel arc (centered at 90° bottom: 122° -> 58° counterclockwise)
+                            drawArc(
+                                color = trackColor,
+                                startAngle = 58f,
+                                sweepAngle = 64f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = stroke,
+                            )
+                            if (frac > 0.005f) {
+                                drawArc(
+                                    color = activeColor,
+                                    startAngle = 122f,
+                                    sweepAngle = -64f * frac,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = stroke,
+                                )
+                            }
+                        }
+                    },
+            )
+        }
+
+        // Floating M3E "回到当前" pill when scrolled away
+        AnimatedVisibility(
+            visible = !following && synced,
+            enter = fadeIn(tween(200)) +
+                scaleIn(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.84f),
+            exit = fadeOut(tween(180)) +
+                scaleOut(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.84f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (isPhone) 90.dp else 12.dp),
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    haptics.tap()
+                    following = true
+                },
+                modifier = Modifier.height(36.dp),
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Icon(Icons.Rounded.MyLocation, null, Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("回到当前", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/**
+ * Constant-height AMLL / Apple Music breathing dot slot:
+ * Animates ONLY opacity & scale so LazyColumn layout height NEVER jumps when transitioning to lyrics.
+ */
+@Composable
+private fun AppleInterludeDotsSlot(
+    visible: Boolean,
+    animate: Boolean,
+    rangeStartMs: Long,
+    rangeEndMs: Long,
+    clock: () -> Long,
+    centered: Boolean,
+) {
+    val reduced = LocalReducedMotion.current
+    val visibilityAlpha = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (reduced) snap() else tween(360, easing = FastOutSlowInEasing),
+        label = "dots-alpha",
+    )
+    val visibilityScale = animateFloatAsState(
+        targetValue = if (visible) 1f else 0.55f,
+        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 240f),
+        label = "dots-scale",
+    )
+
+    val breath = if (animate && visible) {
+        rememberInfiniteTransition(label = "apple-interlude-dots").animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(2_600, easing = LinearEasing), RepeatMode.Restart),
+            label = "apple-dot-breath",
+        )
+    } else remember { mutableFloatStateOf(0f) }
+
+    val durationMs = (rangeEndMs - rangeStartMs).coerceAtLeast(1L).toFloat()
+
+    val isPhone = LocalIsPhone.current
+    val slotH = if (isPhone) 46.dp else 34.dp
+    val dotSize = if (isPhone) 13.5.dp else 8.5.dp
+    val dotHPad = if (isPhone) 7.dp else 4.5.dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(slotH)
+            .padding(horizontal = 4.dp)
+            .graphicsLayer {
+                alpha = visibilityAlpha.value
+                scaleX = visibilityScale.value
+                scaleY = visibilityScale.value
+                transformOrigin = TransformOrigin(if (centered) 0.5f else 0f, 0.5f)
+            },
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (visible || visibilityAlpha.value > 0.01f) {
+            repeat(3) { index ->
+                Box(
+                    Modifier
+                        .padding(horizontal = dotHPad)
+                        .size(dotSize)
+                        .graphicsLayer {
+                            if (animate) {
+                                val progress = ((clock() - rangeStartMs).toFloat() / durationMs).coerceIn(0f, 1f)
+                                val anticipate = if (progress > 0.86f) {
+                                    val t = ((progress - 0.86f) / 0.14f).coerceIn(0f, 1f)
+                                    sin(t * PI).toFloat() * 0.16f
+                                } else 0f
+                                val segStart = index * 0.30f
+                                val segProgress = ((progress - segStart) / 0.36f).coerceIn(0f, 1f)
+                                val smoothSeg = (0.5f - 0.5f * cos(segProgress * PI)).toFloat()
+                                val wave = (0.5f + 0.5f * sin(breath.value.toDouble() - index * 0.75)).toFloat()
+                                val dotScale = 0.84f + smoothSeg * 0.16f + wave * 0.10f + anticipate
+                                scaleX = dotScale
+                                scaleY = dotScale
+                                alpha = (0.24f + smoothSeg * 0.62f + wave * 0.14f).coerceIn(0.20f, 1.0f)
+                            } else {
+                                alpha = 0.45f
+                            }
+                        }
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AppleLyricRow(
+    line: LyricLine,
+    current: Boolean,
+    signedDelta: Int,
+    browsing: Boolean,
+    synced: Boolean,
+    fontSize: Int,
+    centered: Boolean,
+    blurCache: LyricBlurCache,
+    clock: () -> Long,
+    playing: Boolean = true,
+    activeWaveKey: Int = 0,
+    hasDuet: Boolean = false,
+    seek: () -> Unit,
+) {
+    val customization = LocalUiCustomization.current
+    val powerSaver = LocalReducedMotion.current
+    val reduced = powerSaver || customization.animationMode == AnimationMode.OFF
+    val validWords = remember(line) {
+        line.words.isNotEmpty() && line.words.joinToString("") { it.text } == line.text
+    }
+    val wordSynced = customization.wordHighlight && !reduced && validWords
+    val isBg = line.isBg
+    val isDuet = line.isDuet
+
+    // AMLL duet alignment (both Phone & Watch): duet songs always separate Singer A (left) vs Singer B (right)
+    val textAlign = when {
+        hasDuet -> if (isDuet) TextAlign.End else TextAlign.Start
+        centered -> TextAlign.Center
+        isDuet -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    val pivotX = when {
+        hasDuet -> if (isDuet) 1f else 0f
+        centered -> 0.5f
+        isDuet -> 1f
+        else -> 0f
+    }
+    val isPhoneRow = LocalIsPhone.current
+    val duetStartPad = if (hasDuet && isDuet) (if (isPhoneRow) 28.dp else 12.dp) else 0.dp
+    val duetEndPad = if (hasDuet && !isDuet) (if (isPhoneRow) 28.dp else 12.dp) else 0.dp
+
+    val bucket = when {
+        browsing -> -99
+        current -> 0
+        signedDelta < 0 -> signedDelta.coerceAtLeast(-3)
+        else -> signedDelta.coerceAtMost(5)
+    }
+
+    val transition = updateTransition(bucket, label = "apple-lyric-focus")
+    val enterEffectSpec = tween<Float>(if (reduced) 0 else 220, easing = FastOutSlowInEasing)
+    val exitEffectSpec = tween<Float>(if (reduced) 0 else 110, easing = FastOutSlowInEasing)
+    val sungExitSpec = tween<Float>(if (reduced) 0 else 75, easing = LinearEasing)
+    val spatialSpec: FiniteAnimationSpec<Float> = if (reduced) {
+        snap()
+    } else {
+        spring(dampingRatio = 0.80f, stiffness = 230f)
+    }
+
+    val bgDim = if (isBg) 0.78f else 1.0f
+    val baseAlpha = transition.animateFloat(
+        transitionSpec = {
+            if (targetState == 0) enterEffectSpec else exitEffectSpec
+        },
+        label = "base-alpha",
+    ) { state ->
+        val raw = when (state) {
+            -99 -> 0.82f
+            0 -> if (wordSynced) 0.36f else 1.0f
+            -1 -> 0.24f
+            -2 -> 0.14f
+            -3 -> 0.09f
+            1 -> 0.44f
+            2 -> 0.28f
+            3 -> 0.18f
+            4 -> 0.13f
+            else -> 0.10f
+        }
+        raw * bgDim
+    }
+    val sungAlpha = transition.animateFloat(
+        transitionSpec = {
+            // Instant brisk dim when leaving active line so finished lines NEVER stay bright while moving up!
+            if (targetState == 0) enterEffectSpec else sungExitSpec
+        },
+        label = "sung-alpha",
+    ) { state ->
+        if (wordSynced && state == 0) (if (isBg) 0.86f else 1.0f) else 0.0f
+    }
+    val translationAlpha = transition.animateFloat(
+        transitionSpec = {
+            if (targetState == 0) enterEffectSpec else exitEffectSpec
+        },
+        label = "trans-alpha",
+    ) { state ->
+        val raw = when (state) {
+            -99 -> 0.62f
+            0 -> 0.86f
+            -1 -> 0.16f
+            -2 -> 0.09f
+            1 -> 0.26f
+            2 -> 0.15f
+            else -> 0.08f
+        }
+        raw * bgDim
+    }
+    // Apple Music / AMLL technique: active line sits at exact 1.00f width (NEVER clips long lyrics on right edge!),
+    // while inactive lines subtly recede to 0.94f / 0.90f for the same crisp focus pop.
+    val scale = transition.animateFloat(transitionSpec = { spatialSpec }, label = "scale") { state ->
+        when (state) {
+            0 -> 1.00f
+            -99 -> 0.96f
+            1 -> 0.94f
+            -1 -> 0.91f
+            else -> 0.89f
+        }
+    }
+
+    // Strictly monotonic 5-tier depth-of-field blur across the entire phone/watch viewport
+    val staticBlur = when (if (bucket == -99) 0 else abs(bucket)) {
+        0 -> null
+        1 -> blurCache.d1
+        2 -> blurCache.d2
+        3 -> blurCache.d3
+        4 -> blurCache.d4
+        else -> blurCache.d5
+    }
+
+    val isPhoneBlur = LocalIsPhone.current
+    val rowFontSize = if (isBg) (fontSize - 3).coerceAtLeast(11) else fontSize
+    val duetTint = if (isDuet) Color(0xFFE3ECFF) else Color.White
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = duetStartPad, end = duetEndPad)
+            .heightIn(min = if (isBg) 32.dp else 44.dp)
+            .then(if (synced) Modifier.clickable(role = Role.Button, onClick = seek) else Modifier)
+            .padding(
+                horizontal = if (isBg) 6.dp else if (isPhoneBlur && !centered) 2.dp else 4.dp,
+                vertical = if (isBg) 2.dp else 6.dp,
+            ),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    compositingStrategy = when {
+                        staticBlur != null && isPhoneBlur -> CompositingStrategy.Offscreen
+                        else -> CompositingStrategy.Auto
+                    }
+                    scaleX = scale.value
+                    scaleY = scale.value
+                    transformOrigin = TransformOrigin(pivotX, 0.5f)
+                    clip = false
+                    renderEffect = staticBlur
+                }
+                .padding(vertical = 3.dp, horizontal = if (isPhoneBlur && !centered) 2.dp else 4.dp),
+        ) {
+            AppleLyricText(
+                line = line,
+                wordSynced = wordSynced,
+                playing = playing,
+                enableSyllableFx = !reduced && customization.animationMode != AnimationMode.OFF,
+                baseAlpha = baseAlpha,
+                sungAlpha = sungAlpha,
+                fontSize = rowFontSize,
+                isBg = isBg,
+                textColor = duetTint,
+                textAlign = textAlign,
+                clock = clock,
+            )
+            val isPhoneRow = LocalIsPhone.current
+            if (customization.showTranslation && line.romanization.isNotBlank() && !isBg) {
+                val romanSp = (rowFontSize * if (isPhoneRow) 0.42f else 0.48f).coerceAtLeast(if (isPhoneRow) 10f else 8.5f)
+                Text(
+                    text = line.romanization,
+                    fontSize = romanSp.sp,
+                    lineHeight = (romanSp * 1.30f).sp,
+                    fontWeight = FontWeight.Normal,
+                    color = duetTint,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isPhoneRow) 3.dp else 2.dp)
+                        .graphicsLayer { alpha = translationAlpha.value * 0.62f },
+                    textAlign = textAlign,
+                )
+            }
+            if (customization.showTranslation && line.translation.isNotBlank()) {
+                // Apple Music & AMLL proportion: compact, refined sub-line (~0.48x on phone, ~0.56x on watch)
+                val transSp = (rowFontSize * if (isPhoneRow) 0.48f else 0.56f).coerceAtLeast(if (isPhoneRow) 11.5f else 9f)
+                val transTint = lerp(duetTint, MaterialTheme.colorScheme.primary, 0.12f)
+                Text(
+                    text = line.translation,
+                    fontSize = transSp.sp,
+                    lineHeight = (transSp * 1.38f).sp,
+                    fontWeight = FontWeight.Medium,
+                    color = transTint,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isPhoneRow) 3.dp else 2.dp)
+                        .graphicsLayer { alpha = translationAlpha.value * 0.72f },
+                    textAlign = textAlign,
+                )
+            }
+        }
+    }
+}
+
+private val AmllEmpBezIn = CubicBezierEasing(0.2f, 0.4f, 0.58f, 1.0f)
+private val AmllEmpBezOut = CubicBezierEasing(0.3f, 0.0f, 0.58f, 1.0f)
+
+private fun amllEmpEasing(x: Float): Float {
+    val cx = x.coerceIn(0f, 1f)
+    return if (cx < 0.5f) {
+        AmllEmpBezIn.transform(cx * 2f)
+    } else {
+        1f - AmllEmpBezOut.transform((cx - 0.5f) * 2f)
+    }
+}
+
+private data class SoloCharLayout(
+    val leftPx: Float,
+    val rightPx: Float,
+    val layout: TextLayoutResult,
+)
+
+private data class LineWordSpan(
+    val startMs: Long,
+    val endMs: Long,
+    val leftPx: Float,
+    val rightPx: Float,
+    val isLongSyllable: Boolean,
+    val isLastInLine: Boolean,
+    val soloChars: List<SoloCharLayout> = emptyList(),
+)
+
+private data class VisualLineTrack(
+    val topPx: Float,
+    val bottomPx: Float,
+    val lineLeftPx: Float,
+    val lineRightPx: Float,
+    val spans: List<LineWordSpan>,
+)
+
+/**
+ * Authentic AMLL (`amll-dev/applemusic-like-lyrics`) liquid karaoke wipe + per-character sustained-note emphasize:
+ * - Normal words stay crisp and anchored on their editorial baseline with a silky feathered wipe.
+ * - Emphasized long-note words (`LyricTimeline.shouldEmphasizeWord`: CJK >= 1000ms; Latin >= 1000ms & len 2..7)
+ *   animate ONLY that word (character-by-character staggered delay, asymmetric double-Bezier easing,
+ *   adaptive scale/glow/float, and boosted ending emphasis) without ever shaking or glowing the rest of the line.
+ */
+@Composable
+private fun AppleLyricText(
+    line: LyricLine,
+    wordSynced: Boolean,
+    playing: Boolean,
+    enableSyllableFx: Boolean,
+    baseAlpha: State<Float>,
+    sungAlpha: State<Float>,
+    fontSize: Int,
+    isBg: Boolean,
+    textColor: Color,
+    textAlign: TextAlign,
+    clock: () -> Long,
+) {
+    var layout by remember(line, fontSize, textAlign) { mutableStateOf<TextLayoutResult?>(null) }
+    val textMeasurer = rememberTextMeasurer()
+
+    val customSpacing = LocalUiCustomization.current.lyricLetterSpacing
+    val letterSpacingSp = if (customSpacing == 0) (-0.15f).sp else (customSpacing / 10f).sp
+    val baseStyle = MaterialTheme.typography.titleLarge.copy(
+        fontSize = fontSize.sp,
+        lineHeight = (fontSize * 1.24f).sp,
+        fontWeight = if (isBg) FontWeight.SemiBold else FontWeight.Bold,
+        letterSpacing = letterSpacingSp,
+    )
+
+    if (!wordSynced) {
+        Text(
+            text = line.text,
+            style = baseStyle,
+            color = textColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = baseAlpha.value },
+            textAlign = textAlign,
+        )
+        return
+    }
+    Text(
+        text = line.text,
+        style = baseStyle,
+        color = textColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawWithCache {
+                val measured = layout
+                val fontSizePx = fontSize.sp.toPx()
+                val visualLines = if (wordSynced && measured != null) {
+                    val perLineSpans = Array(measured.lineCount) { mutableListOf<LineWordSpan>() }
+                    var offset = 0
+                    val lastWordIndex = line.words.indexOfLast { it.text.isNotBlank() }.coerceAtLeast(0)
+                    for ((wordIdx, word) in line.words.withIndex()) {
+                        val start = offset
+                        offset += word.text.length
+                        val safeEnd = offset.coerceAtMost(line.text.length)
+                        if (start >= safeEnd) continue
+                        val wordStartMs = word.startMs
+                        val wordDurMs = word.durationMs.coerceAtLeast(1L)
+                        val isLast = wordIdx == lastWordIndex
+                        val isLong = LyricTimeline.shouldEmphasizeWord(word.text, wordDurMs)
+                        val groups = (start until safeEnd).groupBy { measured.getLineForOffset(it) }
+                        val totalChars = (safeEnd - start).toFloat().coerceAtLeast(1f)
+                        var accChars = 0
+                        for ((lineIdx, chars) in groups) {
+                            if (lineIdx !in perLineSpans.indices) continue
+                            var minL = Float.MAX_VALUE
+                            var maxR = -Float.MAX_VALUE
+                            val soloList = if (isLong) ArrayList<SoloCharLayout>(chars.size) else emptyList()
+                            for (c in chars) {
+                                val box = measured.getBoundingBox(c)
+                                if (box.right <= box.left + 0.5f) continue
+                                if (box.left < minL) minL = box.left
+                                if (box.right > maxR) maxR = box.right
+                                if (isLong && !line.text[c].isWhitespace()) {
+                                    val chLayout = runCatching {
+                                        textMeasurer.measure(text = line.text[c].toString(), style = baseStyle, maxLines = 1)
+                                    }.getOrNull()
+                                    if (chLayout != null) {
+                                        (soloList as ArrayList<SoloCharLayout>).add(SoloCharLayout(box.left, box.right, chLayout))
+                                    }
+                                }
+                            }
+                            val segStart = wordStartMs + (wordDurMs * (accChars / totalChars)).toLong()
+                            accChars += chars.size
+                            val segEnd = (wordStartMs + (wordDurMs * (accChars / totalChars)).toLong()).coerceAtLeast(segStart + 1L)
+                            if (minL < maxR && minL != Float.MAX_VALUE) {
+                                perLineSpans[lineIdx] += LineWordSpan(
+                                    startMs = segStart,
+                                    endMs = segEnd,
+                                    leftPx = minL,
+                                    rightPx = maxR,
+                                    isLongSyllable = isLong && soloList.isNotEmpty(),
+                                    isLastInLine = isLast,
+                                    soloChars = soloList,
+                                )
+                            }
+                        }
+                    }
+                    (0 until measured.lineCount).map { idx ->
+                        VisualLineTrack(
+                            topPx = measured.getLineTop(idx),
+                            bottomPx = measured.getLineBottom(idx),
+                            lineLeftPx = measured.getLineLeft(idx),
+                            lineRightPx = measured.getLineRight(idx),
+                            spans = perLineSpans[idx].sortedWith(compareBy<LineWordSpan> { it.startMs }.thenBy { it.leftPx }),
+                        )
+                    }
+                } else emptyList()
+
+                val featherPx = 20.dp.toPx()
+                val fullArgb = textColor.toArgb()
+                val highArgb = textColor.copy(alpha = 0.84f).toArgb()
+                val lowArgb = textColor.copy(alpha = 0.34f).toArgb()
+                val sweepShader = android.graphics.LinearGradient(
+                    0f, 0f, 1f, 0f,
+                    intArrayOf(fullArgb, highArgb, lowArgb, android.graphics.Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.38f, 0.72f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP,
+                )
+                val sweepMatrix = android.graphics.Matrix()
+                val sweepBrush = ShaderBrush(sweepShader)
+                val padPx = 8.dp.toPx()
+
+                fun DrawScope.drawSweptGlyph(
+                    clipLeft: Float,
+                    clipTop: Float,
+                    clipRight: Float,
+                    clipBottom: Float,
+                    gradStart: Float,
+                    gradEnd: Float,
+                    sungColor: Color,
+                    overlayA: Float,
+                    shadow: Shadow = Shadow.None,
+                ) {
+                    if (clipRight <= clipLeft) return
+                    clipRect(clipLeft, clipTop, clipRight, clipBottom) {
+                        if (gradStart >= clipRight) {
+                            drawText(textLayoutResult = measured!!, color = sungColor, shadow = shadow)
+                        } else {
+                            val safeW = (gradEnd - gradStart).coerceAtLeast(1f)
+                            sweepMatrix.setScale(safeW, 1f)
+                            sweepMatrix.postTranslate(gradStart, 0f)
+                            sweepShader.setLocalMatrix(sweepMatrix)
+                            drawText(textLayoutResult = measured!!, brush = sweepBrush, alpha = overlayA, shadow = shadow)
+                        }
+                    }
+                }
+
+                onDrawWithContent {
+                    if (measured != null) {
+                        val overlayA = sungAlpha.value
+                        val position = if (wordSynced && overlayA > 0.005f) clock() else -1L
+                        val canDrawSweep = wordSynced &&
+                            overlayA > 0.005f &&
+                            visualLines.isNotEmpty() &&
+                            (playing || position > 0L)
+
+                        val baseColor = textColor.copy(alpha = baseAlpha.value)
+
+                        fun spanAnimDurationMs(span: LineWordSpan): Long {
+                            val base = (span.endMs - span.startMs).coerceAtLeast(1_000L)
+                            return if (span.isLastInLine) (base * 1.12f).toLong() else base
+                        }
+
+                        // Precompute active long-note spans per visual line so we can exclude them from the unscaled
+                        // base pass (eliminating any double-vision ghosting behind scaled characters!).
+                        val activeLongsByTrack: List<List<LineWordSpan>> = if (canDrawSweep && enableSyllableFx) {
+                            visualLines.map { track ->
+                                track.spans.filter { s ->
+                                    if (!s.isLongSyllable) return@filter false
+                                    val animEnd = s.startMs + spanAnimDurationMs(s)
+                                    position in s.startMs..animEnd
+                                }
+                            }
+                        } else emptyList()
+                        val hasAnyActiveLong = activeLongsByTrack.any { it.isNotEmpty() }
+
+                        // 1. Steady frosted unsung base text (always Shadow.None; skips active scaled long-note boxes)
+                        if (!hasAnyActiveLong) {
+                            drawText(
+                                textLayoutResult = measured,
+                                color = baseColor,
+                                shadow = Shadow.None,
+                            )
+                        } else {
+                            for (tIdx in visualLines.indices) {
+                                val track = visualLines[tIdx]
+                                val tLongs = activeLongsByTrack[tIdx]
+                                val tLeft = track.lineLeftPx - 2f
+                                val tRight = track.lineRightPx + 4f
+                                if (tLongs.isEmpty()) {
+                                    clipRect(tLeft, track.topPx - 2f, tRight, track.bottomPx + 2f) {
+                                        drawText(textLayoutResult = measured, color = baseColor, shadow = Shadow.None)
+                                    }
+                                } else {
+                                    var bCursor = tLeft
+                                    for (ls in tLongs) {
+                                        val segR = ls.leftPx.coerceAtMost(tRight)
+                                        if (segR > bCursor + 0.5f) {
+                                            clipRect(bCursor, track.topPx - 2f, segR, track.bottomPx + 2f) {
+                                                drawText(textLayoutResult = measured, color = baseColor, shadow = Shadow.None)
+                                            }
+                                        }
+                                        bCursor = maxOf(bCursor, ls.rightPx)
+                                    }
+                                    if (tRight > bCursor + 0.5f) {
+                                        clipRect(bCursor, track.topPx - 2f, tRight, track.bottomPx + 2f) {
+                                            drawText(textLayoutResult = measured, color = baseColor, shadow = Shadow.None)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. VSync-locked Apple Music liquid karaoke wipe + sweep-coupled pure font-stroke glow
+                        if (canDrawSweep) {
+                            val sungColor = textColor.copy(alpha = overlayA)
+                            for (tIdx in visualLines.indices) {
+                                val track = visualLines[tIdx]
+                                val spans = track.spans
+                                if (spans.isEmpty()) continue
+                                val firstSpan = spans.first()
+                                val lastSpan = spans.last()
+                                if (position <= firstSpan.startMs) continue
+
+                                val sweepX: Float = when {
+                                    position >= lastSpan.endMs -> track.lineRightPx + featherPx
+                                    else -> {
+                                        var maxX = track.lineLeftPx
+                                        for (s in spans) {
+                                            if (position >= s.endMs) {
+                                                if (s.rightPx > maxX) maxX = s.rightPx
+                                            } else if (position > s.startMs) {
+                                                val raw = ((position - s.startMs).toFloat() / (s.endMs - s.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                                val curX = s.leftPx + (s.rightPx - s.leftPx) * raw
+                                                if (curX > maxX) maxX = curX
+                                            }
+                                        }
+                                        maxX
+                                    }
+                                }
+
+                                val firstDur = (firstSpan.endMs - firstSpan.startMs).coerceAtLeast(1L)
+                                val rampWindow = minOf(120L, firstDur).toFloat()
+                                val entryRamp = ((position - firstSpan.startMs).toFloat() / rampWindow).coerceIn(0f, 1f)
+                                val forwardFeather = featherPx * 0.48f * entryRamp
+                                val backwardFeather = featherPx * 0.56f
+
+                                val gradStart = sweepX - backwardFeather
+                                val gradEnd = sweepX + forwardFeather
+                                val clipLeft = track.lineLeftPx - 2f
+                                val clipRight = track.lineRightPx + 4f
+                                if (gradEnd <= clipLeft) continue
+                                val effectiveRight = gradEnd.coerceAtMost(clipRight)
+                                if (effectiveRight <= clipLeft) continue
+
+                                val activeLongs = activeLongsByTrack.getOrNull(tIdx).orEmpty()
+
+                                if (activeLongs.isEmpty()) {
+                                    drawSweptGlyph(
+                                        clipLeft = clipLeft,
+                                        clipTop = track.topPx - 2f,
+                                        clipRight = effectiveRight,
+                                        clipBottom = track.bottomPx + 2f,
+                                        gradStart = gradStart,
+                                        gradEnd = gradEnd,
+                                        sungColor = sungColor,
+                                        overlayA = overlayA,
+                                        shadow = Shadow.None,
+                                    )
+                                } else {
+                                    // Draw non-emphasized segments outside active long-note boxes with Shadow.None
+                                    var cursor = clipLeft
+                                    for (longSpan in activeLongs) {
+                                        val segR = longSpan.leftPx.coerceAtMost(effectiveRight)
+                                        if (segR > cursor + 0.5f) {
+                                            drawSweptGlyph(
+                                                clipLeft = cursor,
+                                                clipTop = track.topPx - 2f,
+                                                clipRight = segR,
+                                                clipBottom = track.bottomPx + 2f,
+                                                gradStart = gradStart,
+                                                gradEnd = gradEnd,
+                                                sungColor = sungColor,
+                                                overlayA = overlayA,
+                                                shadow = Shadow.None,
+                                            )
+                                        }
+                                        cursor = maxOf(cursor, longSpan.rightPx)
+                                    }
+                                    if (effectiveRight > cursor + 0.5f) {
+                                        drawSweptGlyph(
+                                            clipLeft = cursor,
+                                            clipTop = track.topPx - 2f,
+                                            clipRight = effectiveRight,
+                                            clipBottom = track.bottomPx + 2f,
+                                            gradStart = gradStart,
+                                            gradEnd = gradEnd,
+                                            sungColor = sungColor,
+                                            overlayA = overlayA,
+                                            shadow = Shadow.None,
+                                        )
+                                    }
+
+                                    // Sweep-coupled Apple Music / Spicy-Player per-character font-stroke glow + gentle scale
+                                    // (Phone & Watch unified): driven strictly by this span's OWN local sweep front
+                                    // (`localSweepX`) so overlapping/malformed neighbor timestamps in YRC/KRC/TTML can
+                                    // NEVER cause the whole word to flash/pop all at once!
+                                    val pivotY = (track.topPx + track.bottomPx) * 0.5f
+                                    for (longSpan in activeLongs) {
+                                        if (longSpan.soloChars.isEmpty()) continue
+                                        val spanDur = (longSpan.endMs - longSpan.startMs).coerceAtLeast(1_200L)
+                                        val rawDur = spanDur.toFloat()
+                                        val animEndMs = longSpan.startMs + spanAnimDurationMs(longSpan)
+                                        val wordWidth = (longSpan.rightPx - longSpan.leftPx).coerceAtLeast(1f)
+                                        val maxScaleDelta = if (longSpan.isLastInLine) 0.068f else 0.048f
+
+                                        val localFrac = ((position - longSpan.startMs).toFloat() / rawDur).coerceIn(0f, 1f)
+                                        val localSweepX = longSpan.leftPx + wordWidth * localFrac
+                                        val localGradStart = localSweepX - backwardFeather
+                                        val localGradEnd = localSweepX + forwardFeather
+
+                                        for (soloChar in longSpan.soloChars) {
+                                            val charWidth = (soloChar.rightPx - soloChar.leftPx).coerceAtLeast(1f)
+                                            val sweepFill = ((localSweepX - soloChar.leftPx) / charWidth).coerceIn(0f, 1f)
+                                            val charStartFrac = ((soloChar.leftPx - longSpan.leftPx) / wordWidth).coerceIn(0f, 0.85f)
+                                            val charStartMs = longSpan.startMs + (rawDur * charStartFrac).toLong()
+                                            val charDurMs = (animEndMs - charStartMs).coerceAtLeast(500L).toFloat()
+                                            val charProgress = ((position - charStartMs).toFloat() / charDurMs).coerceIn(0f, 1f)
+                                            val env = (amllEmpEasing(charProgress) * sweepFill).coerceIn(0f, 1f)
+
+                                            val charScale = 1f + maxScaleDelta * env
+                                            val charPivotX = (soloChar.leftPx + soloChar.rightPx) * 0.5f
+                                            val glowAlpha = (0.58f * env * overlayA).coerceIn(0f, 0.68f)
+                                            val glowBlurPx = ((0.16f + 0.18f * env) * fontSizePx).coerceIn(3f, 20f)
+                                            val charTopLeft = Offset(soloChar.leftPx, track.topPx)
+
+                                            withTransform({
+                                                if (env > 0.001f) {
+                                                    scale(charScale, charScale, pivot = Offset(charPivotX, pivotY))
+                                                }
+                                            }) {
+                                                // Pass 0: Unsung base glyph scaled together (zero unscaled ghosting!)
+                                                drawText(
+                                                    textLayoutResult = soloChar.layout,
+                                                    color = baseColor,
+                                                    shadow = Shadow.None,
+                                                    topLeft = charTopLeft,
+                                                )
+                                                // Pass 1: Unclipped pure font-stroke glow halo on this character
+                                                if (glowAlpha > 0.015f) {
+                                                    val glyphShadow = Shadow(
+                                                        color = Color.White.copy(alpha = glowAlpha),
+                                                        offset = Offset.Zero,
+                                                        blurRadius = glowBlurPx,
+                                                    )
+                                                    drawText(
+                                                        textLayoutResult = soloChar.layout,
+                                                        color = Color.Transparent,
+                                                        shadow = glyphShadow,
+                                                        topLeft = charTopLeft,
+                                                    )
+                                                }
+                                                // Pass 2: Crisp swept character on top with explicit Shadow.None
+                                                if (localGradEnd > soloChar.leftPx) {
+                                                    if (localGradStart >= soloChar.rightPx) {
+                                                        drawText(
+                                                            textLayoutResult = soloChar.layout,
+                                                            color = sungColor,
+                                                            shadow = Shadow.None,
+                                                            topLeft = charTopLeft,
+                                                        )
+                                                    } else {
+                                                        val safeW = (localGradEnd - localGradStart).coerceAtLeast(1f)
+                                                        sweepMatrix.setScale(safeW, 1f)
+                                                        sweepMatrix.postTranslate(localGradStart - soloChar.leftPx, 0f)
+                                                        sweepShader.setLocalMatrix(sweepMatrix)
+                                                        drawText(
+                                                            textLayoutResult = soloChar.layout,
+                                                            brush = sweepBrush,
+                                                            alpha = overlayA,
+                                                            shadow = Shadow.None,
+                                                            topLeft = charTopLeft,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        onTextLayout = { layout = it },
+        textAlign = textAlign,
+    )
+}

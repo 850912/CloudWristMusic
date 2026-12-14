@@ -1,0 +1,169 @@
+package com.cloudwrist.music.ui
+
+import android.content.SharedPreferences
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.wear.compose.material3.MotionScheme
+import com.cloudwrist.music.data.NetEaseQuality
+
+internal enum class AnimationMode(val title: String) {
+    EXPRESSIVE("灵动"), SOFT("柔和"), OFF("关闭")
+}
+
+internal enum class PowerSavingMode(val title: String) {
+    SYSTEM("跟随系统"), ON("始终开启"), OFF("关闭");
+
+    fun isEnabled(systemEnabled: Boolean): Boolean = when (this) {
+        SYSTEM -> systemEnabled
+        ON -> true
+        OFF -> false
+    }
+}
+
+internal enum class DockStyle(val title: String, val subtitle: String) {
+    LIQUID_GLASS("液态玻璃", "光学折射与高光边缘，iOS 风格"),
+    FROSTED("磨砂玻璃", "柔焦毛玻璃，通透顺滑"),
+    SOLID_M3E("纯色胶囊", "Material 3 Expressive，最低功耗"),
+}
+
+internal enum class WatchInputMode(val title: String) {
+    STANDARD("通用 Wear OS"), XIAOMI_WATCH5("小米 Watch 5");
+
+    val rotaryStepDp get() = if (this == XIAOMI_WATCH5) 32f else 24f
+    val maxSteps get() = if (this == XIAOMI_WATCH5) 1 else 4
+}
+
+internal enum class RotaryAction(val title: String) { VOLUME("调节音量"), PROGRESS("调节进度") }
+
+internal data class UiCustomization(
+    val animationMode: AnimationMode = AnimationMode.EXPRESSIVE,
+    val lyricSpacing: Int = 10,
+    val lyricLetterSpacing: Int = 0,
+    val backgroundStrength: Int = 60,
+    val showTranslation: Boolean = true,
+    val wordHighlight: Boolean = true,
+    val preferWordSyncedLyrics: Boolean = true,
+    val edgeFade: Boolean = true,
+    val fluidDrift: Boolean = true,
+    val keepLyricsScreenOn: Boolean = true,
+    val powerSavingMode: PowerSavingMode = PowerSavingMode.SYSTEM,
+    val coverDuration: Int = 220,
+    val fadeDuration: Int = 140,
+    val progressDuration: Int = 360,
+    val pressShrink: Int = 6,
+    val slideDistance: Int = 20,
+    val fluidPeriod: Int = 18,
+    val fluidAmplitude: Int = 5,
+    val watchInputMode: WatchInputMode = WatchInputMode.STANDARD,
+    val rotaryAction: RotaryAction = RotaryAction.VOLUME,
+    val dockStyle: DockStyle = DockStyle.LIQUID_GLASS,
+    val dockOpacity: Int = 18,
+    val useSystemFont: Boolean = false,
+    val downloadQuality: NetEaseQuality = NetEaseQuality.EXHIGH,
+) {
+    val animationsEnabled get() = animationMode != AnimationMode.OFF
+    fun duration(value: Int) = if (animationsEnabled) value else 0
+    fun pressedScale(weight: Float = 1f) = 1f - pressShrink / 100f * weight
+
+    fun applyPreset(mode: AnimationMode): UiCustomization = when (mode) {
+        AnimationMode.EXPRESSIVE -> copy(
+            animationMode = AnimationMode.EXPRESSIVE,
+            coverDuration = 200,
+            fadeDuration = 130,
+            progressDuration = 320,
+            pressShrink = 6,
+            slideDistance = 18,
+        )
+        AnimationMode.SOFT -> copy(
+            animationMode = AnimationMode.SOFT,
+            coverDuration = 260,
+            fadeDuration = 170,
+            progressDuration = 400,
+            pressShrink = 4,
+            slideDistance = 12,
+        )
+        AnimationMode.OFF -> copy(animationMode = AnimationMode.OFF)
+    }
+
+    fun save(preferences: SharedPreferences) {
+        preferences.edit()
+            .putString("animation_mode", animationMode.name)
+            .putInt("lyric_spacing", lyricSpacing)
+            .putInt("lyric_letter_spacing", lyricLetterSpacing)
+            .putInt("background_strength", backgroundStrength)
+            .putBoolean("show_translation", showTranslation)
+            .putBoolean("word_highlight", wordHighlight)
+            .putBoolean("prefer_word_synced_lyrics", preferWordSyncedLyrics)
+            .putBoolean("lyric_edge_fade", edgeFade)
+            .putBoolean("fluid_drift_v2", fluidDrift)
+            .putBoolean("keep_lyrics_screen_on", keepLyricsScreenOn)
+            .putString("power_saving_mode", powerSavingMode.name)
+            .putInt("cover_duration", coverDuration)
+            .putInt("fade_duration", fadeDuration)
+            .putInt("progress_duration", progressDuration)
+            .putInt("press_shrink", pressShrink)
+            .putInt("slide_distance", slideDistance)
+            .putInt("fluid_period", fluidPeriod)
+            .putInt("fluid_amplitude", fluidAmplitude)
+            .putString("watch_input_mode", watchInputMode.name)
+            .putString("rotary_action", rotaryAction.name)
+            .putString("dock_style", dockStyle.name)
+            .putInt("dock_opacity", dockOpacity)
+            .putBoolean("use_system_font", useSystemFont)
+            .putString("download_quality", downloadQuality.name)
+            .apply()
+    }
+
+    companion object {
+        fun load(preferences: SharedPreferences) = UiCustomization(
+            animationMode = runCatching {
+                AnimationMode.valueOf(preferences.getString("animation_mode", AnimationMode.EXPRESSIVE.name)!!)
+            }.getOrDefault(AnimationMode.EXPRESSIVE),
+            lyricSpacing = preferences.getInt("lyric_spacing", 10).coerceIn(0, 24),
+            lyricLetterSpacing = preferences.getInt("lyric_letter_spacing", 0).coerceIn(-5, 20),
+            backgroundStrength = preferences.getInt("background_strength", 60).coerceIn(0, 100),
+            showTranslation = preferences.getBoolean("show_translation", true),
+            wordHighlight = preferences.getBoolean("word_highlight", true),
+            preferWordSyncedLyrics = preferences.getBoolean("prefer_word_synced_lyrics", true),
+            edgeFade = preferences.getBoolean("lyric_edge_fade", true),
+            fluidDrift = preferences.getBoolean("fluid_drift_v2", true),
+            keepLyricsScreenOn = preferences.getBoolean("keep_lyrics_screen_on", true),
+            powerSavingMode = runCatching {
+                PowerSavingMode.valueOf(preferences.getString("power_saving_mode", "SYSTEM")!!)
+            }.getOrDefault(PowerSavingMode.SYSTEM),
+            coverDuration = preferences.getInt("cover_duration", 220).coerceIn(0, 800),
+            fadeDuration = preferences.getInt("fade_duration", 140).coerceIn(0, 600),
+            progressDuration = preferences.getInt("progress_duration", 360).coerceIn(0, 800),
+            pressShrink = preferences.getInt("press_shrink", 6).coerceIn(0, 12),
+            slideDistance = preferences.getInt("slide_distance", 20).coerceIn(0, 40),
+            fluidPeriod = preferences.getInt("fluid_period", 18).coerceIn(8, 60),
+            fluidAmplitude = preferences.getInt("fluid_amplitude", 5).coerceIn(0, 10),
+            watchInputMode = runCatching {
+                WatchInputMode.valueOf(preferences.getString("watch_input_mode", "STANDARD")!!)
+            }.getOrDefault(WatchInputMode.STANDARD),
+            rotaryAction = runCatching {
+                RotaryAction.valueOf(preferences.getString("rotary_action", "VOLUME")!!)
+            }.getOrDefault(RotaryAction.VOLUME),
+            dockStyle = runCatching {
+                DockStyle.valueOf(preferences.getString("dock_style", DockStyle.LIQUID_GLASS.name)!!)
+            }.getOrDefault(DockStyle.LIQUID_GLASS),
+            dockOpacity = preferences.getInt("dock_opacity", 18).coerceIn(0, 100),
+            useSystemFont = preferences.getBoolean("use_system_font", false),
+            downloadQuality = runCatching {
+                NetEaseQuality.valueOf(preferences.getString("download_quality", NetEaseQuality.EXHIGH.name)!!)
+            }.getOrDefault(NetEaseQuality.EXHIGH),
+        )
+    }
+}
+
+internal val LocalUiCustomization = staticCompositionLocalOf { UiCustomization() }
+
+internal object DisabledMotionScheme : MotionScheme {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = snap()
+}
