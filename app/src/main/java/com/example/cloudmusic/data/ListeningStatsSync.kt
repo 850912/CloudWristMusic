@@ -6,6 +6,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.net.HttpURLConnection
@@ -17,13 +19,14 @@ import java.net.URL
 data class StatsSyncResult(
     val success: Boolean,
     val addedLocal: Int = 0,
+    val addedFavorites: Int = 0,
     val message: String,
 )
 
 /**
  * Zero-cloud bidirectional LAN HTTP sync between Android Phone and Wear OS Watch.
- * One device starts the lightweight host on port 18923; the peer connects to `ip:18923`,
- * sends its sessions JSON, merges both ways in 1 round trip, and receives the merged JSON back.
+ * One device runs the lightweight host on port 18923; the peer connects to `ip:18923`,
+ * exchanges listening stats + unified favorites in 1 round trip, and merges both ways.
  */
 object ListeningStatsSync {
     const val DEFAULT_PORT = 18923
@@ -40,9 +43,45 @@ object ListeningStatsSync {
             }
     }.getOrNull()
 
-    fun startHost(
+    internal fun buildSyncEnvelope(
+        statsRepo: ListeningStatsRepository,
+        favoritesRepo: UnifiedFavoritesRepository? = null,
+    ): String {
+        val statsJson = statsRepo.exportJson()
+        if (favoritesRepo == null) return statsJson
+        return JSONObject()
+            .put("version", 2)
+            .put("stats", JSONArray(statsJson))
+            .put("favorites", favoritesRepo.exportJson())
+            .toString()
+    }
+
+    internal fun mergeSyncPayload(
+        rawPayload: String,
+        statsRepo: ListeningStatsRepository,
+        favoritesRepo: UnifiedFavoritesRepository? = null,
+    ): Pair<Int, Int> {
+        val trimmed = rawPayload.trim()
+        if (trimmed.isEmpty()) return 0 to 0
+        if (trimmed.startsWith("{")) {
+            val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+            if (obj != null && obj.has("stats")) {
+                val statsArr = obj.optJSONArray("stats")?.toString().orEmpty()
+                val addedStats = if (statsArr.isNotBlank()) statsRepo.mergeFromJson(statsArr) else 0
+                val favRaw = obj.optString("favorites")
+                val addedFavs = if (favoritesRepo != null && favRaw.isNotBlank()) {
+                    favoritesRepo.importFromText(favRaw)
+                } else 0
+                return addedStats to addedFavs
+            }
+        }
+        return statsRepo.mergeFromJson(trimmed) to 0
+    }
+
+    internal fun startHost(
         scope: CoroutineScope,
         repository: ListeningStatsRepository,
+        favoritesRepository: UnifiedFavoritesRepository? = null,
         port: Int = DEFAULT_PORT,
         onSynced: (Int) -> Unit = {},
     ): Pair<ServerSocket?, Job?> {
@@ -76,12 +115,16 @@ object ListeningStatsSync {
                                 buf.copyOf(read)
                             } else ByteArray(0)
 
-                            val added = if (bodyBytes.isNotEmpty()) {
-                                repository.mergeFromJson(String(bodyBytes, Charsets.UTF_8))
-                            } else 0
-                            if (added > 0) onSynced(added)
+                            val (addedStats, addedFavs) = if (bodyBytes.isNotEmpty()) {
+                                mergeSyncPayload(
+                                    String(bodyBytes, Charsets.UTF_8),
+                                    repository,
+                                    favoritesRepository,
+                                )
+                            } else 0 to 0
+                            if (addedStats + addedFavs > 0) onSynced(addedStats + addedFavs)
 
-                            val mergedPayload = repository.exportJson().toByteArray(Charsets.UTF_8)
+                            val mergedPayload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
                             val out = BufferedOutputStream(s.getOutputStream())
                             val respHeader = "HTTP/1.1 200 OK\r\n" +
                                 "Content-Type: application/json; charset=utf-8\r\n" +
@@ -100,9 +143,10 @@ object ListeningStatsSync {
         return server to job
     }
 
-    suspend fun syncWithHost(
+    internal suspend fun syncWithHost(
         hostInput: String,
         repository: ListeningStatsRepository,
+        favoritesRepository: UnifiedFavoritesRepository? = null,
     ): StatsSyncResult = withContext(Dispatchers.IO) {
         val cleaned = hostInput.trim()
             .removePrefix("http://")
@@ -117,7 +161,7 @@ object ListeningStatsSync {
         val conn = runCatching { url.openConnection() as HttpURLConnection }.getOrNull()
             ?: return@withContext StatsSyncResult(false, message = "无法连接目标设备")
         try {
-            val payload = repository.exportJson().toByteArray(Charsets.UTF_8)
+            val payload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.connectTimeout = 4_500
@@ -129,14 +173,21 @@ object ListeningStatsSync {
                 return@withContext StatsSyncResult(false, message = "同步失败（HTTP ${conn.responseCode}）")
             }
             val respText = conn.inputStream.use { String(it.readBounded(4_194_304), Charsets.UTF_8) }
-            val added = repository.mergeFromJson(respText)
+            val (addedStats, addedFavs) = mergeSyncPayload(respText, repository, favoritesRepository)
+            val msg = when {
+                addedStats > 0 && addedFavs > 0 -> "双向同步完成，新增 $addedStats 条记录、$addedFavs 首收藏"
+                addedStats > 0 -> "双向同步完成，新增 $addedStats 条播放记录"
+                addedFavs > 0 -> "双向同步完成，新增 $addedFavs 首收藏"
+                else -> "双向同步完成，数据已是最新"
+            }
             StatsSyncResult(
                 success = true,
-                addedLocal = added,
-                message = if (added > 0) "双向同步完成，新增 $added 条播放记录" else "双向同步完成，数据已是最新",
+                addedLocal = addedStats,
+                addedFavorites = addedFavs,
+                message = msg,
             )
         } catch (_: Exception) {
-            StatsSyncResult(false, message = "连接失败，请确认手机与手表在同一 Wi-Fi 且对方已开启同步")
+            StatsSyncResult(false, message = "连接失败，请确认手机与手表在同一 Wi-Fi 且对方已打开 App")
         } finally {
             conn.disconnect()
         }

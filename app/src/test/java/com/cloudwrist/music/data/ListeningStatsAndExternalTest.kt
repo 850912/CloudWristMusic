@@ -137,4 +137,21 @@ class ListeningStatsAndExternalTest {
         assertFalse(LyricTimeline.hasSyncedTimeline(plain))
         assertTrue(LyricTimeline.hasSyncedTimeline(timed))
     }
+
+    @Test
+    fun deviceSyncPolicy_enforcesWifiBluetoothAndRetryLimits() {
+        assertEquals(60L * 60L * 1000L, DeviceSyncPolicy.AUTO_INTERVAL_MS)
+        assertEquals(10L * 60L * 1000L, DeviceSyncPolicy.RETRY_DELAY_MS)
+        assertEquals(3, DeviceSyncPolicy.MAX_RETRIES)
+
+        assertTrue(DeviceSyncPolicy.shouldRunAutoSync(autoEnabled = true, wifiConnected = true, bluetoothConnected = true))
+        assertFalse(DeviceSyncPolicy.shouldRunAutoSync(autoEnabled = true, wifiConnected = true, bluetoothConnected = false))
+        assertFalse(DeviceSyncPolicy.shouldRunAutoSync(autoEnabled = true, wifiConnected = false, bluetoothConnected = true))
+        assertFalse(DeviceSyncPolicy.shouldRunAutoSync(autoEnabled = false, wifiConnected = true, bluetoothConnected = true))
+
+        assertEquals(DeviceSyncPolicy.AUTO_INTERVAL_MS, DeviceSyncPolicy.nextDelayMs(succeeded = true, failedRetryCount = 0))
+        assertEquals(DeviceSyncPolicy.RETRY_DELAY_MS, DeviceSyncPolicy.nextDelayMs(succeeded = false, failedRetryCount = 1))
+        assertEquals(DeviceSyncPolicy.RETRY_DELAY_MS, DeviceSyncPolicy.nextDelayMs(succeeded = false, failedRetryCount = 3))
+        assertEquals(DeviceSyncPolicy.AUTO_INTERVAL_MS, DeviceSyncPolicy.nextDelayMs(succeeded = false, failedRetryCount = 4))
+    }
 }

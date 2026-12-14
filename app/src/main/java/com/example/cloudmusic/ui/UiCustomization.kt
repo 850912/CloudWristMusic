@@ -61,6 +61,9 @@ internal data class UiCustomization(
     val dockOpacity: Int = 18,
     val useSystemFont: Boolean = false,
     val downloadQuality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    val watchAodEnabled: Boolean = true,
+    val watchAodBurnInProtection: Boolean = true,
+    val watchAodBlindGestures: Boolean = true,
 ) {
     val animationsEnabled get() = animationMode != AnimationMode.OFF
     fun duration(value: Int) = if (animationsEnabled) value else 0
@@ -112,6 +115,9 @@ internal data class UiCustomization(
             .putInt("dock_opacity", dockOpacity)
             .putBoolean("use_system_font", useSystemFont)
             .putString("download_quality", downloadQuality.name)
+            .putBoolean("watch_aod_enabled", watchAodEnabled)
+            .putBoolean("watch_aod_burn_in_protection", watchAodBurnInProtection)
+            .putBoolean("watch_aod_blind_gestures", watchAodBlindGestures)
             .apply()
     }
 
@@ -153,6 +159,9 @@ internal data class UiCustomization(
             downloadQuality = runCatching {
                 NetEaseQuality.valueOf(preferences.getString("download_quality", NetEaseQuality.EXHIGH.name)!!)
             }.getOrDefault(NetEaseQuality.EXHIGH),
+            watchAodEnabled = preferences.getBoolean("watch_aod_enabled", true),
+            watchAodBurnInProtection = preferences.getBoolean("watch_aod_burn_in_protection", true),
+            watchAodBlindGestures = preferences.getBoolean("watch_aod_blind_gestures", true),
         )
     }
 }

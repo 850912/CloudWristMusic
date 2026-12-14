@@ -3,6 +3,7 @@ package com.cloudwrist.music.ui
 import android.app.Activity
 import android.content.ContextWrapper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.DisposableEffect
@@ -172,21 +173,32 @@ private tailrec fun android.content.Context.findActivity(): Activity? = when (th
     else -> null
 }
 
+/**
+ * Wear OS Always-On / Ambient-inspired minimal OLED playback screen.
+ * Follows Google Wear OS Always-On developer guidelines:
+ * - True black (#000000) background (>85% black pixels) with zero animations or high-frequency bars.
+ * - Minute-cadence clock refresh to minimize CPU wakeups.
+ * - Safe >= 10px edge padding (28dp/26dp) + low-luminance thin typography + outline pill when
+ *   [burnInProtection] is enabled.
+ * - Optional [blindGestures] (single-tap play/pause, swipe prev/next) controlled by user in Settings.
+ */
 @Composable
 internal fun WatchAodPlaybackOverlay(
     title: String,
     activeLyricLine: String,
     isPlaying: Boolean,
+    burnInProtection: Boolean = true,
+    blindGestures: Boolean = true,
     onTogglePlay: () -> Unit = {},
     onPrev: () -> Unit = {},
     onNext: () -> Unit = {},
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
-    DisposableEffect(Unit) {
+    DisposableEffect(burnInProtection) {
         val window = context.findActivity()?.window
         val prevBrightness = window?.attributes?.screenBrightness ?: -1f
-        if (window != null) {
+        if (window != null && burnInProtection) {
             val attrs = window.attributes
             attrs.screenBrightness = 0.08f
             window.attributes = attrs
@@ -202,30 +214,38 @@ internal fun WatchAodPlaybackOverlay(
 
     var clockText by remember { mutableStateOf("") }
     var shiftStep by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(burnInProtection) {
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         while (true) {
             clockText = fmt.format(Date())
-            shiftStep = (shiftStep + 1) % 8
-            delay(45_000)
+            if (burnInProtection) {
+                shiftStep = (shiftStep + 1) % 8
+            }
+            // Minute-level tick matching Wear OS AmbientTickEffect guidance
+            delay(60_000L)
         }
     }
     val pixelOffsets = remember {
-        listOf(0 to 0, 5 to -4, 7 to 3, 2 to 6, -5 to 4, -7 to -2, -3 to -6, 3 to 5)
+        listOf(0 to 0, 5 to -4, 6 to 3, 2 to 6, -5 to 4, -6 to -2, -3 to -6, 3 to 5)
     }
-    val (shiftX, shiftY) = pixelOffsets[shiftStep]
+    val (shiftX, shiftY) = if (burnInProtection) pixelOffsets[shiftStep] else (0 to 0)
+
+    val clockAlpha = if (burnInProtection) 0.72f else 0.90f
+    val titleAlpha = if (burnInProtection) 0.62f else 0.82f
+    val lyricAlpha = if (burnInProtection) 0.70f else 0.88f
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
+            .pointerInput(blindGestures) {
                 detectTapGestures(
-                    onTap = { onTogglePlay() },
+                    onTap = { if (blindGestures) onTogglePlay() },
                     onDoubleTap = { onExit() },
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(blindGestures) {
+                if (!blindGestures) return@pointerInput
                 var dragSum = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { dragSum = 0f },
@@ -236,25 +256,26 @@ internal fun WatchAodPlaybackOverlay(
                     },
                 )
             }
-            .padding(horizontal = 24.dp, vertical = 22.dp),
+            // >= 10px safe edge padding per Wear OS burn-in protection guidelines
+            .padding(horizontal = 28.dp, vertical = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier.offset { IntOffset(shiftX, shiftY) },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Text(
                 text = clockText,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Light,
-                color = Color.White.copy(alpha = 0.78f),
+                color = Color.White.copy(alpha = clockAlpha),
             )
             Text(
                 text = title.ifBlank { "云腕音乐" },
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.65f),
+                fontWeight = if (burnInProtection) FontWeight.Normal else FontWeight.Medium,
+                color = Color.White.copy(alpha = titleAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -264,19 +285,35 @@ internal fun WatchAodPlaybackOverlay(
                     text = activeLyricLine,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
-                    color = Color.White.copy(alpha = 0.82f),
+                    fontWeight = FontWeight.Light,
+                    color = Color.White.copy(alpha = lyricAlpha),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = if (isPlaying) "单击暂停 · 滑动切歌 · 双击退出" else "已暂停 · 单击续播 · 双击退出",
-                fontSize = 9.sp,
-                color = Color.White.copy(alpha = 0.35f),
-                maxLines = 1,
-            )
+            Spacer(Modifier.height(2.dp))
+            // Outlined (non-solid fill) status capsule following Wear OS Always-on outline guidance
+            Box(
+                modifier = Modifier
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = if (burnInProtection) 0.24f else 0.36f),
+                        shape = RoundedCornerShape(999.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = when {
+                        !blindGestures -> if (isPlaying) "息屏播放中 · 双击退出" else "已暂停 · 双击退出"
+                        isPlaying -> "单击暂停 · 滑动切歌 · 双击退出"
+                        else -> "已暂停 · 单击续播 · 双击退出"
+                    },
+                    fontSize = 9.sp,
+                    color = Color.White.copy(alpha = 0.42f),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

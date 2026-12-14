@@ -391,6 +391,10 @@ fun CloudMusicApp(
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
     val listeningStats = remember(context) { ListeningStatsRepository(context) }
     val unifiedFavorites = remember(context) { UnifiedFavoritesRepository(context) }
+    DisposableEffect(handoffIsPhone, listeningStats, unifiedFavorites) {
+        DeviceSyncScheduler.start(context, handoffIsPhone, listeningStats, unifiedFavorites)
+        onDispose { }
+    }
     val favoriteItems by unifiedFavorites.items.collectAsStateWithLifecycle()
     val isXiaomiWatch = remember(context) { XiaomiWatchCompat.isXiaomiWatch(context) }
     val currentExternalTrack by playerConnection.currentExternalTrack.collectAsStateWithLifecycle()
@@ -1499,7 +1503,7 @@ fun CloudMusicApp(
                                                 onOpenComments = if (hasPlayableTitle) ({ playerOverlay = PlayerOverlay.COMMENTS }) else null,
                                                 onOpenLyricPoster = if (isPhone && hasPlayableTitle) ({ playerOverlay = PlayerOverlay.LYRIC_POSTER }) else null,
                                                 onOpenEarbudController = { playerOverlay = PlayerOverlay.EARBUD_CONTROLLER },
-                                                onEnterAodMode = if (!isPhone) ({
+                                                onEnterAodMode = if (!isPhone && customization.watchAodEnabled) ({
                                                     playerOverlay = PlayerOverlay.NONE
                                                     aodMinimalMode = true
                                                 }) else null,
@@ -1761,6 +1765,8 @@ fun CloudMusicApp(
                             title = title,
                             activeLyricLine = activeLyricText,
                             isPlaying = if (isRemote) remote.playing else local.playing,
+                            burnInProtection = customization.watchAodBurnInProtection,
+                            blindGestures = customization.watchAodBlindGestures,
                             onTogglePlay = {
                                 if (isRemote) CloudSessionBridge.toggle() else playerConnection.toggle()
                             },
@@ -5647,6 +5653,86 @@ private fun SettingsSectionPage(
                 }
             }
             SettingsSection.DEVICE -> {
+                item { SectionTitle("手机 ↔ 手表数据同步") }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    val peerDesc = syncState.discoveredPeerName?.let { "已发现：$it" }
+                        ?: syncState.savedPeerIp.takeIf { it.isNotBlank() }?.let { "上次同步：$it" }
+                        ?: "同 Wi-Fi 下自动发现对端设备"
+                    MenuRow(
+                        icon = Icons.Rounded.Sync,
+                        title = if (syncState.syncing) "正在同步数据…" else "立即手动同步数据",
+                        subtitle = "$peerDesc · 上次 ${syncState.formattedLastSync()}",
+                        click = {
+                            if (!syncState.syncing) DeviceSyncScheduler.manualSync()
+                        },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    val cond = "Wi-Fi:${if (syncState.wifiConnected) "已连" else "未连"} · 蓝牙:${if (syncState.bluetoothConnected) "已连" else "未连"}"
+                    ToggleRow(
+                        title = "每小时自动同步",
+                        subtitle = "需同时连接 Wi-Fi 与手机蓝牙；失败每10分钟重试(最多3次)；打开手机端自动同步 · $cond",
+                        checked = syncState.autoSyncEnabled,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        DeviceSyncScheduler.setAutoSyncEnabled(!syncState.autoSyncEnabled)
+                    }
+                }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    Text(
+                        syncState.statusText,
+                        fontSize = 11.sp,
+                        color = Secondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                if (!isPhone) {
+                    item { SectionTitle("手表 OLED 息屏与盲操") }
+                    item {
+                        ToggleRow(
+                            title = "OLED 息屏极简播放",
+                            subtitle = "遵循 Wear OS Always-On 规范：纯黑无动画、分钟级刷新",
+                            checked = customization.watchAodEnabled,
+                            modifier = Modifier.transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            customize(customization.copy(watchAodEnabled = !customization.watchAodEnabled))
+                        }
+                    }
+                    if (customization.watchAodEnabled) {
+                        item {
+                            ToggleRow(
+                                title = "OLED 防烧屏保护",
+                                subtitle = "低亮细字轮廓、≥10px 边缘安全留白与每分钟微移防烧屏",
+                                checked = customization.watchAodBurnInProtection,
+                                modifier = Modifier.transformedHeight(this, spec),
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                customize(customization.copy(watchAodBurnInProtection = !customization.watchAodBurnInProtection))
+                            }
+                        }
+                        item {
+                            ToggleRow(
+                                title = "息屏盲操手势",
+                                subtitle = if (customization.watchAodBlindGestures) "已开启：单击暂停/续播、左右滑切歌、双击退出"
+                                else "已关闭：防误触，仅保留双击退出息屏",
+                                checked = customization.watchAodBlindGestures,
+                                modifier = Modifier.transformedHeight(this, spec),
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                customize(customization.copy(watchAodBlindGestures = !customization.watchAodBlindGestures))
+                            }
+                        }
+                    }
+                }
+                item { SectionTitle("手表旋钮与输入") }
                 items(WatchInputMode.entries) { mode ->
                     MenuRow(Icons.Rounded.Watch, mode.title, if (mode == WatchInputMode.XIAOMI_WATCH5) "Wear OS 版" else "",
                         { customize(customization.copy(watchInputMode = mode)) }, customization.watchInputMode == mode,

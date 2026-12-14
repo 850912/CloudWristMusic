@@ -34,6 +34,7 @@ import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.material3.*
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.cloudwrist.music.data.ListeningStatsRepository
+import com.cloudwrist.music.data.DeviceSyncScheduler
 import com.cloudwrist.music.data.ListeningStatsSync
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -287,6 +288,30 @@ internal fun ListeningStatsPage(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 10.dp, bottom = 2.dp),
+            )
+        }
+        item {
+            val autoState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+            MenuRow(
+                icon = Icons.Rounded.Sync,
+                title = if (autoState.syncing) "正在双向同步…" else "立即手动同步",
+                subtitle = "${autoState.statusText} · 上次 ${autoState.formattedLastSync()}",
+                click = {
+                    if (!autoState.syncing) DeviceSyncScheduler.manualSync(peerIp.takeIf { it.isNotBlank() })
+                },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            val autoState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+            ToggleRow(
+                title = "自动同步（每小时 · Wi-Fi + 蓝牙）",
+                subtitle = "失败每10分钟重试(最多3次)，打开手机端自动与手表同步一次",
+                checked = autoState.autoSyncEnabled,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = { DeviceSyncScheduler.setAutoSyncEnabled(!autoState.autoSyncEnabled) },
             )
         }
         item {
