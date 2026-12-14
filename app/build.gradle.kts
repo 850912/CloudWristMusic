@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudwrist.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 143
-        versionName = "1.1.0.0-beta18"
+        versionCode = 144
+        versionName = "1.1.0.0-beta19"
         testInstrumentationRunner = "com.cloudwrist.music.LyricsVerification"
     }
 
@@ -22,9 +22,27 @@ android {
     // Keep the locally testable release artifact installable through ADB.
     // It uses the standard debug key for this private test build; production
     // distribution should replace it with a dedicated signing key.
+    signingConfigs {
+        create("releaseEnv") {
+            val path = System.getenv("KEYSTORE_PATH")
+            if (!path.isNullOrBlank() && file(path).exists()) {
+                storeFile = file(path)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            val envKeystore = System.getenv("KEYSTORE_PATH")
+            val hasReleaseKeystore = !envKeystore.isNullOrBlank() && file(envKeystore).exists()
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("releaseEnv")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true

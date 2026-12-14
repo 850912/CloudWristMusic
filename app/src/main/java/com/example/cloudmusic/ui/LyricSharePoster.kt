@@ -52,6 +52,7 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.cloudwrist.music.data.LyricLine
 import com.cloudwrist.music.data.LyricTimeline
 import com.cloudwrist.music.data.LyricsResult
+import com.cloudwrist.music.data.NetEaseComment
 import com.cloudwrist.music.data.NetEaseDirectRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -126,6 +127,7 @@ internal object LyricSharePosterRenderer {
         cardShadow: Boolean,
         songShareUrl: String?,
         targetWidth: Int = 2160,
+        topComment: NetEaseComment? = null,
     ): Bitmap {
         // Default 2160px (2x 1080p Ultra-HD) static poster with true-bold vector FILL typography (zero fake-bold stroke smear)
         val width = targetWidth.coerceIn(720, 2160)
@@ -182,9 +184,34 @@ internal object LyricSharePosterRenderer {
         val lyricsHeight = layouts.sumOf { (main, trans) ->
             main.height + (trans?.let { it.height + transGap.toInt() } ?: 0)
         }.toFloat() + (layouts.size - 1).coerceAtLeast(0) * lyricsGap
+        val commentPaint = TextPaint(crispFlags).apply {
+            color = primaryText
+            textSize = 29f * scale
+            typeface = harmonyTypeface(context)
+            letterSpacing = 0.005f
+        }
+        val commentMetaPaint = TextPaint(crispFlags).apply {
+            color = secondaryText
+            textSize = 23f * scale
+            typeface = harmonyBold
+        }
+        val commentPad = 24f * scale
+        val commentLayout = topComment?.content?.trim()?.takeIf { it.isNotEmpty() }?.let { body ->
+            StaticLayout.Builder
+                .obtain("“$body”", 0, body.length + 2, commentPaint, (contentWidth - (commentPad * 2).toInt()).coerceAtLeast(120))
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(8f * scale, 1.0f)
+                .setMaxLines(4)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END)
+                .build()
+        }
+        val commentBlockHeight = if (commentLayout != null) {
+            commentPad * 2 + commentLayout.height + 44f * scale
+        } else 0f
+        val lyricsToCommentGap = if (commentLayout != null) 46f * scale else 0f
         val lyricsToFooterGap = 80f * scale
         val footerHeight = 168f * scale
-        val rawCanonical1080 = ((topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToFooterGap + footerHeight) / scale).toInt()
+        val rawCanonical1080 = ((topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight) / scale).toInt()
         val canonical1080 = (((rawCanonical1080 + 12) / 24) * 24).coerceIn(672, 2592)
         val height = ((canonical1080 * width) / 1080).coerceAtLeast(672)
 
@@ -222,6 +249,22 @@ internal object LyricSharePosterRenderer {
             }
             canvas.restore()
             y += lyricsGap
+        }
+
+        if (commentLayout != null && topComment != null) {
+            y += (lyricsToCommentGap - lyricsGap).coerceAtLeast(18f * scale)
+            val cardRect = RectF(padH, y, width - padH, y + commentBlockHeight)
+            val quoteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLight) AndroidColor.argb(18, 0, 0, 0) else AndroidColor.argb(26, 255, 255, 255)
+            }
+            canvas.drawRoundRect(cardRect, 22f * scale, 22f * scale, quoteBg)
+            canvas.save()
+            canvas.translate(padH + commentPad, y + commentPad)
+            commentLayout.draw(canvas)
+            canvas.translate(0f, commentLayout.height + 16f * scale)
+            val attrText = "—— 网易云热评 · @${topComment.userName}"
+            canvas.drawText(attrText, 0f, 20f * scale, commentMetaPaint)
+            canvas.restore()
         }
 
         return out
@@ -622,12 +665,49 @@ internal fun LyricSharePosterPage(
             (start until end).toSet()
         }
     }
+    val posterPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("lyric_poster_prefs", Context.MODE_PRIVATE)
+    }
     var selectedIndices by remember(allLines) { mutableStateOf(defaultSelection) }
-    var exportMode by remember { mutableStateOf(PosterExportMode.STATIC_IMAGE) }
-    var bgStyle by remember { mutableStateOf(PosterBackgroundStyle.BLUR_COVER) }
-    var includeTranslation by remember { mutableStateOf(true) }
-    var includeQr by remember { mutableStateOf(true) }
-    var cardShadow by remember { mutableStateOf(true) }
+    var exportMode by remember {
+        val saved = posterPrefs.getString("export_mode", PosterExportMode.STATIC_IMAGE.name)
+        mutableStateOf(PosterExportMode.entries.firstOrNull { it.name == saved } ?: PosterExportMode.STATIC_IMAGE)
+    }
+    var bgStyle by remember {
+        val saved = posterPrefs.getString("bg_style", PosterBackgroundStyle.BLUR_COVER.name)
+        mutableStateOf(PosterBackgroundStyle.entries.firstOrNull { it.name == saved } ?: PosterBackgroundStyle.BLUR_COVER)
+    }
+    var includeTranslation by remember { mutableStateOf(posterPrefs.getBoolean("include_translation", true)) }
+    var includeQr by remember { mutableStateOf(posterPrefs.getBoolean("include_qr", true)) }
+    var cardShadow by remember { mutableStateOf(posterPrefs.getBoolean("card_shadow", true)) }
+    var includeTopComment by remember { mutableStateOf(posterPrefs.getBoolean("include_top_comment", false)) }
+    var topComment by remember(cloudSongId, title, artist) { mutableStateOf<NetEaseComment?>(null) }
+
+    LaunchedEffect(exportMode, bgStyle, includeTranslation, includeQr, cardShadow, includeTopComment) {
+        posterPrefs.edit()
+            .putString("export_mode", exportMode.name)
+            .putString("bg_style", bgStyle.name)
+            .putBoolean("include_translation", includeTranslation)
+            .putBoolean("include_qr", includeQr)
+            .putBoolean("card_shadow", cardShadow)
+            .putBoolean("include_top_comment", includeTopComment)
+            .apply()
+    }
+
+    LaunchedEffect(includeTopComment, cloudSongId, title, artist) {
+        if (!includeTopComment) {
+            topComment = null
+            return@LaunchedEffect
+        }
+        val resolvedId = cloudSongId?.takeIf { it > 0L } ?: withContext(Dispatchers.IO) {
+            val q = listOf(title.trim(), artist.trim()).filter { it.isNotBlank() && it != "未知音乐人" }.joinToString(" ")
+            if (q.isBlank()) 0L else repository?.searchTracks(q, limit = 3).orEmpty().firstOrNull()?.id ?: 0L
+        }
+        if (resolvedId > 0L) {
+            val list = runCatching { repository?.fetchSongComments(resolvedId, limit = 10).orEmpty() }.getOrDefault(emptyList())
+            topComment = list.firstOrNull { it.isHot } ?: list.firstOrNull()
+        }
+    }
     var saving by remember { mutableStateOf(false) }
     var progressLabel by remember { mutableStateOf("") }
     var progressFraction by remember { mutableFloatStateOf(0f) }
@@ -645,7 +725,7 @@ internal fun LyricSharePosterPage(
 
     val previewBitmap by produceState<Bitmap?>(
         initialValue = null,
-        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeQr, cardShadow, songShareUrl,
+        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeQr, cardShadow, songShareUrl, topComment,
     ) {
         value = withContext(Dispatchers.Default) {
             LyricSharePosterRenderer.render(
@@ -660,6 +740,7 @@ internal fun LyricSharePosterPage(
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
                 targetWidth = 1080,
+                topComment = topComment,
             )
         }
     }
@@ -785,6 +866,7 @@ internal fun LyricSharePosterPage(
                                             cardShadow = cardShadow,
                                             songShareUrl = songShareUrl,
                                             targetWidth = 2160,
+                                            topComment = topComment,
                                         )
                                     }.getOrNull()
                                 } ?: previewBitmap
@@ -995,6 +1077,16 @@ internal fun LyricSharePosterPage(
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
                 click = { includeQr = !includeQr },
+            )
+        }
+        item {
+            ToggleRow(
+                title = "引用高赞热评",
+                subtitle = "静态海报附带本曲云村高赞热评",
+                checked = includeTopComment,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = { includeTopComment = !includeTopComment },
             )
         }
         if (bgStyle.supportsCardShadow) {

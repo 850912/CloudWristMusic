@@ -1330,12 +1330,28 @@ class NetEaseDirectRepository(context: Context) {
         }
     }
 
+    private val resolvedUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    suspend fun prefetchTrackUrl(
+        songId: Long,
+        preferred: NetEaseQuality = _quality.value,
+    ) {
+        if (songId <= 0L) return
+        resolveTrackUrl(songId = songId, preferred = preferred)
+    }
+
     suspend fun resolveTrackUrl(
         songId: Long,
         preferred: NetEaseQuality = _quality.value,
         rejectTrial: Boolean = false,
         expectedDurationMs: Long = 0L,
     ): String? = withContext(Dispatchers.IO) {
+        val cacheKey = "$songId:${preferred.level}:$rejectTrial"
+        val now = System.currentTimeMillis()
+        resolvedUrlCache[cacheKey]?.let { (cachedUrl, expiresAt) ->
+            if (now < expiresAt) return@withContext cachedUrl
+            resolvedUrlCache.remove(cacheKey)
+        }
         val levels = buildList {
             add(preferred.level)
             if (preferred != NetEaseQuality.EXHIGH) add(NetEaseQuality.EXHIGH.level)
@@ -1357,7 +1373,9 @@ class NetEaseDirectRepository(context: Context) {
                 val looksShortTrial = returnedTimeMs in 1L..45_000L && (expectedDurationMs <= 0L || expectedDurationMs > 60_000L)
                 if (hasTrial || looksShortTrial) continue
             }
-            return@withContext if (rawUrl.startsWith("http://")) "https://${rawUrl.removePrefix("http://")}" else rawUrl
+            val finalUrl = if (rawUrl.startsWith("http://")) "https://${rawUrl.removePrefix("http://")}" else rawUrl
+            resolvedUrlCache[cacheKey] = finalUrl to (now + 10 * 60_000L)
+            return@withContext finalUrl
         }
         null
     }

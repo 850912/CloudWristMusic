@@ -2,6 +2,8 @@ package com.cloudwrist.music.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -107,6 +109,86 @@ class NetEaseDownloadRepository(context: Context) {
 
     private val _statuses = MutableStateFlow<Map<Long, DownloadStatus>>(emptyMap())
     val statuses: StateFlow<Map<Long, DownloadStatus>> = _statuses.asStateFlow()
+
+    private val prefs = appContext.getSharedPreferences("netease_download_prefs", Context.MODE_PRIVATE)
+    private val _autoCacheLikedOnWifi = MutableStateFlow(prefs.getBoolean("auto_cache_liked_wifi", false))
+    val autoCacheLikedOnWifi: StateFlow<Boolean> = _autoCacheLikedOnWifi.asStateFlow()
+
+    private val _maxCacheSizeMb = MutableStateFlow(prefs.getInt("max_cache_size_mb", 0))
+    val maxCacheSizeMb: StateFlow<Int> = _maxCacheSizeMb.asStateFlow()
+
+    private val wifiSyncInProgress = ConcurrentHashMap<String, Boolean>()
+
+    fun setAutoCacheLikedOnWifi(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_cache_liked_wifi", enabled).apply()
+        _autoCacheLikedOnWifi.value = enabled
+    }
+
+    suspend fun setMaxCacheSizeMb(mb: Int) = withContext(Dispatchers.IO) {
+        val safeMb = mb.coerceAtLeast(0)
+        prefs.edit().putInt("max_cache_size_mb", safeMb).apply()
+        _maxCacheSizeMb.value = safeMb
+        if (safeMb > 0) enforceCacheLimitLocked()
+    }
+
+    fun isOnWifi(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    suspend fun enforceCacheLimitLocked() {
+        val limitMb = _maxCacheSizeMb.value
+        if (limitMb <= 0) return
+        val maxBytes = limitMb.toLong() * 1024L * 1024L
+        indexMutex.withLock {
+            var currentList = _tracks.value.toMutableList()
+            var total = currentList.sumOf { File(it.filePath).let { f -> if (f.isFile) f.length() else 0L } }
+            if (total <= maxBytes) return
+            // Evict oldest downloaded tracks (LRU by downloadedAt)
+            val oldestFirst = currentList.sortedBy { it.downloadedAt }
+            val nextStatuses = _statuses.value.toMutableMap()
+            for (victim in oldestFirst) {
+                if (total <= maxBytes) break
+                val audio = File(victim.filePath)
+                val sz = if (audio.isFile) audio.length() else 0L
+                runCatching { audio.delete() }
+                if (victim.coverPath.isNotBlank()) runCatching { File(victim.coverPath).delete() }
+                currentList.removeAll { it.id == victim.id }
+                nextStatuses.remove(victim.id)
+                total = (total - sz).coerceAtLeast(0L)
+            }
+            writeIndexSync(currentList)
+            _tracks.value = currentList
+            _statuses.value = nextStatuses
+        }
+    }
+
+    suspend fun syncLikedTopTracksIfWifi(
+        directRepo: NetEaseDirectRepository,
+        lyricsRepo: LyricsRepository? = null,
+        limit: Int = 30,
+    ): Int = withContext(Dispatchers.IO) {
+        if (!_autoCacheLikedOnWifi.value || !directRepo.isLoggedIn || !isOnWifi()) return@withContext 0
+        if (wifiSyncInProgress.putIfAbsent("sync", true) != null) return@withContext 0
+        var downloadedCount = 0
+        try {
+            val playlists = runCatching { directRepo.fetchPlaylists() }.getOrDefault(emptyList())
+            val likedPlaylist = playlists.firstOrNull() ?: return@withContext 0
+            val tracks = runCatching { directRepo.fetchPlaylistTracks(likedPlaylist.id) }.getOrDefault(emptyList()).take(limit)
+            for (tr in tracks) {
+                if (!isOnWifi() || !_autoCacheLikedOnWifi.value) break
+                if (findDownloadedTrack(tr.id) != null) continue
+                val res = downloadTrack(tr, directRepo, lyricsRepo, directRepo.quality.value)
+                if (res.isSuccess) downloadedCount++
+            }
+            enforceCacheLimitLocked()
+        } finally {
+            wifiSyncInProgress.remove("sync")
+        }
+        downloadedCount
+    }
 
     init {
         val loaded = readIndexSync()
@@ -225,6 +307,7 @@ class NetEaseDownloadRepository(context: Context) {
             }
             exportToPublicMusicFolder(targetFile, track.title, track.artist, ext)
             updateStatus(track.id, DownloadStatus.Downloaded(saved.filePath, saved.fileSizeBytes))
+            enforceCacheLimitLocked()
             Result.success(saved)
         } catch (e: CancellationException) {
             updateStatus(track.id, DownloadStatus.NotDownloaded)

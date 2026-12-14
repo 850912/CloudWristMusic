@@ -228,6 +228,122 @@ internal class UnifiedFavoritesRepository(private val file: File) {
         }
     }
 
+    fun exportJson(): String = synchronized(lock) {
+        val arr = JSONArray()
+        for (item in _items.value) arr.put(item.toJson())
+        arr.toString(2)
+    }
+
+    fun exportM3u(): String = synchronized(lock) {
+        buildString {
+            appendLine("#EXTM3U")
+            for (item in _items.value) {
+                val sec = (item.durationMs / 1000L).coerceAtLeast(0L)
+                val artistPart = item.artist.ifBlank { "未知音乐人" }
+                appendLine("#EXTINF:$sec,$artistPart - ${item.title}")
+                val uri = when {
+                    item.netEaseId > 0L -> "cloudwrist://netease/${item.netEaseId}"
+                    item.localContentUri.isNotBlank() -> item.localContentUri
+                    item.externalId.isNotBlank() -> "cloudwrist://ext/${item.externalSourceId}/${item.externalId}"
+                    else -> item.key
+                }
+                appendLine(uri)
+            }
+        }
+    }
+
+    fun importFromText(raw: String): Int {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 0
+        val parsed = mutableListOf<UnifiedFavoriteTrack>()
+        if (trimmed.startsWith("[")) {
+            runCatching {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let(UnifiedFavoriteTrack::fromJson)?.let(parsed::add)
+                }
+            }
+        } else {
+            val lines = trimmed.lines()
+            var pendingDurationMs = 0L
+            var pendingTitle = ""
+            var pendingArtist = ""
+            for (line in lines) {
+                val s = line.trim()
+                if (s.isEmpty() || s == "#EXTM3U") continue
+                if (s.startsWith("#EXTINF:")) {
+                    val info = s.removePrefix("#EXTINF:")
+                    val sec = info.substringBefore(',').toLongOrNull() ?: 0L
+                    pendingDurationMs = (sec * 1000L).coerceAtLeast(0L)
+                    val display = info.substringAfter(',', "").trim()
+                    if (" - " in display) {
+                        pendingArtist = display.substringBefore(" - ").trim()
+                        pendingTitle = display.substringAfter(" - ").trim()
+                    } else {
+                        pendingTitle = display
+                        pendingArtist = "未知音乐人"
+                    }
+                } else if (!s.startsWith("#")) {
+                    val track = when {
+                        s.startsWith("cloudwrist://netease/") -> {
+                            val nid = s.removePrefix("cloudwrist://netease/").toLongOrNull() ?: 0L
+                            if (nid > 0L) {
+                                UnifiedFavoriteTrack(
+                                    key = UnifiedFavoriteTrack.keyForNetEase(nid),
+                                    platform = FavoritePlatform.NETEASE,
+                                    title = pendingTitle.ifBlank { "曲目 $nid" },
+                                    artist = pendingArtist.ifBlank { "未知音乐人" },
+                                    durationMs = pendingDurationMs,
+                                    netEaseId = nid,
+                                )
+                            } else null
+                        }
+                        s.startsWith("cloudwrist://ext/") -> {
+                            val parts = s.removePrefix("cloudwrist://ext/").split("/", limit = 2)
+                            if (parts.size == 2 && parts[1].isNotBlank()) {
+                                val src = ExternalMusicSource.entries.firstOrNull { it.id.equals(parts[0], true) } ?: ExternalMusicSource.QQ
+                                UnifiedFavoriteTrack(
+                                    key = UnifiedFavoriteTrack.keyForExternal(src, parts[1]),
+                                    platform = FavoritePlatform.fromExternalSource(src),
+                                    title = pendingTitle.ifBlank { parts[1] },
+                                    artist = pendingArtist.ifBlank { "未知音乐人" },
+                                    durationMs = pendingDurationMs,
+                                    externalId = parts[1],
+                                    externalSourceId = src.id,
+                                    externalUrlId = parts[1],
+                                )
+                            } else null
+                        }
+                        else -> {
+                            UnifiedFavoriteTrack(
+                                key = UnifiedFavoriteTrack.keyForLocal(s),
+                                platform = FavoritePlatform.LOCAL,
+                                title = pendingTitle.ifBlank { s.substringAfterLast('/') },
+                                artist = pendingArtist.ifBlank { "本地音乐" },
+                                durationMs = pendingDurationMs,
+                                localContentUri = s,
+                            )
+                        }
+                    }
+                    if (track != null) parsed.add(track)
+                    pendingDurationMs = 0L
+                    pendingTitle = ""
+                    pendingArtist = ""
+                }
+            }
+        }
+        if (parsed.isEmpty()) return 0
+        synchronized(lock) {
+            val existingKeys = _items.value.mapTo(HashSet()) { it.key }
+            val newlyAdded = parsed.filter { existingKeys.add(it.key) }
+            if (newlyAdded.isEmpty()) return 0
+            val merged = (newlyAdded + _items.value).sortedByDescending { it.addedAtMs }
+            _items.value = merged
+            saveToDisk(merged)
+            return newlyAdded.size
+        }
+    }
+
     private fun loadFromDisk(): List<UnifiedFavoriteTrack> = runCatching {
         if (!file.isFile) return emptyList()
         val raw = AtomicFile(file).readFully().toString(Charsets.UTF_8)

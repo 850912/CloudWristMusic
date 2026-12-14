@@ -1,5 +1,8 @@
 package com.cloudwrist.music.ui
 
+import android.widget.Toast
+import com.cloudwrist.music.playback.NetEasePlaybackHost
+
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -36,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -592,6 +596,7 @@ internal fun NetEaseDirectRootPage(
     onSwitchToRemoteSync: () -> Unit,
     pageVisible: Boolean = true,
 ) {
+    val context = LocalContext.current
     val account by repository.account.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -630,6 +635,11 @@ internal fun NetEaseDirectRootPage(
 
     LaunchedEffect(account?.uid) {
         if (account != null && playlists.isEmpty()) loadPlaylists()
+        if (account != null && downloadRepository.autoCacheLikedOnWifi.value) {
+            scope.launch {
+                runCatching { downloadRepository.syncLikedTopTracksIfWifi(repository, limit = 30) }
+            }
+        }
     }
 
     val isPhone = LocalIsPhone.current
@@ -867,7 +877,7 @@ internal fun NetEaseDirectRootPage(
                     )
                     NetEaseQuickPill(
                         icon = Icons.Rounded.AutoAwesome,
-                        label = "日推",
+                        label = "每日推荐",
                         active = false,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenDaily,
@@ -877,6 +887,27 @@ internal fun NetEaseDirectRootPage(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    var fmLoading by remember { mutableStateOf(false) }
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Radio,
+                        label = if (fmLoading) "加载中…" else "私人漫游",
+                        active = fmLoading,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (!fmLoading) {
+                                fmLoading = true
+                                scope.launch {
+                                    val fm = runCatching { repository.fetchPersonalFmTracks() }.getOrDefault(emptyList())
+                                    fmLoading = false
+                                    if (fm.isNotEmpty()) {
+                                        NetEasePlaybackHost.play(fm.first(), fm)
+                                    } else {
+                                        Toast.makeText(context, "暂无私人漫游曲目", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                    )
                     NetEaseQuickPill(
                         icon = Icons.Rounded.Leaderboard,
                         label = "音乐榜",
@@ -884,12 +915,24 @@ internal fun NetEaseDirectRootPage(
                         modifier = Modifier.weight(1f),
                         onClick = onOpenToplists,
                     )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     NetEaseQuickPill(
                         icon = Icons.Rounded.Person,
-                        label = "主页",
+                        label = "个人主页",
                         active = false,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenProfile,
+                    )
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.DownloadDone,
+                        label = "离线缓存",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenDownloads,
                     )
                 }
             }
@@ -1478,13 +1521,101 @@ internal fun NetEaseDownloadsPage(
     onPlayWatchSong: (Song, List<Song>) -> Unit,
     onRescanWatch: () -> Unit,
     onDownloadsChanged: () -> Unit,
+    directRepository: NetEaseDirectRepository? = null,
 ) {
     val downloadedTracks by downloadRepository.tracks.collectAsStateWithLifecycle()
+    val autoWifiCache by downloadRepository.autoCacheLikedOnWifi.collectAsStateWithLifecycle()
+    val maxCacheMb by downloadRepository.maxCacheSizeMb.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val haptics = rememberWatchHaptics()
+    val context = LocalContext.current
+    var syncingWifi by remember { mutableStateOf(false) }
 
     WatchList(compact = true) { spec ->
         item { WatchPageHeader("已下载", SurfaceTransformation(spec), action = onRescanWatch) }
+        item {
+            ToggleRow(
+                title = "仅 Wi-Fi 自动缓存红心前 30 首",
+                subtitle = if (autoWifiCache) "连上 Wi-Fi 时自动离线红心歌单" else "关闭后仅手动点击下载",
+                checked = autoWifiCache,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = {
+                    haptics.tap()
+                    val next = !autoWifiCache
+                    downloadRepository.setAutoCacheLikedOnWifi(next)
+                    if (next && directRepository != null) {
+                        syncingWifi = true
+                        scope.launch {
+                            val count = runCatching { downloadRepository.syncLikedTopTracksIfWifi(directRepository, limit = 30) }.getOrDefault(0)
+                            syncingWifi = false
+                            if (count > 0) {
+                                Toast.makeText(context, "Wi-Fi 已同步缓存 $count 首红心曲目", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        item {
+            val totalMb = (downloadRepository.totalDownloadedBytes() / (1024L * 1024L)).toInt()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "缓存上限（已用 ${totalMb}MB · 超出自动清理旧歌）",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(0 to "不限", 500 to "500M", 1024 to "1G", 2048 to "2G").forEach { (mb, label) ->
+                        val active = maxCacheMb == mb
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer,
+                                )
+                                .clickable {
+                                    haptics.tap()
+                                    scope.launch { downloadRepository.setMaxCacheSizeMb(mb) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (syncingWifi) {
+            item {
+                Text(
+                    "正在 Wi-Fi 环境下后台同步红心歌单…",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                )
+            }
+        }
         if (downloadedTracks.isEmpty() && watchNetEaseSongs.isEmpty()) {
             item {
                 Column(

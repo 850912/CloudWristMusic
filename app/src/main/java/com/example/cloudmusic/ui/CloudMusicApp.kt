@@ -148,6 +148,9 @@ import androidx.wear.compose.navigation.rememberSwipeDismissableNavHostState
 import com.cloudwrist.music.data.*
 import com.cloudwrist.music.playback.PlayerConnection
 import com.cloudwrist.music.remote.CloudSessionBridge
+import com.cloudwrist.music.remote.HandoffPayload
+import com.cloudwrist.music.remote.HandoffPeer
+import com.cloudwrist.music.remote.PlaybackHandoffManager
 import com.cloudwrist.music.remote.RemotePlayerState
 import com.cloudwrist.music.remote.RemoteSource
 import com.cloudwrist.music.remote.ShizukuNotificationAccess
@@ -313,9 +316,47 @@ fun CloudMusicApp(
     var coverRefreshNonce by remember { mutableIntStateOf(0) }
     var refreshingCovers by remember { mutableStateOf(false) }
     var playerOverlay by rememberSaveable { mutableStateOf(PlayerOverlay.NONE) }
+    var aodMinimalMode by rememberSaveable { mutableStateOf(false) }
+    val handoffPeers by PlaybackHandoffManager.peers.collectAsStateWithLifecycle()
     var progressFromOptions by rememberSaveable { mutableStateOf(false) }
     val musicVolume = rememberMusicVolume()
     var sourceSongs by remember { mutableStateOf(emptyList<Song>()) }
+    val handoffIsPhone = LocalIsPhone.current
+    DisposableEffect(handoffIsPhone) {
+        PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
+            scope.launch(Dispatchers.Main) {
+                if (payload.netEaseId > 0L) {
+                    val tr = com.cloudwrist.music.data.NetEaseTrack(
+                        id = payload.netEaseId,
+                        title = payload.title,
+                        artist = payload.artist.ifBlank { "未知音乐人" },
+                        album = payload.album,
+                        durationMs = payload.durationMs,
+                        coverUrl = payload.coverUrl,
+                    )
+                    playerConnection.playNetEase(tr, listOf(tr))
+                    if (payload.positionMs > 1_000L) {
+                        delay(1_200)
+                        playerConnection.seekTo(payload.positionMs)
+                    }
+                    Toast.makeText(context, "已接力播放：${payload.title}", Toast.LENGTH_SHORT).show()
+                } else {
+                    val match = sourceSongs.firstOrNull {
+                        it.title.equals(payload.title, ignoreCase = true)
+                    }
+                    if (match != null) {
+                        playerConnection.play(match, sourceSongs)
+                        if (payload.positionMs > 1_000L) {
+                            delay(600)
+                            playerConnection.seekTo(payload.positionMs)
+                        }
+                        Toast.makeText(context, "已接力播放：${match.title}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        onDispose { }
+    }
     val deleteRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -980,6 +1021,7 @@ fun CloudMusicApp(
                             val watchSongs = remember(songs) { songs.filter { it.origin == SongOrigin.WATCH_NETEASE } }
                             NetEaseDownloadsPage(
                                 downloadRepository = netEaseDownloads,
+                                directRepository = netEaseDirect,
                                 watchNetEaseSongs = watchSongs,
                                 activeNetEaseSongId = local.netEaseSongId,
                                 activeLocalMediaId = local.mediaId,
@@ -1427,6 +1469,33 @@ fun CloudMusicApp(
                                                 onOpenComments = if (hasPlayableTitle) ({ playerOverlay = PlayerOverlay.COMMENTS }) else null,
                                                 onOpenLyricPoster = if (isPhone && hasPlayableTitle) ({ playerOverlay = PlayerOverlay.LYRIC_POSTER }) else null,
                                                 onOpenEarbudController = { playerOverlay = PlayerOverlay.EARBUD_CONTROLLER },
+                                                onEnterAodMode = if (!isPhone) ({
+                                                    playerOverlay = PlayerOverlay.NONE
+                                                    aodMinimalMode = true
+                                                }) else null,
+                                                handoffPeers = handoffPeers,
+                                                onHandoffToPeer = if (hasPlayableTitle) ({ peer ->
+                                                    val activeId = (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
+                                                        ?: activeCloudSongId?.takeIf { it > 0L } ?: 0L
+                                                    val hp = HandoffPayload(
+                                                        netEaseId = activeId,
+                                                        title = title,
+                                                        artist = artist,
+                                                        album = album,
+                                                        durationMs = duration,
+                                                        coverUrl = currentNetEaseTrack?.coverUrl.orEmpty(),
+                                                        positionMs = position.value,
+                                                    )
+                                                    scope.launch {
+                                                        val ok = PlaybackHandoffManager.sendHandoff(peer, hp)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (ok) "已接力到 ${peer.deviceName}" else "接力失败，请确认同一 Wi-Fi",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                        if (ok && !isRemote) playerConnection.toggle()
+                                                    }
+                                                }) else null,
                                                 onToggleWordSynced = {
                                                     val currentlyActive = customization.preferWordSyncedLyrics && currentHasWordSynced
                                                     if (currentlyActive) {
@@ -1644,6 +1713,22 @@ fun CloudMusicApp(
                                 }
                             }
                         }
+                    }
+                    if (!isPhone && aodMinimalMode) {
+                        val activeLyricText = remember(effectiveLyric, position.value) {
+                            val parsedLines = effectiveLyric?.let { LyricTimeline.parse(it, preferWordSynced = false) }.orEmpty()
+                            if (parsedLines.isEmpty()) ""
+                            else {
+                                val idx = parsedLines.indexOfLast { it.timeMs <= position.value }.coerceAtLeast(0)
+                                parsedLines.getOrNull(idx)?.text.orEmpty()
+                            }
+                        }
+                        WatchAodPlaybackOverlay(
+                            title = title,
+                            activeLyricLine = activeLyricText,
+                            isPlaying = if (isRemote) remote.playing else local.playing,
+                            onExit = { aodMinimalMode = false },
+                        )
                     }
                     if (showStartupDisclaimer) {
                         StartupDisclaimerOverlay(
@@ -2737,6 +2822,9 @@ private fun PlaybackOptionsPage(
     onOpenComments: (() -> Unit)? = null,
     onOpenLyricPoster: (() -> Unit)? = null,
     onOpenEarbudController: (() -> Unit)? = null,
+    onEnterAodMode: (() -> Unit)? = null,
+    handoffPeers: List<HandoffPeer> = emptyList(),
+    onHandoffToPeer: ((HandoffPeer) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val (repeatIcon, repeatLabel) = when (repeatMode) {
@@ -2824,6 +2912,30 @@ private fun PlaybackOptionsPage(
                     title = "耳机控制器",
                     subtitle = "三星/华为/索尼/苹果降噪电量与查找",
                     click = onOpenEarbudController,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+        if (onEnterAodMode != null) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.Brightness2,
+                    title = "息屏极简播放态",
+                    subtitle = "纯黑省电显示时间与当前歌词",
+                    click = onEnterAodMode,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+        if (onHandoffToPeer != null && handoffPeers.isNotEmpty()) {
+            items(handoffPeers, key = { "handoff-${it.deviceId}" }) { peer ->
+                MenuRow(
+                    icon = if (peer.isPhone) Icons.Rounded.Smartphone else Icons.Rounded.Watch,
+                    title = "接力到 ${peer.deviceName}",
+                    subtitle = "同 Wi-Fi 一键流转当前曲目与进度",
+                    click = { onHandoffToPeer(peer) },
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 )
@@ -3902,6 +4014,7 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
     var searchFocusRequestNonce by remember { mutableIntStateOf(0) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedSongIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
     val duplicateSongs = remember(songs) { LocalMusicRepository.findDuplicateSongs(songs) }
     LaunchedEffect(songs) {
         if (selectionMode) {
@@ -3919,6 +4032,13 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
     }
     LaunchedEffect(cloud, remote.source) { if (cloud) CloudSessionBridge.refresh(androidContext) }
     val filtered = remember(songs, query) { songs.filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) } }
+    var groupTab by rememberSaveable { mutableStateOf(LocalLibraryGroupTab.ALL) }
+    var selectedGroupName by rememberSaveable { mutableStateOf<String?>(null) }
+    val localGroups = remember(songs, groupTab) { buildLocalSongGroups(songs, groupTab) }
+    val groupedFiltered = remember(filtered, groupTab, selectedGroupName, localGroups) {
+        if (groupTab == LocalLibraryGroupTab.ALL || selectedGroupName == null) filtered
+        else localGroups.firstOrNull { it.title == selectedGroupName }?.songs ?: filtered
+    }
     val headerTitle = if (cloud) remote.source.displayName else "资料库"
     val countText = if (cloud) "${remote.queue.size} 首队列" else "${songs.size} 首曲目"
 
@@ -4313,7 +4433,46 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
             error != null -> item { Status(Icons.Rounded.ErrorOutline, "读取失败", error, "重试", reload) }
             loading && songs.isEmpty() -> item { Status(Icons.Rounded.Refresh, "正在整理音乐", "") }
             filtered.isEmpty() -> item { Status(Icons.Rounded.MusicNote, "没有匹配歌曲", "可点击上方切换网易云下载") }
-            else -> items(filtered, key = { it.id }) { song ->
+            else -> {
+                if (!searching && !selectionMode && songs.isNotEmpty()) {
+                    item(key = "local-group-tabs") {
+                        LocalLibraryGroupTabRow(
+                            selectedTab = groupTab,
+                            selectedGroupName = selectedGroupName,
+                            onSelectTab = { next ->
+                                groupTab = next
+                                selectedGroupName = null
+                            },
+                            onClearGroup = { selectedGroupName = null },
+                        )
+                    }
+                }
+                if (groupTab != LocalLibraryGroupTab.ALL && selectedGroupName == null && !searching && !selectionMode) {
+                    items(localGroups, key = { it.key }) { grp ->
+                        SurfaceButton(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).transformedHeight(this, spec),
+                            selected = false,
+                            click = { selectedGroupName = grp.title },
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Icon(
+                                imageVector = when (groupTab) {
+                                    LocalLibraryGroupTab.ARTIST -> Icons.Rounded.Person
+                                    LocalLibraryGroupTab.ALBUM -> Icons.Rounded.Album
+                                    else -> Icons.Rounded.Folder
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = Accent,
+                            )
+                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                Text(grp.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${grp.songs.size} 首歌曲", fontSize = 10.sp, color = Secondary, maxLines = 1)
+                            }
+                        }
+                    }
+                } else {
+                    items(groupedFiltered, key = { it.id }) { song ->
                 val isChecked = song.id in selectedSongIds
                 SongRow(
                     song = song,
@@ -4333,6 +4492,8 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                         if (selectedSongIds.isEmpty()) selectionMode = false
                     } else {
                         play(song)
+                    }
+                }
                     }
                 }
             }

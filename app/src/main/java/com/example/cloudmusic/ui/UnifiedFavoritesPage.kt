@@ -19,7 +19,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +72,47 @@ internal fun UnifiedFavoritesPage(
     val allItems by repository.items.collectAsStateWithLifecycle()
     val isPhone = LocalIsPhone.current
     val haptics = rememberWatchHaptics()
+    val context = LocalContext.current
     var selectedPlatform by remember { mutableStateOf<FavoritePlatform?>(null) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val added = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?.let { repository.importFromText(it) } ?: 0
+            }.getOrDefault(0)
+            Toast.makeText(
+                context,
+                if (added > 0) "已导入 $added 首收藏曲目" else "未检测到可导入的新曲目",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    fun exportAndShare(isM3u: Boolean) {
+        if (allItems.isEmpty()) {
+            Toast.makeText(context, "暂无可导出的收藏曲目", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val content = if (isM3u) repository.exportM3u() else repository.exportJson()
+            val dir = File(context.cacheDir, "backups").apply { mkdirs() }
+            val ext = if (isM3u) "m3u" else "json"
+            val outFile = File(dir, "CloudWristFavorites.$ext")
+            outFile.writeText(content, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = if (isM3u) "audio/x-mpegurl" else "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "导出聚合收藏 ($ext)"))
+        }.onFailure {
+            Toast.makeText(context, "导出失败", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val availablePlatforms = remember(allItems) {
         FavoritePlatform.entries.filter { p -> allItems.any { it.platform == p } }
@@ -246,6 +295,43 @@ internal fun UnifiedFavoritesPage(
                         )
                     }
                 }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (allItems.isNotEmpty()) {
+                    FavoriteFilterChip(
+                        label = "导出 JSON",
+                        selected = false,
+                        onClick = {
+                            haptics.tap()
+                            exportAndShare(isM3u = false)
+                        },
+                    )
+                    FavoriteFilterChip(
+                        label = "导出 M3U",
+                        selected = false,
+                        onClick = {
+                            haptics.tap()
+                            exportAndShare(isM3u = true)
+                        },
+                    )
+                }
+                FavoriteFilterChip(
+                    label = "导入备份",
+                    selected = false,
+                    accent = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        haptics.tap()
+                        importLauncher.launch(arrayOf("application/json", "audio/x-mpegurl", "text/*", "*/*"))
+                    },
+                )
             }
         }
     }

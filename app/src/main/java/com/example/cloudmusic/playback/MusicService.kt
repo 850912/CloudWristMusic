@@ -351,6 +351,7 @@ class MusicService : MediaSessionService() {
     private var externalQueue: List<ExternalTrack> = emptyList()
     private var externalIndex: Int = -1
     private var resolveJob: Job? = null
+    private var prefetchNextJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sleepStopAtTrackEnd: Boolean = false
     private lateinit var audioEffects: AudioEffectsManager
@@ -567,6 +568,7 @@ class MusicService : MediaSessionService() {
     internal fun clearNetEaseQueue() {
         dispatchScrobble(scrobbleTracker.flush(completed = false))
         resolveJob?.cancel()
+        prefetchNextJob?.cancel()
         resolveJob = null
         heartbeatAppendJob?.cancel()
         heartbeatAppendJob = null
@@ -719,6 +721,7 @@ class MusicService : MediaSessionService() {
         val player = exoPlayer ?: return
         val track = netEaseQueue.getOrNull(netEaseIndex) ?: return
         resolveJob?.cancel()
+        prefetchNextJob?.cancel()
         NetEasePlaybackHost.updateError(null)
         NetEasePlaybackHost.updateCurrent(track)
         NetEasePlaybackHost.updateLoading(track)
@@ -753,6 +756,19 @@ class MusicService : MediaSessionService() {
             NetEasePlaybackHost.updateLoading(null)
             player.prepare()
             player.play()
+            scheduleNextNetEasePrefetch(track.durationMs)
+        }
+    }
+
+    private fun scheduleNextNetEasePrefetch(currentDurationMs: Long) {
+        prefetchNextJob?.cancel()
+        val nextTrack = netEaseQueue.getOrNull(netEaseIndex + 1)
+            ?: if (netEaseQueue.size > 1) netEaseQueue.firstOrNull() else null
+        if (nextTrack == null || netEaseDownloadRepository.findDownloadedFile(nextTrack.id) != null) return
+        prefetchNextJob = serviceScope.launch {
+            val waitMs = if (currentDurationMs > 25_000L) (currentDurationMs - 18_000L).coerceAtLeast(3_000L) else 2_000L
+            delay(waitMs)
+            runCatching { netEaseRepository.prefetchTrackUrl(nextTrack.id) }
         }
     }
 
@@ -767,6 +783,7 @@ class MusicService : MediaSessionService() {
         dispatchAppStats(appStatsTracker.flush())
         if (externalQueue.isNotEmpty()) {
             resolveJob?.cancel()
+        prefetchNextJob?.cancel()
             resolveJob = null
         }
         externalQueue = emptyList()
@@ -821,6 +838,7 @@ class MusicService : MediaSessionService() {
         val player = exoPlayer ?: return
         val track = externalQueue.getOrNull(externalIndex) ?: return
         resolveJob?.cancel()
+        prefetchNextJob?.cancel()
         ExternalPlaybackHost.updateError(null)
         ExternalPlaybackHost.updateCurrent(track)
         ExternalPlaybackHost.updateLoading(track)
@@ -922,6 +940,7 @@ class MusicService : MediaSessionService() {
         sleepTimerJob?.cancel()
         heartbeatAppendJob?.cancel()
         resolveJob?.cancel()
+        prefetchNextJob?.cancel()
         serviceScope.cancel()
         audioEffects.releaseEffects()
         mediaSession?.run {

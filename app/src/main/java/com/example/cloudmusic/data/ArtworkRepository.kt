@@ -116,12 +116,12 @@ internal object ArtworkRepository {
         diskCacheDir(context).listFiles()?.forEach { runCatching { it.delete() } }
     }
 
-    private fun readDiskCache(context: Context, uri: String): Bitmap? {
+    private fun readDiskCache(context: Context, uri: String, maxSize: Int): Bitmap? {
         val file = diskCacheFile(context, uri)
         if (!file.isFile) return null
         return runCatching {
             val bytes = AtomicFile(file).readFully()
-            decodeBytes(bytes)?.also { file.setLastModified(System.currentTimeMillis()) }
+            decodeBytes(bytes, maxSize)?.also { file.setLastModified(System.currentTimeMillis()) }
         }.getOrNull()
     }
 
@@ -189,7 +189,7 @@ internal object ArtworkRepository {
                 fun decodeUri(uri: String, maxSize: Int): Bitmap? = runCatching {
                     if (uri.startsWith("https://") || uri.startsWith("http://")) {
                         val effectiveUrl = upgradeCoverUrl(uri, highRes = maxSize >= COVER_SIZE)
-                        return@runCatching readDiskCache(context, effectiveUrl)
+                        return@runCatching readDiskCache(context, effectiveUrl, maxSize)
                             ?: download(effectiveUrl, maxSize)?.also { writeDiskCache(context, effectiveUrl, it) }
                     }
                     val parsed = Uri.parse(uri)
@@ -256,6 +256,7 @@ internal object ArtworkRepository {
                     if (startedRevision == (revisions[cacheKey] ?: 0L)) {
                         if (result != null) {
                             cache.put(cacheKey, result)
+                            if (xiaomiWatch) cache.trimToSize(6 * 1024 * 1024)
                             synchronized(misses) { misses.remove(cacheKey) }
                         } else {
                             synchronized(misses) { misses[cacheKey] = SystemClock.elapsedRealtime() + MISS_TTL_MS }
