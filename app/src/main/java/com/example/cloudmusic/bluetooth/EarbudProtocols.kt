@@ -29,7 +29,7 @@ enum class EarbudBrand(
     ),
     SAMSUNG_BUDS(
         label = "三星 Galaxy Buds",
-        subtitle = "Buds+ / Live / Pro / 2 / FE / 3 · 降噪/原生EQ/查找",
+        subtitle = "Buds+ / 2 / FE / 3 / 3 Pro / 4 / 4 Pro · 降噪/自适应/EQ",
         supportsAnc = true,
         supportsAdaptive = true,
     ),
@@ -104,7 +104,9 @@ internal object EarbudBrandDetector {
     fun detect(deviceName: String?, uuids: List<UUID> = emptyList()): EarbudBrand {
         val uuidStrings = uuids.map { it.toString().lowercase() }
         // 1. Exact Vendor UUID detection (immune to renamed earbuds!)
-        if (uuids.any { it == SamsungBudsCodec.UUID_GEARMANAGER }) return EarbudBrand.SAMSUNG_BUDS
+        if (uuids.any { it == SamsungBudsCodec.UUID_GEARMANAGER } ||
+            uuidStrings.any { it.startsWith(SamsungBudsCodec.UUID_MODEL_ID_PREFIX) }
+        ) return EarbudBrand.SAMSUNG_BUDS
         if (uuids.any { it == SonyMdrCodec.UUID_V2 || it == SonyMdrCodec.UUID_V1 }) return EarbudBrand.SONY_MDR
         if (uuids.any { it == OppoOnePlusCodec.UUID_OPO_PRIMARY }) return EarbudBrand.OPPO_ONEPLUS
         if (uuids.any { it == NothingEarCodec.UUID_NT_LINK }) return EarbudBrand.NOTHING_CMF
@@ -134,7 +136,7 @@ internal object EarbudBrandDetector {
                 "1more" in n || "万魔" in n || "soundpeats" in n || "泥炭" in n || "baseus" in n || "倍思" in n ||
                 "ugreen" in n || "绿联" in n || "earfun" in n || "haylou" in n || "qcy" in n || "fiil" in n || "vivo tws" in n || "iqoo tws" in n ->
                 EarbudBrand.QUALCOMM_GAIA
-            "galaxy buds" in n || "buds2" in n || "buds3" in n || "buds pro" in n || "buds fe" in n || "buds live" in n || "buds+" in n || "samsung" in n ->
+            "galaxy buds" in n || "buds2" in n || "buds 2" in n || "buds3" in n || "buds 3" in n || "buds4" in n || "buds 4" in n || "buds pro" in n || "buds fe" in n || "buds live" in n || "buds+" in n || "buds core" in n || "sm-r630" in n || "sm-r640" in n || "sm-r530" in n || "sm-r540" in n || "sm-r510" in n || "sm-r400" in n || "samsung" in n ->
                 EarbudBrand.SAMSUNG_BUDS
             "airpods" in n || "beats" in n || "powerbeats" in n ->
                 EarbudBrand.APPLE_AIRPODS
@@ -193,23 +195,71 @@ internal object Crc16ArcModbus {
 // ---------------------------------------------------------------------------
 internal data class SamsungFrame(val msgId: Int, val payload: ByteArray)
 
+enum class SamsungModelFamily(val label: String) {
+    LEGACY_2019("Buds (2019)"),
+    BUDS_PLUS_LIVE_PRO("Buds+ / Live / Pro"),
+    BUDS2_SERIES("Buds2 / 2 Pro / FE"),
+    BUDS3_SERIES("Buds3 / 3 Pro / 3 FE"),
+    BUDS4_SERIES("Buds4 / 4 Pro"),
+}
+
+internal data class SamsungStatusSnapshot(
+    val battery: EarbudBatteryInfo? = null,
+    val ancMode: EarbudAncMode? = null,
+    val eqPreset: SamsungEqPreset? = null,
+    val wearPause: Boolean? = null,
+    val spatialAudio: Boolean? = null,
+    val adaptiveVolume: Boolean? = null,
+    val sirenDetect: Boolean? = null,
+)
+
 internal object SamsungBudsCodec {
     val UUID_GEARMANAGER: UUID = UUID.fromString("2e73a4ad-332d-41fc-90e2-16bef06523f2")
     val UUID_LEGACY_SPP: UUID = UUID.fromString("00001102-0000-1000-8000-00805f9b34fd")
     val UUID_SPP_FALLBACK: UUID = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb")
+    const val UUID_MODEL_ID_PREFIX = "d908aab5-7a90-4cbe-8641-86a553db"
 
     const val SOM: Byte = 0xFD.toByte()
     const val SOM_LEGACY: Byte = 0xFE.toByte()
     const val EOM: Byte = 0xDD.toByte()
 
-    const val MSG_STATUS_UPDATED = 0x60
-    const val MSG_EXTENDED_STATUS_UPDATED = 0x61
-    const val MSG_SET_NOISE_REDUCTION_LEGACY = 0x78
-    const val MSG_SET_NOISE_CONTROL = 0x79
-    const val MSG_SET_AMBIENT_LEGACY = 0x80
-    const val MSG_SET_EQUALIZER = 0x86
-    const val MSG_FIND_MY_EARBUDS_START = 0xA0
-    const val MSG_FIND_MY_EARBUDS_STOP = 0xA1
+    const val MSG_UNIVERSAL_ACK = 0x42          // 66
+    const val MSG_SET_EXTRA_CLEAR_CALL = 0x48   // 72
+    const val MSG_STATUS_UPDATED = 0x60         // 96
+    const val MSG_EXTENDED_STATUS_UPDATED = 0x61 // 97
+    const val MSG_VERSION_INFO = 0x63           // 99
+    const val MSG_LONG_VERSION = 0x68           // 104
+    const val MSG_PAUSE_WHEN_TAKEN_OUT = 0x6C   // 108
+    const val MSG_NOISE_CONTROL_UPDATE = 0x77   // 119
+    const val MSG_SET_NOISE_CONTROL = 0x78      // 120 (fixed from 0x79!)
+    const val MSG_SET_SPATIAL_AUDIO = 0x7C      // 124
+    const val MSG_SET_AMBIENT_LEGACY = 0x80     // 128 (Buds / Buds+)
+    const val MSG_SET_EQUALIZER = 0x86          // 134
+    const val MSG_MANAGER_INFO = 0x88           // 136 (handshake)
+    const val MSG_SET_CUSTOM_EQUALIZER = 0x89   // 137 (9-band custom EQ for Buds3/4)
+    const val MSG_SET_NOISE_REDUCTION_LEGACY = 0x98 // 152 (Buds Live)
+    const val MSG_FIND_MY_EARBUDS_START = 0xA0  // 160
+    const val MSG_FIND_MY_EARBUDS_STOP = 0xA1   // 161
+    const val MSG_FIND_MY_EARBUDS_WEARING_START = 0xA6 // 166
+    const val MSG_SET_ADAPTIVE_VOLUME = 0xD9    // 217 (Buds3/4)
+    const val MSG_SET_SIREN_DETECT = 0xDE       // 222 (Buds3/4)
+
+    fun detectFamily(deviceName: String?, uuids: List<UUID> = emptyList()): SamsungModelFamily {
+        val n = deviceName.orEmpty().lowercase()
+        return when {
+            "buds4" in n || "buds 4" in n || "sm-r640" in n || "sm-r540" in n || "sm-r545" in n ->
+                SamsungModelFamily.BUDS4_SERIES
+            "buds3" in n || "buds 3" in n || "sm-r630" in n || "sm-r530" in n ->
+                SamsungModelFamily.BUDS3_SERIES
+            "buds2" in n || "buds 2" in n || "buds fe" in n || "buds core" in n || "sm-r510" in n || "sm-r400" in n || "sm-r177" in n ->
+                SamsungModelFamily.BUDS2_SERIES
+            "buds+" in n || "buds plus" in n || "buds live" in n || "buds pro" in n || "sm-r175" in n || "sm-r180" in n || "sm-r190" in n ->
+                SamsungModelFamily.BUDS_PLUS_LIVE_PRO
+            uuids.any { it == UUID_GEARMANAGER } -> SamsungModelFamily.BUDS3_SERIES
+            uuids.any { it == UUID_LEGACY_SPP } -> SamsungModelFamily.LEGACY_2019
+            else -> SamsungModelFamily.BUDS2_SERIES
+        }
+    }
 
     fun encodeFrame(msgId: Int, payload: ByteArray = ByteArray(0), som: Byte = SOM): ByteArray {
         val body = ByteArray(1 + payload.size)
@@ -229,6 +279,25 @@ internal object SamsungBudsCodec {
         out[crcOffset + 2] = EOM
         return out
     }
+
+    fun buildManagerInfo(isSamsungPhone: Boolean = false, sdkInt: Int = 34): ByteArray =
+        encodeFrame(
+            MSG_MANAGER_INFO,
+            byteArrayOf(
+                0x01,
+                if (isSamsungPhone) 0x01 else 0x02,
+                sdkInt.coerceIn(21, 127).toByte(),
+            ),
+        )
+
+    fun buildRequestVersion(family: SamsungModelFamily): ByteArray =
+        encodeFrame(
+            if (family == SamsungModelFamily.BUDS3_SERIES || family == SamsungModelFamily.BUDS4_SERIES) {
+                MSG_LONG_VERSION
+            } else {
+                MSG_VERSION_INFO
+            },
+        )
 
     fun buildSetNoiseControl(mode: EarbudAncMode): ByteArray {
         val code: Byte = when (mode) {
@@ -255,11 +324,43 @@ internal object SamsungBudsCodec {
         )
     }
 
-    fun buildSetEqualizer(preset: SamsungEqPreset): ByteArray =
-        encodeFrame(MSG_SET_EQUALIZER, byteArrayOf(preset.code))
+    fun buildSetEqualizer(preset: SamsungEqPreset): ByteArray {
+        val code: Byte = if (preset == SamsungEqPreset.NORMAL) 0 else (preset.code + 1).toByte()
+        return encodeFrame(MSG_SET_EQUALIZER, byteArrayOf(code))
+    }
 
-    fun buildFindMyEarbuds(start: Boolean): ByteArray =
-        encodeFrame(if (start) MSG_FIND_MY_EARBUDS_START else MSG_FIND_MY_EARBUDS_STOP)
+    fun buildSetCustomEqualizer(bands9: List<Int>): ByteArray {
+        val payload = ByteArray(10)
+        payload[0] = 0x09
+        for (i in 0 until 9) {
+            payload[1 + i] = bands9.getOrElse(i) { 0 }.coerceIn(-10, 10).toByte()
+        }
+        return encodeFrame(MSG_SET_CUSTOM_EQUALIZER, payload)
+    }
+
+    fun buildSetAdaptiveVolume(enabled: Boolean): ByteArray =
+        encodeFrame(MSG_SET_ADAPTIVE_VOLUME, byteArrayOf(if (enabled) 1 else 0))
+
+    fun buildSetSirenDetect(enabled: Boolean): ByteArray =
+        encodeFrame(MSG_SET_SIREN_DETECT, byteArrayOf(if (enabled) 1 else 0))
+
+    fun buildSetWearPause(enabled: Boolean): ByteArray =
+        encodeFrame(MSG_PAUSE_WHEN_TAKEN_OUT, byteArrayOf(if (enabled) 1 else 0))
+
+    fun buildSetSpatialAudio(enabled: Boolean, headTracking: Boolean = false): ByteArray =
+        encodeFrame(
+            MSG_SET_SPATIAL_AUDIO,
+            byteArrayOf(if (enabled) 1 else 0, if (enabled && headTracking) 1 else 0),
+        )
+
+    fun buildFindMyEarbuds(start: Boolean, allowWhileWearing: Boolean = false): ByteArray =
+        encodeFrame(
+            when {
+                !start -> MSG_FIND_MY_EARBUDS_STOP
+                allowWhileWearing -> MSG_FIND_MY_EARBUDS_WEARING_START
+                else -> MSG_FIND_MY_EARBUDS_START
+            },
+        )
 
     fun parseFrames(buffer: ByteArray): Pair<List<SamsungFrame>, ByteArray> {
         val frames = mutableListOf<SamsungFrame>()
@@ -299,25 +400,122 @@ internal object SamsungBudsCodec {
         return frames to remainder
     }
 
-    fun parseBatteryFromFrame(frame: SamsungFrame): EarbudBatteryInfo? {
+    private fun decodeAncCode(code: Int): EarbudAncMode? = when (code) {
+        0 -> EarbudAncMode.OFF
+        1 -> EarbudAncMode.ANC
+        2 -> EarbudAncMode.AMBIENT
+        3 -> EarbudAncMode.ADAPTIVE
+        else -> null
+    }
+
+    private fun decodeEqCode(code: Int): SamsungEqPreset? = when (code) {
+        0 -> SamsungEqPreset.NORMAL
+        1, 6 -> SamsungEqPreset.BASS_BOOST
+        2, 7 -> SamsungEqPreset.SOFT
+        3, 8 -> SamsungEqPreset.DYNAMIC
+        4, 9 -> SamsungEqPreset.CLEAR
+        5, 10 -> SamsungEqPreset.TREBLE_BOOST
+        else -> null
+    }
+
+    fun parseLongVersion(frame: SamsungFrame): String? {
+        if (frame.msgId != MSG_LONG_VERSION || frame.payload.size < 22) return null
+        val leftSw = frame.payload.copyOfRange(2, minOf(22, frame.payload.size))
+            .takeWhile { it != 0.toByte() }
+            .toByteArray()
+            .toString(Charsets.US_ASCII)
+            .trim()
+        return leftSw.takeIf { it.isNotBlank() }
+    }
+
+    fun parseStatusSnapshot(frame: SamsungFrame, family: SamsungModelFamily): SamsungStatusSnapshot? {
+        val p = frame.payload
         return when (frame.msgId) {
             MSG_STATUS_UPDATED -> {
-                if (frame.payload.size < 7) return null
-                val l = (frame.payload[1].toInt() and 0xFF).takeIf { it in 1..100 }
-                val r = (frame.payload[2].toInt() and 0xFF).takeIf { it in 1..100 }
-                val c = (frame.payload[6].toInt() and 0xFF).takeIf { it in 1..100 }
-                EarbudBatteryInfo(left = l, right = r, caseLevel = c)
+                if (p.size < 7) return null
+                val l = (p[1].toInt() and 0xFF).takeIf { it in 1..100 }
+                val r = (p[2].toInt() and 0xFF).takeIf { it in 1..100 }
+                val c = (p[6].toInt() and 0xFF).takeIf { it in 1..100 }
+                val placement = p.getOrNull(4)?.toInt()?.and(0xFF) ?: 0
+                val leftInEar = ((placement shr 4) and 0x0F) == 1
+                val rightInEar = (placement and 0x0F) == 1
+                SamsungStatusSnapshot(
+                    battery = EarbudBatteryInfo(
+                        left = l,
+                        right = r,
+                        caseLevel = c,
+                        leftInEar = if (p.size > 4) leftInEar else null,
+                        rightInEar = if (p.size > 4) rightInEar else null,
+                    ),
+                )
             }
             MSG_EXTENDED_STATUS_UPDATED -> {
-                if (frame.payload.size < 8) return null
-                val l = (frame.payload[2].toInt() and 0xFF).takeIf { it in 1..100 }
-                val r = (frame.payload[3].toInt() and 0xFF).takeIf { it in 1..100 }
-                val c = (frame.payload[7].toInt() and 0xFF).takeIf { it in 1..100 }
-                EarbudBatteryInfo(left = l, right = r, caseLevel = c)
+                if (p.size < 8) return null
+                val l = (p[2].toInt() and 0xFF).takeIf { it in 1..100 }
+                val r = (p[3].toInt() and 0xFF).takeIf { it in 1..100 }
+                val c = (p[7].toInt() and 0xFF).takeIf { it in 1..100 }
+                val placement = p.getOrNull(5)?.toInt()?.and(0xFF) ?: 0
+                val leftInEar = ((placement shr 4) and 0x0F) == 1
+                val rightInEar = (placement and 0x0F) == 1
+                val chargingByte = when (family) {
+                    SamsungModelFamily.BUDS4_SERIES -> p.getOrNull(43)?.toInt()?.and(0xFF) ?: 0
+                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(44)?.toInt()?.and(0xFF) ?: 0
+                    else -> p.getOrNull(43)?.toInt()?.and(0xFF) ?: 0
+                }
+                val eqCode = p.getOrNull(14)?.toInt()?.and(0xFF)
+                val ancCode = p.getOrNull(22)?.toInt()?.and(0xFF)
+                    ?: p.getOrNull(21)?.toInt()?.and(0xFF)
+                val spatialAudio = p.getOrNull(35)?.let { (it.toInt() and 0xFF) == 1 }
+                val wearPause = when (family) {
+                    SamsungModelFamily.BUDS4_SERIES -> p.getOrNull(46)?.let { (it.toInt() and 0xFF) == 1 }
+                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(47)?.let { (it.toInt() and 0xFF) == 1 }
+                    else -> null
+                }
+                val adaptiveVol = p.getOrNull(50)?.let { (it.toInt() and 0xFF) == 1 }
+                val sirenDetect = p.getOrNull(52)?.let { (it.toInt() and 0xFF) == 1 }
+                SamsungStatusSnapshot(
+                    battery = EarbudBatteryInfo(
+                        left = l,
+                        right = r,
+                        caseLevel = c,
+                        leftCharging = (chargingByte and 0x10) != 0,
+                        rightCharging = (chargingByte and 0x04) != 0,
+                        caseCharging = (chargingByte and 0x01) != 0,
+                        leftInEar = if (p.size > 5) leftInEar else null,
+                        rightInEar = if (p.size > 5) rightInEar else null,
+                    ),
+                    ancMode = ancCode?.let(::decodeAncCode),
+                    eqPreset = eqCode?.let(::decodeEqCode),
+                    wearPause = wearPause,
+                    spatialAudio = spatialAudio,
+                    adaptiveVolume = adaptiveVol,
+                    sirenDetect = sirenDetect,
+                )
+            }
+            MSG_NOISE_CONTROL_UPDATE -> {
+                val anc = p.getOrNull(0)?.toInt()?.and(0xFF)?.let(::decodeAncCode) ?: return null
+                SamsungStatusSnapshot(ancMode = anc)
+            }
+            MSG_UNIVERSAL_ACK -> {
+                if (p.size < 2) return null
+                val targetId = p[0].toInt() and 0xFF
+                val value = p[1].toInt() and 0xFF
+                when (targetId) {
+                    MSG_SET_NOISE_CONTROL -> SamsungStatusSnapshot(ancMode = decodeAncCode(value))
+                    MSG_SET_EQUALIZER -> SamsungStatusSnapshot(eqPreset = decodeEqCode(value))
+                    MSG_PAUSE_WHEN_TAKEN_OUT -> SamsungStatusSnapshot(wearPause = value == 1)
+                    MSG_SET_SPATIAL_AUDIO -> SamsungStatusSnapshot(spatialAudio = value == 1)
+                    MSG_SET_ADAPTIVE_VOLUME -> SamsungStatusSnapshot(adaptiveVolume = value == 1)
+                    MSG_SET_SIREN_DETECT -> SamsungStatusSnapshot(sirenDetect = value == 1)
+                    else -> null
+                }
             }
             else -> null
         }
     }
+
+    fun parseBatteryFromFrame(frame: SamsungFrame): EarbudBatteryInfo? =
+        parseStatusSnapshot(frame, SamsungModelFamily.BUDS2_SERIES)?.battery
 }
 
 // ---------------------------------------------------------------------------

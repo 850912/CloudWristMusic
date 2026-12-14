@@ -66,8 +66,14 @@ data class EarbudControllerState(
     val ancMode: EarbudAncMode? = null,
     val sonyAmbientLevel: Int = 12,
     val sonyVoiceFocus: Boolean = false,
+    val samsungFamily: SamsungModelFamily = SamsungModelFamily.BUDS3_SERIES,
+    val samsungFirmware: String = "",
     val samsungEq: SamsungEqPreset = SamsungEqPreset.NORMAL,
     val samsungHardwareRing: Boolean = false,
+    val samsungSpatialAudio: Boolean = false,
+    val samsungAdaptiveVolume: Boolean = false,
+    val samsungSirenDetect: Boolean = false,
+    val samsungWearPause: Boolean = false,
     val huaweiAutoPause: Boolean? = null,
     val gameModeEnabled: Boolean = false,
     val acousticFinderChannel: FinderChannel? = null,
@@ -91,6 +97,7 @@ internal class EarbudControllerManager(context: Context) {
     private var finderJob: Job? = null
     private var sonyTxSeq = 0
     private var genericTxSeq = 1
+    @Volatile private var pendingAfterConnect: (() -> Unit)? = null
 
     private fun bluetoothAdapter(): BluetoothAdapter? {
         val mgr = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -176,6 +183,9 @@ internal class EarbudControllerManager(context: Context) {
                 pairedDevices = mapped,
                 selectedAddress = chosen?.address,
                 activeBrand = chosen?.detectedBrand ?: EarbudBrand.GENERIC_BT,
+                samsungFamily = if (chosen?.detectedBrand == EarbudBrand.SAMSUNG_BUDS) {
+                    SamsungBudsCodec.detectFamily(chosen.name)
+                } else it.samsungFamily,
                 battery = if (chosen?.systemBattery != null && it.battery.left == null && it.battery.single == null) {
                     it.battery.copy(single = chosen.systemBattery)
                 } else it.battery,
@@ -200,6 +210,10 @@ internal class EarbudControllerManager(context: Context) {
             it.copy(
                 selectedAddress = dev.address,
                 activeBrand = dev.detectedBrand,
+                samsungFamily = if (dev.detectedBrand == EarbudBrand.SAMSUNG_BUDS) {
+                    SamsungBudsCodec.detectFamily(dev.name)
+                } else it.samsungFamily,
+                samsungFirmware = "",
                 battery = EarbudBatteryInfo(single = dev.systemBattery),
                 ancMode = null,
                 huaweiAutoPause = null,
@@ -342,6 +356,11 @@ internal class EarbudControllerManager(context: Context) {
             // Initial state queries per brand
             delay(180)
             sendInitialQueries(brand)
+            pendingAfterConnect?.let { action ->
+                pendingAfterConnect = null
+                delay(160)
+                action()
+            }
         }
     }
 
@@ -474,7 +493,14 @@ internal class EarbudControllerManager(context: Context) {
                 sendRaw(QualcommGaiaCodec.buildGetAncState(), "查询 GAIA 降噪状态")
             }
             EarbudBrand.SAMSUNG_BUDS -> {
-                appendLog("等待 Galaxy Buds 主动推送状态帧…")
+                val fam = _state.value.samsungFamily
+                val isSamsungDevice = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+                sendRaw(
+                    SamsungBudsCodec.buildManagerInfo(isSamsungPhone = isSamsungDevice, sdkInt = Build.VERSION.SDK_INT),
+                    "发送三星管理器握手 (${fam.label})",
+                )
+                delay(120)
+                sendRaw(SamsungBudsCodec.buildRequestVersion(fam), null)
             }
             EarbudBrand.XIAOMI_REDMI -> {
                 appendLog("已建立小米/Redmi SPP 通道（部分新款若需鉴权请关闭小米耳机App）")
@@ -540,10 +566,30 @@ internal class EarbudControllerManager(context: Context) {
                     EarbudBrand.SAMSUNG_BUDS -> {
                         val (frames, rem) = SamsungBudsCodec.parseFrames(merged)
                         accum = rem
+                        val fam = _state.value.samsungFamily
                         for (f in frames) {
-                            SamsungBudsCodec.parseBatteryFromFrame(f)?.let { bat ->
-                                _state.update { it.copy(battery = bat) }
-                                appendLog("三星电量 L:${bat.left ?: "-"} R:${bat.right ?: "-"} 盒:${bat.caseLevel ?: "-"}")
+                            SamsungBudsCodec.parseLongVersion(f)?.let { fw ->
+                                _state.update { it.copy(samsungFirmware = fw) }
+                                appendLog("三星固件: $fw")
+                            }
+                            SamsungBudsCodec.parseStatusSnapshot(f, fam)?.let { snap ->
+                                _state.update { cur ->
+                                    cur.copy(
+                                        battery = snap.battery ?: cur.battery,
+                                        ancMode = snap.ancMode ?: cur.ancMode,
+                                        samsungEq = snap.eqPreset ?: cur.samsungEq,
+                                        samsungWearPause = snap.wearPause ?: cur.samsungWearPause,
+                                        samsungSpatialAudio = snap.spatialAudio ?: cur.samsungSpatialAudio,
+                                        samsungAdaptiveVolume = snap.adaptiveVolume ?: cur.samsungAdaptiveVolume,
+                                        samsungSirenDetect = snap.sirenDetect ?: cur.samsungSirenDetect,
+                                    )
+                                }
+                                snap.battery?.let { bat ->
+                                    appendLog("三星电量 L:${bat.left ?: "-"} R:${bat.right ?: "-"} 盒:${bat.caseLevel ?: "-"}")
+                                }
+                                snap.ancMode?.let { mode ->
+                                    appendLog("三星降噪同步: ${mode.label}")
+                                }
                             }
                         }
                     }
@@ -699,16 +745,17 @@ internal class EarbudControllerManager(context: Context) {
         runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(cb) }
     }
 
-    private fun ensureConnectedOrReconnect(): Boolean {
+    private fun ensureConnectedOrReconnect(onReady: (() -> Unit)? = null): Boolean {
         if (rfcommOut != null && _state.value.protocolConnected) return true
+        pendingAfterConnect = onReady
         appendLog("协议通道未连接，正在自动尝试重新握手…")
-        _state.update { it.copy(statusText = "控制通道未连接，正在尝试重新握手…") }
+        _state.update { it.copy(statusText = "控制通道未连接，正在自动重新握手…") }
         connectSelected()
         return false
     }
 
     fun setAncMode(mode: EarbudAncMode) {
-        if (!ensureConnectedOrReconnect()) return
+        if (!ensureConnectedOrReconnect { setAncMode(mode) }) return
         val brand = _state.value.activeBrand
         scope.launch {
             val ok = when (brand) {
@@ -809,7 +856,7 @@ internal class EarbudControllerManager(context: Context) {
     }
 
     fun setSamsungEq(preset: SamsungEqPreset) {
-        if (!ensureConnectedOrReconnect()) return
+        if (!ensureConnectedOrReconnect { setSamsungEq(preset) }) return
         scope.launch {
             if (sendRaw(SamsungBudsCodec.buildSetEqualizer(preset), "三星原生 EQ: ${preset.label}")) {
                 _state.update { it.copy(samsungEq = preset) }
@@ -818,11 +865,59 @@ internal class EarbudControllerManager(context: Context) {
     }
 
     fun toggleSamsungHardwareRing() {
-        if (!ensureConnectedOrReconnect()) return
+        if (!ensureConnectedOrReconnect { toggleSamsungHardwareRing() }) return
         val next = !_state.value.samsungHardwareRing
+        val fam = _state.value.samsungFamily
+        val allowWhileWearing = fam == SamsungModelFamily.BUDS2_SERIES ||
+            fam == SamsungModelFamily.BUDS3_SERIES ||
+            fam == SamsungModelFamily.BUDS4_SERIES
         scope.launch {
-            if (sendRaw(SamsungBudsCodec.buildFindMyEarbuds(next), if (next) "三星原生查找响铃开启" else "三星原生查找响铃关闭")) {
+            val sent = sendRaw(
+                SamsungBudsCodec.buildFindMyEarbuds(next, allowWhileWearing = allowWhileWearing),
+                if (next) "三星原生查找响铃开启" else "三星原生查找响铃关闭",
+            )
+            if (next && allowWhileWearing) {
+                delay(80)
+                sendRaw(SamsungBudsCodec.buildFindMyEarbuds(true, allowWhileWearing = false), null)
+            }
+            if (sent) {
                 _state.update { it.copy(samsungHardwareRing = next) }
+            }
+        }
+    }
+
+    fun setSamsungSpatialAudio(enabled: Boolean) {
+        if (!ensureConnectedOrReconnect { setSamsungSpatialAudio(enabled) }) return
+        scope.launch {
+            if (sendRaw(SamsungBudsCodec.buildSetSpatialAudio(enabled, headTracking = enabled), "三星 360 空间音频: ${if (enabled) "开" else "关"}")) {
+                _state.update { it.copy(samsungSpatialAudio = enabled) }
+            }
+        }
+    }
+
+    fun setSamsungAdaptiveVolume(enabled: Boolean) {
+        if (!ensureConnectedOrReconnect { setSamsungAdaptiveVolume(enabled) }) return
+        scope.launch {
+            if (sendRaw(SamsungBudsCodec.buildSetAdaptiveVolume(enabled), "三星自适应音量: ${if (enabled) "开" else "关"}")) {
+                _state.update { it.copy(samsungAdaptiveVolume = enabled) }
+            }
+        }
+    }
+
+    fun setSamsungSirenDetect(enabled: Boolean) {
+        if (!ensureConnectedOrReconnect { setSamsungSirenDetect(enabled) }) return
+        scope.launch {
+            if (sendRaw(SamsungBudsCodec.buildSetSirenDetect(enabled), "三星警笛/人声检测: ${if (enabled) "开" else "关"}")) {
+                _state.update { it.copy(samsungSirenDetect = enabled) }
+            }
+        }
+    }
+
+    fun setSamsungWearPause(enabled: Boolean) {
+        if (!ensureConnectedOrReconnect { setSamsungWearPause(enabled) }) return
+        scope.launch {
+            if (sendRaw(SamsungBudsCodec.buildSetWearPause(enabled), "三星摘下自动暂停: ${if (enabled) "开" else "关"}")) {
+                _state.update { it.copy(samsungWearPause = enabled) }
             }
         }
     }

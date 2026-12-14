@@ -146,6 +146,7 @@ import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavHostState
 import com.cloudwrist.music.data.*
+import com.cloudwrist.music.playback.PlaybackExtrasHost
 import com.cloudwrist.music.playback.PlayerConnection
 import com.cloudwrist.music.remote.CloudSessionBridge
 import com.cloudwrist.music.remote.HandoffPayload
@@ -398,6 +399,7 @@ fun CloudMusicApp(
     val likedSongIds by netEaseDirect.likedSongIds.collectAsStateWithLifecycle()
     val sleepTimerState by playerConnection.sleepTimerState.collectAsStateWithLifecycle()
     val eqPreset by playerConnection.eqPreset.collectAsStateWithLifecycle()
+    val btAutoResume by PlaybackExtrasHost.btAutoResume.collectAsStateWithLifecycle()
     val customEqBands by playerConnection.customEqBands.collectAsStateWithLifecycle()
     val playbackSpeed by playerConnection.playbackSpeed.collectAsStateWithLifecycle()
     val isHeartbeatActive by playerConnection.isHeartbeatActive.collectAsStateWithLifecycle()
@@ -460,6 +462,8 @@ fun CloudMusicApp(
     var lyricCentered by remember { mutableStateOf(preferences.getBoolean("lyric_centered_v2", true)) }
     var lyricSimplify by remember { mutableStateOf(preferences.getBoolean("lyric_simplify", true)) }
     var lyricOffset by remember { mutableIntStateOf(preferences.getInt("lyric_offset_v2", 120).coerceIn(-1_000, 1_000)) }
+    val songLyricOffsetPrefs = remember { context.getSharedPreferences("song_lyric_offsets", Context.MODE_PRIVATE) }
+    var songLyricOffsetNonce by remember { mutableIntStateOf(0) }
     var hideStartupDisclaimer by remember { mutableStateOf(preferences.getBoolean("hide_startup_disclaimer", false)) }
     var showStartupDisclaimer by remember { mutableStateOf(!hideStartupDisclaimer) }
     val localTrackUri = remember(local.mediaId, activeSong?.contentUri) {
@@ -527,7 +531,7 @@ fun CloudMusicApp(
             }
         }
         while (needsPosition && local.playing && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
-            delay(if (reduced) 1_500 else if (homePage == 2) 250 else if (playerOverlay == PlayerOverlay.PROGRESS) 250 else 1_000)
+            delay(if (reduced) 1_500 else if (homePage == 2 || playerOverlay == PlayerOverlay.PROGRESS) 250 else if (homePage == 1) 350 else 1_000)
             playerConnection.refresh()
         }
     }
@@ -774,7 +778,10 @@ fun CloudMusicApp(
                             HomePager(
                                 localTitle, localArtist, artwork, local.playing, localPosition, local.durationMs,
                                 songs, loading, error ?: local.error, local.mediaId, permissionGranted,
-                                effectiveLyric, lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify, lyricOffset,
+                                effectiveLyric, lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify,
+                                remember(title, artist, lyricOffset, songLyricOffsetNonce) {
+                                    songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000)
+                                },
                                 playerConnection::toggle, playerConnection::previous, playerConnection::next, playerConnection::seekTo,
                                 local.shuffle, playerConnection::setShuffle, false, remote,
                                 requestPermission, { scope.launch { reload() } }, { song ->
@@ -794,6 +801,16 @@ fun CloudMusicApp(
                                 { playerOverlay = PlayerOverlay.PLAYBACK_OPTIONS },
                                 onToggleSource = { libraryNetEaseMode = !libraryNetEaseMode },
                                 onRetryLyrics = { lyricRetryNonce++ },
+                                onAdjustSongLyricOffset = { nextOffset ->
+                                    val clamped = nextOffset.coerceIn(-10_000, 10_000)
+                                    songLyricOffsetPrefs.edit().putInt("${title}_${artist}", clamped).apply()
+                                    songLyricOffsetNonce++
+                                },
+                                onToggleTranslation = {
+                                    val next = customization.copy(showTranslation = !customization.showTranslation)
+                                    customization = next
+                                    next.save(preferences)
+                                },
                                 localSourceBadge = localBadge,
                                 netEaseLoggedIn = netEaseAccount != null,
                                 playbackError = local.error,
@@ -861,7 +878,10 @@ fun CloudMusicApp(
                                 HomePager(
                                     remote.title, remote.artist, remote.artwork, remote.playing, remotePosition, remote.durationMs,
                                     songs, loading, error, local.mediaId, permissionGranted,
-                                    effectiveLyric, lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify, lyricOffset,
+                                    effectiveLyric, lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify,
+                                remember(title, artist, lyricOffset, songLyricOffsetNonce) {
+                                    songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000)
+                                },
                                     CloudSessionBridge::toggle, CloudSessionBridge::previous, CloudSessionBridge::next, CloudSessionBridge::seekTo,
                                     false, {}, true, remote, requestPermission, { scope.launch { reload() } }, { song ->
                                         playerConnection.play(song, songs)
@@ -880,6 +900,16 @@ fun CloudMusicApp(
                                         navController.popBackStack("home", false)
                                     },
                                     onRetryLyrics = { lyricRetryNonce++ },
+                                onAdjustSongLyricOffset = { nextOffset ->
+                                    val clamped = nextOffset.coerceIn(-10_000, 10_000)
+                                    songLyricOffsetPrefs.edit().putInt("${title}_${artist}", clamped).apply()
+                                    songLyricOffsetNonce++
+                                },
+                                onToggleTranslation = {
+                                    val next = customization.copy(showTranslation = !customization.showTranslation)
+                                    customization = next
+                                    next.save(preferences)
+                                },
                                     netEaseLoggedIn = netEaseAccount != null,
                                     artworkKey = "${remote.title}|${remote.artist}",
                                 )
@@ -1493,7 +1523,7 @@ fun CloudMusicApp(
                                                             if (ok) "已接力到 ${peer.deviceName}" else "接力失败，请确认同一 Wi-Fi",
                                                             Toast.LENGTH_SHORT,
                                                         ).show()
-                                                        if (ok && !isRemote) playerConnection.toggle()
+                                                        if (ok && !isRemote && local.playing) playerConnection.toggle()
                                                     }
                                                 }) else null,
                                                 onToggleWordSynced = {
@@ -1676,6 +1706,10 @@ fun CloudMusicApp(
                                                 onSelectSpeed = { speed ->
                                                     playerConnection.setPlaybackSpeed(speed)
                                                 },
+                                                btAutoResume = btAutoResume,
+                                                onToggleBtAutoResume = { enabled ->
+                                                    PlaybackExtrasHost.setBtAutoResume(enabled)
+                                                },
                                             )
                                         }
                                         PlayerOverlay.LYRIC_POSTER -> {
@@ -1727,6 +1761,15 @@ fun CloudMusicApp(
                             title = title,
                             activeLyricLine = activeLyricText,
                             isPlaying = if (isRemote) remote.playing else local.playing,
+                            onTogglePlay = {
+                                if (isRemote) CloudSessionBridge.toggle() else playerConnection.toggle()
+                            },
+                            onPrev = {
+                                if (isRemote) CloudSessionBridge.previous() else playerConnection.previous()
+                            },
+                            onNext = {
+                                if (isRemote) CloudSessionBridge.next() else playerConnection.next()
+                            },
                             onExit = { aodMinimalMode = false },
                         )
                     }
@@ -3206,6 +3249,8 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                      volume: MusicVolume, controlsActive: Boolean, canSeek: Boolean, openOptions: () -> Unit,
                      onToggleSource: () -> Unit,
                      onRetryLyrics: () -> Unit = {},
+                     onAdjustSongLyricOffset: ((Int) -> Unit)? = null,
+                     onToggleTranslation: (() -> Unit)? = null,
                      localSourceBadge: String? = null,
                      netEaseLoggedIn: Boolean = false,
                      playbackError: String? = null,
@@ -3341,6 +3386,8 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                             onTogglePlay = toggle,
                             immersive = lyricsImmersive,
                             onImmersiveChange = { lyricsImmersive = it },
+                            onAdjustLyricOffset = onAdjustSongLyricOffset,
+                            onToggleTranslation = onToggleTranslation,
                         )
                     }
                 }

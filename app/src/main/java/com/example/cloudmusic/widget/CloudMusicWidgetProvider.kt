@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.widget.RemoteViews
@@ -54,11 +55,13 @@ class CloudMusicWidgetProvider : AppWidgetProvider() {
         }
 
         private fun buildGradientBackground(topColor: Int, bottomColor: Int): Bitmap {
-            val w = 360
-            val h = 180
+            val w = 480
+            val h = 220
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val radius = 44f
+
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, w.toFloat(), h.toFloat(),
@@ -66,13 +69,31 @@ class CloudMusicWidgetProvider : AppWidgetProvider() {
                     Shader.TileMode.CLAMP,
                 )
             }
-            canvas.drawRoundRect(rect, 34f, 34f, fillPaint)
+            canvas.drawRoundRect(rect, radius, radius, fillPaint)
+
+            // Soft top-left ambient glow
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    w * 0.18f, h * 0.15f, w * 0.55f,
+                    Color.argb(42, 255, 255, 255),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRoundRect(rect, radius, radius, glowPaint)
+
+            // Subtle frosted glass border
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 2f
-                color = Color.argb(46, 255, 255, 255)
+                shader = LinearGradient(
+                    0f, 0f, 0f, h.toFloat(),
+                    Color.argb(68, 255, 255, 255),
+                    Color.argb(20, 255, 255, 255),
+                    Shader.TileMode.CLAMP,
+                )
             }
-            canvas.drawRoundRect(RectF(1f, 1f, w - 1f, h - 1f), 34f, 34f, borderPaint)
+            canvas.drawRoundRect(RectF(1f, 1f, w - 1f, h - 1f), radius, radius, borderPaint)
             return bmp
         }
 
@@ -83,7 +104,10 @@ class CloudMusicWidgetProvider : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_cloud_music)
             views.setTextViewText(R.id.widget_title, snapshot.title)
             views.setTextViewText(R.id.widget_artist, snapshot.artist)
-            views.setTextViewText(R.id.widget_play_pause, if (snapshot.isPlaying) "⏸" else "▶")
+            views.setImageViewResource(
+                R.id.widget_play_pause,
+                if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+            )
 
             val coverBmp = WidgetStateStore.loadCoverBitmap(context)
             if (coverBmp != null) {

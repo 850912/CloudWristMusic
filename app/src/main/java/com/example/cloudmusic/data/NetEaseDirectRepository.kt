@@ -1332,6 +1332,34 @@ class NetEaseDirectRepository(context: Context) {
 
     private val resolvedUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
+    fun invalidateTrackUrl(songId: Long) {
+        val prefix = "$songId:"
+        resolvedUrlCache.keys.filter { it.startsWith(prefix) }.forEach { resolvedUrlCache.remove(it) }
+    }
+
+    suspend fun subscribePlaylist(playlistId: Long, subscribe: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (playlistId <= 0L || musicU() == null) return@withContext false
+        val path = if (subscribe) "/api/playlist/subscribe" else "/api/playlist/unsubscribe"
+        val res = postEapi(
+            apiPath = path,
+            payload = JSONObject().put("id", playlistId),
+        )
+        res?.json?.optInt("code", -1) == 200
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: Long, songId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (playlistId <= 0L || songId <= 0L || musicU() == null) return@withContext false
+        val res = postEapi(
+            apiPath = "/api/playlist/manipulate/tracks",
+            payload = JSONObject()
+                .put("op", "add")
+                .put("pid", playlistId)
+                .put("trackIds", "[$songId]"),
+        )
+        val code = res?.json?.optInt("code", -1) ?: -1
+        code == 200 || code == 502
+    }
+
     suspend fun prefetchTrackUrl(
         songId: Long,
         preferred: NetEaseQuality = _quality.value,

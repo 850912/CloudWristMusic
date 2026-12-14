@@ -293,12 +293,56 @@ internal fun EarbudControllerPage() {
             item {
                 ToggleRow(
                     title = "三星原生固件查找响铃",
-                    subtitle = "调用 Galaxy Buds 内置高音鸣响",
+                    subtitle = "支持 Buds2/3/4 佩戴中响铃 · ${uiState.samsungFamily.label}",
                     checked = uiState.samsungHardwareRing,
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                     click = { manager.toggleSamsungHardwareRing() },
                 )
+            }
+            if (uiState.samsungFamily == SamsungModelFamily.BUDS3_SERIES ||
+                uiState.samsungFamily == SamsungModelFamily.BUDS4_SERIES
+            ) {
+                item {
+                    ToggleRow(
+                        title = "360 空间音频与头部追踪",
+                        subtitle = if (uiState.samsungFirmware.isNotBlank()) "固件 ${uiState.samsungFirmware}" else "沉浸环绕声场",
+                        checked = uiState.samsungSpatialAudio,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                        click = { manager.setSamsungSpatialAudio(!uiState.samsungSpatialAudio) },
+                    )
+                }
+                item {
+                    ToggleRow(
+                        title = "自适应音量调节",
+                        subtitle = "根据周围环境噪音自动调整音量",
+                        checked = uiState.samsungAdaptiveVolume,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                        click = { manager.setSamsungAdaptiveVolume(!uiState.samsungAdaptiveVolume) },
+                    )
+                }
+                item {
+                    ToggleRow(
+                        title = "警笛 / 紧急声响检测",
+                        subtitle = "识别警笛自动切换环境声",
+                        checked = uiState.samsungSirenDetect,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                        click = { manager.setSamsungSirenDetect(!uiState.samsungSirenDetect) },
+                    )
+                }
+                item {
+                    ToggleRow(
+                        title = "摘下耳机自动暂停",
+                        subtitle = "入耳佩戴状态联动控制",
+                        checked = uiState.samsungWearPause,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                        click = { manager.setSamsungWearPause(!uiState.samsungWearPause) },
+                    )
+                }
             }
         }
 

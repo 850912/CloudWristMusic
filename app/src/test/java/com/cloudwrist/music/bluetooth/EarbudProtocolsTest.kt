@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 class EarbudProtocolsTest {
 
@@ -183,5 +184,28 @@ class EarbudProtocolsTest {
         val mi = XiaomiBudsCodec.buildSetAncMode(EarbudAncMode.ANC)
         assertEquals(0xFE.toByte(), mi[0])
         assertEquals(0xEF.toByte(), mi.last())
+    }
+
+    @Test
+    fun samsungBuds3And4_detectAndEncodeCorrectNoiseControlMsgId() {
+        assertEquals(EarbudBrand.SAMSUNG_BUDS, EarbudBrandDetector.detect("Galaxy Buds3 Pro"))
+        assertEquals(EarbudBrand.SAMSUNG_BUDS, EarbudBrandDetector.detect("Galaxy Buds4 Pro"))
+        assertEquals(EarbudBrand.SAMSUNG_BUDS, EarbudBrandDetector.detect("Renamed", listOf(UUID.fromString("d908aab5-7a90-4cbe-8641-86a553db0168"))))
+        assertEquals(SamsungModelFamily.BUDS3_SERIES, SamsungBudsCodec.detectFamily("Galaxy Buds3 Pro"))
+        assertEquals(SamsungModelFamily.BUDS4_SERIES, SamsungBudsCodec.detectFamily("Galaxy Buds4 Pro"))
+
+        val ancFrame = SamsungBudsCodec.buildSetNoiseControl(EarbudAncMode.ANC)
+        val (parsed, _) = SamsungBudsCodec.parseFrames(ancFrame)
+        assertEquals(1, parsed.size)
+        assertEquals(0x78, parsed[0].msgId)
+        assertEquals(1, parsed[0].payload[0].toInt())
+
+        val ack = SamsungBudsCodec.encodeFrame(
+            SamsungBudsCodec.MSG_UNIVERSAL_ACK,
+            byteArrayOf(SamsungBudsCodec.MSG_SET_NOISE_CONTROL.toByte(), 3),
+        )
+        val (ackFrames, _) = SamsungBudsCodec.parseFrames(ack)
+        val snap = SamsungBudsCodec.parseStatusSnapshot(ackFrames[0], SamsungModelFamily.BUDS4_SERIES)
+        assertEquals(EarbudAncMode.ADAPTIVE, snap?.ancMode)
     }
 }

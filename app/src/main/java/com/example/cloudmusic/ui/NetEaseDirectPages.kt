@@ -1188,6 +1188,9 @@ internal fun NetEaseTrackListPage(
     var hasMore by remember(title, loadMore) { mutableStateOf(loadMore != null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var expectedTotal by remember { mutableIntStateOf(0) }
+    var addToPlaylistTarget by remember { mutableStateOf<NetEaseTrack?>(null) }
+    var userPlaylists by remember { mutableStateOf<List<NetEasePlaylist>>(emptyList()) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(title) {
         loading = true
@@ -1299,6 +1302,25 @@ internal fun NetEaseTrackListPage(
                         }
                         Spacer(Modifier.width(4.dp))
                     }
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable {
+                                haptics.tap()
+                                addToPlaylistTarget = track
+                                if (userPlaylists.isEmpty()) {
+                                    scope.launch {
+                                        userPlaylists = runCatching { repository.fetchPlaylists() }.getOrDefault(emptyList())
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.LibraryAdd, "添加到歌单", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(4.dp))
                     TrackDownloadAction(
                         status = dlStatus,
                         playing = current,
@@ -1342,6 +1364,85 @@ internal fun NetEaseTrackListPage(
                             } else {
                                 Text("加载更多歌曲", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val targetTrack = addToPlaylistTarget
+    if (targetTrack != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f))
+                .clickable { addToPlaylistTarget = null }
+                .padding(16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable(enabled = false) {}
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "收藏到歌单",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    targetTrack.title,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (userPlaylists.isEmpty()) {
+                    Text(
+                        "正在读取歌单…",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else {
+                    userPlaylists.take(6).forEach { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .clickable {
+                                    addToPlaylistTarget = null
+                                    scope.launch {
+                                        val ok = repository.addTrackToPlaylist(pl.id, targetTrack.id)
+                                        Toast.makeText(
+                                            ctx,
+                                            if (ok) "已加入「${pl.name}」" else "加入歌单失败，请检查权限",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                pl.name,
+                                fontSize = 12.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${pl.trackCount}首",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }

@@ -240,6 +240,8 @@ internal fun AppleLyricsPage(
     onTogglePlay: (() -> Unit)? = null,
     immersive: Boolean = false,
     onImmersiveChange: (Boolean) -> Unit = {},
+    onAdjustLyricOffset: ((Int) -> Unit)? = null,
+    onToggleTranslation: (() -> Unit)? = null,
 ) {
     val haptics = rememberWatchHaptics()
     val isPhoneForBars = LocalIsPhone.current
@@ -915,7 +917,7 @@ internal fun AppleLyricsPage(
             )
         }
 
-        // Floating M3E "回到当前" pill when scrolled away
+        // Floating M3E "回到当前" + per-song lyric offset & translation toggle when scrolled away
         AnimatedVisibility(
             visible = !following && synced,
             enter = fadeIn(tween(200)) +
@@ -924,22 +926,95 @@ internal fun AppleLyricsPage(
                 scaleOut(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.84f),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (isPhone) 90.dp else 12.dp),
         ) {
-            FilledTonalButton(
-                onClick = {
-                    haptics.tap()
-                    following = true
-                },
-                modifier = Modifier.height(36.dp),
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Rounded.MyLocation, null, Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("回到当前", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                if (onAdjustLyricOffset != null || onToggleTranslation != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (onAdjustLyricOffset != null) {
+                            Text(
+                                "-0.5s",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptics.tap()
+                                        onAdjustLyricOffset(lyricOffset - 500)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            )
+                            Text(
+                                if (lyricOffset == 0) "原速" else "%+.1fs".format(lyricOffset / 1000f),
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptics.tap()
+                                        onAdjustLyricOffset(0)
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                            )
+                            Text(
+                                "+0.5s",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptics.tap()
+                                        onAdjustLyricOffset(lyricOffset + 500)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            )
+                        }
+                        if (onToggleTranslation != null) {
+                            val transOn = LocalUiCustomization.current.showTranslation
+                            Text(
+                                if (transOn) "译·开" else "译·关",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (transOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .clickable {
+                                        haptics.tap()
+                                        onToggleTranslation()
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = {
+                        haptics.tap()
+                        following = true
+                    },
+                    modifier = Modifier.height(36.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.MyLocation, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("回到当前", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

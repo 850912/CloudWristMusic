@@ -1,6 +1,8 @@
 package com.cloudwrist.music.remote
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +101,7 @@ internal object PlaybackHandoffManager {
         onIncomingHandoff = onReceive
         if (started) return
         started = true
+        appContextRef = context.applicationContext
         selfIsPhone = isPhone
         val prefs = context.applicationContext.getSharedPreferences("handoff_prefs", Context.MODE_PRIVATE)
         selfDeviceId = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
@@ -201,6 +204,16 @@ internal object PlaybackHandoffManager {
                 }
             }
         }
+    }
+
+    private var appContextRef: Context? = null
+
+    private fun isWifiConnected(): Boolean {
+        val ctx = appContextRef ?: return true
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
     private suspend fun runUdpAnnouncer() {

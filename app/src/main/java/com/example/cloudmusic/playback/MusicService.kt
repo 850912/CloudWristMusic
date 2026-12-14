@@ -10,7 +10,15 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -358,6 +366,9 @@ class MusicService : MediaSessionService() {
     private val scrobbleTracker = ScrobbleSessionTracker()
     private val appStatsTracker = AppStatsSessionTracker()
     private val scrobbleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var errorRetryTrackKey: String = ""
+    private var errorRetryCount: Int = 0
+    private var btReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -365,7 +376,14 @@ class MusicService : MediaSessionService() {
         netEaseDownloadRepository = NetEaseDownloadRepository(this)
         statsRepository = ListeningStatsRepository(this)
         audioEffects = AudioEffectsManager(this)
-        PlaybackExtrasHost.syncInitial(audioEffects.currentPreset, audioEffects.currentSpeed, audioEffects.customBands)
+        PlaybackExtrasHost.syncInitial(
+            audioEffects.currentPreset,
+            audioEffects.currentSpeed,
+            audioEffects.customBands,
+            audioEffects.btAutoResume,
+        )
+        restoreQueueSnapshotIfNeeded()
+        registerBtAutoResumeReceiver()
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -389,6 +407,42 @@ class MusicService : MediaSessionService() {
                 scrobbleTracker.onIsPlayingChanged(isPlaying)
                 appStatsTracker.onIsPlayingChanged(isPlaying)
                 publishWidgetSnapshot(player)
+                if (!isPlaying) saveQueueSnapshot()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val track = netEaseQueue.getOrNull(netEaseIndex)
+                val extTrack = externalQueue.getOrNull(externalIndex)
+                val resumePos = player.currentPosition.coerceAtLeast(0L)
+                if (track != null) {
+                    val key = "ne:${track.id}"
+                    if (errorRetryTrackKey != key) {
+                        errorRetryTrackKey = key
+                        errorRetryCount = 0
+                    }
+                    if (errorRetryCount < 2) {
+                        errorRetryCount++
+                        netEaseRepository.invalidateTrackUrl(track.id)
+                        NetEasePlaybackHost.updateError("链接已刷新，正在断点续播…")
+                        resolveAndPlayCurrent(seekToMs = resumePos)
+                        return
+                    }
+                    NetEasePlaybackHost.updateError("「${track.title}」播放失败，已跳过")
+                    if (netEaseQueue.size > 1) stepNetEase(1)
+                } else if (extTrack != null) {
+                    val key = "ext:${extTrack.id}"
+                    if (errorRetryTrackKey != key) {
+                        errorRetryTrackKey = key
+                        errorRetryCount = 0
+                    }
+                    if (errorRetryCount < 1) {
+                        errorRetryCount++
+                        resolveAndPlayCurrentExternal(seekToMs = resumePos)
+                        return
+                    }
+                    ExternalPlaybackHost.updateError("「${extTrack.title}」音源异常，已跳过")
+                    if (externalQueue.size > 1) stepExternal(1)
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -717,7 +771,98 @@ class MusicService : MediaSessionService() {
         exoPlayer?.setPlaybackSpeed(safe)
     }
 
-    private fun resolveAndPlayCurrent() {
+    internal fun applyBtAutoResume(enabled: Boolean) {
+        audioEffects.setBtAutoResume(enabled)
+    }
+
+    private fun registerBtAutoResumeReceiver() {
+        if (btReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) return
+                val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                if (state == BluetoothProfile.STATE_CONNECTED && audioEffects.btAutoResume) {
+                    val p = exoPlayer ?: return
+                    if (!p.isPlaying && (p.mediaItemCount > 0 || netEaseQueue.isNotEmpty())) {
+                        if (p.mediaItemCount == 0 && netEaseQueue.isNotEmpty()) {
+                            resolveAndPlayCurrent()
+                        } else {
+                            p.play()
+                        }
+                    }
+                }
+            }
+        }
+        btReceiver = receiver
+        runCatching {
+            registerReceiver(receiver, IntentFilter(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED))
+        }
+    }
+
+    private fun saveQueueSnapshot() {
+        val queue = netEaseQueue
+        if (queue.isEmpty()) return
+        val idx = netEaseIndex.coerceIn(0, queue.lastIndex)
+        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val snapshotTracks = queue.take(60)
+        scrobbleScope.launch {
+            runCatching {
+                val arr = JSONArray()
+                for (t in snapshotTracks) {
+                    arr.put(
+                        JSONObject()
+                            .put("id", t.id)
+                            .put("title", t.title)
+                            .put("artist", t.artist)
+                            .put("album", t.album)
+                            .put("durationMs", t.durationMs)
+                            .put("coverUrl", t.coverUrl),
+                    )
+                }
+                val root = JSONObject()
+                    .put("index", idx.coerceIn(0, (snapshotTracks.size - 1).coerceAtLeast(0)))
+                    .put("positionMs", pos)
+                    .put("heartbeat", NetEasePlaybackHost.heartbeatActive.value)
+                    .put("tracks", arr)
+                File(filesDir, "playback_queue_snapshot.json").writeText(root.toString())
+            }
+        }
+    }
+
+    private fun restoreQueueSnapshotIfNeeded() {
+        if (netEaseQueue.isNotEmpty()) return
+        runCatching {
+            val file = File(filesDir, "playback_queue_snapshot.json")
+            if (!file.exists()) return
+            val root = JSONObject(file.readText())
+            val arr = root.optJSONArray("tracks") ?: return
+            val restored = mutableListOf<NetEaseTrack>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optLong("id", 0L)
+                val title = o.optString("title")
+                if (id <= 0L || title.isBlank()) continue
+                restored += NetEaseTrack(
+                    id = id,
+                    title = title,
+                    artist = o.optString("artist"),
+                    album = o.optString("album"),
+                    durationMs = o.optLong("durationMs", 0L),
+                    coverUrl = o.optString("coverUrl"),
+                )
+            }
+            if (restored.isNotEmpty()) {
+                netEaseQueue = restored
+                netEaseIndex = root.optInt("index", 0).coerceIn(0, restored.lastIndex)
+                val hb = root.optBoolean("heartbeat", false)
+                NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+                NetEasePlaybackHost.updateCurrent(netEaseQueue[netEaseIndex])
+                NetEasePlaybackHost.updateHeartbeatActive(hb)
+            }
+        }
+    }
+
+    private fun resolveAndPlayCurrent(seekToMs: Long = 0L) {
         val player = exoPlayer ?: return
         val track = netEaseQueue.getOrNull(netEaseIndex) ?: return
         resolveJob?.cancel()
@@ -753,9 +898,11 @@ class MusicService : MediaSessionService() {
                 .setMediaMetadata(metadata)
                 .build()
             player.setMediaItem(item)
+            if (seekToMs > 0L) player.seekTo(seekToMs)
             NetEasePlaybackHost.updateLoading(null)
             player.prepare()
             player.play()
+            saveQueueSnapshot()
             scheduleNextNetEasePrefetch(track.durationMs)
         }
     }
@@ -834,7 +981,7 @@ class MusicService : MediaSessionService() {
         return true
     }
 
-    private fun resolveAndPlayCurrentExternal() {
+    private fun resolveAndPlayCurrentExternal(seekToMs: Long = 0L) {
         val player = exoPlayer ?: return
         val track = externalQueue.getOrNull(externalIndex) ?: return
         resolveJob?.cancel()
@@ -866,6 +1013,7 @@ class MusicService : MediaSessionService() {
                 .setMediaMetadata(metadata)
                 .build()
             player.setMediaItem(item)
+            if (seekToMs > 0L) player.seekTo(seekToMs)
             ExternalPlaybackHost.updateLoading(null)
             player.prepare()
             player.play()
@@ -932,6 +1080,9 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        saveQueueSnapshot()
+        btReceiver?.let { runCatching { unregisterReceiver(it) } }
+        btReceiver = null
         dispatchScrobble(scrobbleTracker.flush(completed = false))
         dispatchAppStats(appStatsTracker.flush())
         NetEasePlaybackHost.detach(this)

@@ -196,6 +196,8 @@ internal fun AudioEffectsPage(
     onSelectPreset: (EqPreset) -> Unit,
     onAdjustCustomBand: (Int, Float) -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    btAutoResume: Boolean = false,
+    onToggleBtAutoResume: ((Boolean) -> Unit)? = null,
 ) {
     val bandLabels = listOf("60Hz 低音", "230Hz 中低", "910Hz 人声", "3.6kHz 清晰", "14kHz 高音")
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -335,6 +337,39 @@ internal fun AudioEffectsPage(
                         ) {
                             Icon(Icons.Rounded.Add, "提升频段", Modifier.size(15.dp), tint = Color.White)
                         }
+                    }
+                }
+            }
+        }
+        if (onToggleBtAutoResume != null) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .clickable { onToggleBtAutoResume(!btAutoResume) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("连上蓝牙耳机自动续播", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text("A2DP 音频通道连接后自动恢复播放", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (btAutoResume) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            if (btAutoResume) "已开启" else "已关闭",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (btAutoResume) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.78f),
+                        )
                     }
                 }
             }

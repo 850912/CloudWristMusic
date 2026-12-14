@@ -76,6 +76,9 @@ internal object PlaybackExtrasHost {
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
 
+    private val _btAutoResume = MutableStateFlow(false)
+    val btAutoResume: StateFlow<Boolean> = _btAutoResume.asStateFlow()
+
     fun attach(target: MusicService) {
         service = target
     }
@@ -116,14 +119,20 @@ internal object PlaybackExtrasHost {
         service?.applyPlaybackSpeed(clamped)
     }
 
+    fun setBtAutoResume(enabled: Boolean) {
+        _btAutoResume.value = enabled
+        service?.applyBtAutoResume(enabled)
+    }
+
     internal fun updateSleepTimer(state: SleepTimerState) {
         _sleepTimer.value = state
     }
 
-    internal fun syncInitial(preset: EqPreset, speed: Float, customBands: List<Float>) {
+    internal fun syncInitial(preset: EqPreset, speed: Float, customBands: List<Float>, btAutoResume: Boolean) {
         _eqPreset.value = preset
         _playbackSpeed.value = speed
         _customEqBands.value = customBands
+        _btAutoResume.value = btAutoResume
     }
 }
 
@@ -139,6 +148,14 @@ internal class AudioEffectsManager(context: Context) {
 
     var currentSpeed: Float = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
         private set
+
+    var btAutoResume: Boolean = prefs.getBoolean("bt_auto_resume", false)
+        private set
+
+    fun setBtAutoResume(enabled: Boolean) {
+        btAutoResume = enabled
+        prefs.edit().putBoolean("bt_auto_resume", enabled).apply()
+    }
 
     var customBands: List<Float> = (0..4).map { idx ->
         val def = EqPreset.CUSTOM.bandGainsDb[idx]

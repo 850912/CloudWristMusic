@@ -2,6 +2,8 @@ package com.cloudwrist.music.ui
 
 import android.graphics.Matrix
 import android.os.SystemClock
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloudwrist.music.playback.PlaybackExtrasHost
 import kotlinx.coroutines.delay
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -194,28 +196,30 @@ internal fun rememberSmoothPlaybackPosition(
     reduced: Boolean,
 ): State<Long> {
     val safeDuration = durationMs.coerceAtLeast(0L)
+    val speed by PlaybackExtrasHost.playbackSpeed.collectAsStateWithLifecycle()
     val smoothMs = remember { mutableLongStateOf(reportedPosition.value.coerceAtLeast(0L)) }
     var anchorPosMs by remember { mutableLongStateOf(reportedPosition.value.coerceAtLeast(0L)) }
     var anchorRealtimeMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
 
-    LaunchedEffect(reportedPosition.value, playing, safeDuration) {
+    LaunchedEffect(reportedPosition.value, playing, safeDuration, speed) {
         val reported = reportedPosition.value.coerceIn(0L, if (safeDuration > 0L) safeDuration else Long.MAX_VALUE)
         val now = SystemClock.elapsedRealtime()
-        val predicted = if (playing) anchorPosMs + (now - anchorRealtimeMs) else anchorPosMs
+        val elapsedScaled = ((now - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
+        val predicted = if (playing) anchorPosMs + elapsedScaled else anchorPosMs
         val drift = kotlin.math.abs(reported - predicted)
-        if (!playing || drift > 650L || reported == 0L) {
+        if (!playing || drift > 1_400L || reported == 0L) {
             anchorPosMs = reported
             anchorRealtimeMs = now
             smoothMs.longValue = reported
-        } else {
-            // Gently re-anchor without visual jump
-            anchorPosMs = ((predicted * 0.65) + (reported * 0.35)).toLong()
+        } else if (drift > 80L) {
+            // Smoothly converge toward player clock without visible jump
+            anchorPosMs = ((predicted * 0.80) + (reported * 0.20)).toLong()
             anchorRealtimeMs = now
         }
     }
 
     val isPhone = LocalIsPhone.current
-    LaunchedEffect(playing, reduced, safeDuration, isPhone) {
+    LaunchedEffect(playing, reduced, safeDuration, isPhone, speed) {
         if (!playing || reduced || safeDuration <= 0L) {
             smoothMs.longValue = reportedPosition.value.coerceIn(0L, if (safeDuration > 0L) safeDuration else Long.MAX_VALUE)
             return@LaunchedEffect
@@ -223,12 +227,12 @@ internal fun rememberSmoothPlaybackPosition(
         while (true) {
             if (isPhone) {
                 withFrameNanos {
-                    val elapsed = (SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L)
-                    smoothMs.longValue = (anchorPosMs + elapsed).coerceIn(0L, safeDuration)
+                    val elapsedScaled = ((SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
+                    smoothMs.longValue = (anchorPosMs + elapsedScaled).coerceIn(0L, safeDuration)
                 }
             } else {
-                val elapsed = (SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L)
-                smoothMs.longValue = (anchorPosMs + elapsed).coerceIn(0L, safeDuration)
+                val elapsedScaled = ((SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
+                smoothMs.longValue = (anchorPosMs + elapsedScaled).coerceIn(0L, safeDuration)
                 delay(33L)
             }
         }

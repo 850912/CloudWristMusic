@@ -1,6 +1,13 @@
 package com.cloudwrist.music.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +31,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -158,32 +166,81 @@ internal fun LocalLibraryGroupTabRow(
  * Displays only current clock time, song title, and current lyric line to minimize
  * pixel burn-in and battery consumption, with double-tap to exit.
  */
+private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 internal fun WatchAodPlaybackOverlay(
     title: String,
     activeLyricLine: String,
     isPlaying: Boolean,
+    onTogglePlay: () -> Unit = {},
+    onPrev: () -> Unit = {},
+    onNext: () -> Unit = {},
     onExit: () -> Unit,
 ) {
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        val window = context.findActivity()?.window
+        val prevBrightness = window?.attributes?.screenBrightness ?: -1f
+        if (window != null) {
+            val attrs = window.attributes
+            attrs.screenBrightness = 0.08f
+            window.attributes = attrs
+        }
+        onDispose {
+            if (window != null) {
+                val attrs = window.attributes
+                attrs.screenBrightness = prevBrightness
+                window.attributes = attrs
+            }
+        }
+    }
+
     var clockText by remember { mutableStateOf("") }
+    var shiftStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         while (true) {
             clockText = fmt.format(Date())
-            delay(15_000)
+            shiftStep = (shiftStep + 1) % 8
+            delay(45_000)
         }
     }
+    val pixelOffsets = remember {
+        listOf(0 to 0, 5 to -4, 7 to 3, 2 to 6, -5 to 4, -7 to -2, -3 to -6, 3 to 5)
+    }
+    val (shiftX, shiftY) = pixelOffsets[shiftStep]
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { onExit() })
+                detectTapGestures(
+                    onTap = { onTogglePlay() },
+                    onDoubleTap = { onExit() },
+                )
+            }
+            .pointerInput(Unit) {
+                var dragSum = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dragSum = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragSum += dragAmount },
+                    onDragEnd = {
+                        if (dragSum > 60f) onPrev()
+                        else if (dragSum < -60f) onNext()
+                    },
+                )
             }
             .padding(horizontal = 24.dp, vertical = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
+            modifier = Modifier.offset { IntOffset(shiftX, shiftY) },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -215,7 +272,7 @@ internal fun WatchAodPlaybackOverlay(
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = if (isPlaying) "息屏播放中 · 双击退出" else "已暂停 · 双击退出",
+                text = if (isPlaying) "单击暂停 · 滑动切歌 · 双击退出" else "已暂停 · 单击续播 · 双击退出",
                 fontSize = 9.sp,
                 color = Color.White.copy(alpha = 0.35f),
                 maxLines = 1,
