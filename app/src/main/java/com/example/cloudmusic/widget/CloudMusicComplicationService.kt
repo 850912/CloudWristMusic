@@ -9,6 +9,7 @@ import androidx.wear.watchface.complications.data.ComplicationData
 import androidx.wear.watchface.complications.data.ComplicationType
 import androidx.wear.watchface.complications.data.LongTextComplicationData
 import androidx.wear.watchface.complications.data.MonochromaticImage
+import androidx.wear.watchface.complications.data.PhotoImageComplicationData
 import androidx.wear.watchface.complications.data.PlainComplicationText
 import androidx.wear.watchface.complications.data.ShortTextComplicationData
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
@@ -19,9 +20,10 @@ import com.cloudwrist.music.R
 import com.cloudwrist.music.playback.WidgetStateStore
 
 /**
- * Wear OS Watch Face Complication provider for CloudWristMusic.
- * Displays the currently playing track title & playback status directly on any Wear OS watch face
- * slot (SHORT_TEXT or LONG_TEXT), launching the player on tap.
+ * Wear OS 5/6 Watch Face Complication provider for CloudWristMusic.
+ * - PHOTO_IMAGE: supplies the 450x450 Gaussian-blurred album cover or Monet fluid gradient
+ *   backdrop to the companion Wear OS WFF Watch Face (`CloudWristWatchFace`).
+ * - LONG_TEXT / SHORT_TEXT: supplies active track title, artist, play/pause icon, and tap-to-open.
  */
 class CloudMusicComplicationService : SuspendingComplicationDataSourceService() {
 
@@ -37,6 +39,13 @@ class CloudMusicComplicationService : SuspendingComplicationDataSourceService() 
     override fun getPreviewData(type: ComplicationType): ComplicationData? {
         val icon = MonochromaticImage.Builder(Icon.createWithResource(this, R.drawable.ic_widget_play)).build()
         return when (type) {
+            ComplicationType.PHOTO_IMAGE -> {
+                val bmp = WidgetStateStore.loadWatchFaceBackdrop(this)
+                PhotoImageComplicationData.Builder(
+                    photoImage = Icon.createWithBitmap(bmp),
+                    contentDescription = PlainComplicationText.Builder("云腕音乐封面背景").build(),
+                ).build()
+            }
             ComplicationType.SHORT_TEXT -> ShortTextComplicationData.Builder(
                 text = PlainComplicationText.Builder("云腕音乐").build(),
                 contentDescription = PlainComplicationText.Builder("云腕音乐播放状态").build(),
@@ -60,6 +69,13 @@ class CloudMusicComplicationService : SuspendingComplicationDataSourceService() 
         val tapAction = launchPendingIntent()
 
         return when (request.complicationType) {
+            ComplicationType.PHOTO_IMAGE -> {
+                val bmp = WidgetStateStore.loadWatchFaceBackdrop(this)
+                PhotoImageComplicationData.Builder(
+                    photoImage = Icon.createWithBitmap(bmp),
+                    contentDescription = PlainComplicationText.Builder("$title 封面背景").build(),
+                ).setTapAction(tapAction).build()
+            }
             ComplicationType.SHORT_TEXT -> ShortTextComplicationData.Builder(
                 text = PlainComplicationText.Builder(title.take(10)).build(),
                 contentDescription = PlainComplicationText.Builder("$title - $artist").build(),

@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "CloudWristMusic"
 include(":app")
+include(":watchface")

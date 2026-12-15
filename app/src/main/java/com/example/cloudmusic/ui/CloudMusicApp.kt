@@ -613,7 +613,7 @@ fun CloudMusicApp(
 
     val themeArtwork = if (cloudActive && remote.connected) remote.artwork else artwork
     var backdropArtwork by remember { mutableStateOf(themeArtwork) }
-    LaunchedEffect(themeArtwork, artworkLoading, isRemote) {
+    LaunchedEffect(themeArtwork, artworkLoading, isRemote, customization.watchFaceStyle) {
         if (themeArtwork == null && !isRemote && artworkLoading) return@LaunchedEffect
         backdropArtwork = themeArtwork
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

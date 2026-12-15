@@ -1,0 +1,43 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "com.cloudwrist.music.watchface"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.cloudwrist.music.watchface"
+        minSdk = 34
+        targetSdk = 36
+        versionCode = 149
+        versionName = "1.1.0.0-beta24"
+    }
+
+    signingConfigs {
+        create("releaseEnv") {
+            val path = System.getenv("KEYSTORE_PATH")
+            if (!path.isNullOrBlank() && file(path).exists()) {
+                storeFile = file(path)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            val envKeystore = System.getenv("KEYSTORE_PATH")
+            val hasReleaseKeystore = !envKeystore.isNullOrBlank() && file(envKeystore).exists()
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("releaseEnv")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
+    }
+}

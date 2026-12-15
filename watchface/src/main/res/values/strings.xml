@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_face_name">云腕音乐表盘</string>
+    <string name="style_name">表盘背景模式</string>
+    <string name="style_music_bg">封面模糊 / 流体质感</string>
+    <string name="style_oled_black">纯黑 OLED 省电</string>
+    <string name="accent_name">主题点缀色</string>
+    <string name="accent_glacier">冰川蓝</string>
+    <string name="accent_rose">霓虹玫红</string>
+    <string name="accent_emerald">翡翠青</string>
+    <string name="accent_amber">暖琥珀</string>
+    <string name="accent_starlight">星光白</string>
+    <string name="slot_music_bg">音乐封面背景</string>
+    <string name="slot_now_playing">当前播放曲目</string>
+</resources>
