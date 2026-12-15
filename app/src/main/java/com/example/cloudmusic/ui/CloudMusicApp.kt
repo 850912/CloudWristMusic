@@ -648,9 +648,38 @@ fun CloudMusicApp(
             val fontFamily = if (customization.useSystemFont) {
                 FontFamily.Default
             } else {
-                FontFamily(Font(R.font.harmonyos_sans_sc_regular))
+                FontFamily(
+                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Light),
+                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Normal),
+                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Medium),
+                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.SemiBold),
+                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Bold),
+                )
             }
-            Typography(defaultFontFamily = fontFamily)
+            val base = Typography()
+            Typography(
+                arcLarge = base.arcLarge.copy(fontFamily = fontFamily),
+                arcMedium = base.arcMedium.copy(fontFamily = fontFamily),
+                arcSmall = base.arcSmall.copy(fontFamily = fontFamily),
+                displayLarge = base.displayLarge.copy(fontFamily = fontFamily),
+                displayMedium = base.displayMedium.copy(fontFamily = fontFamily),
+                displaySmall = base.displaySmall.copy(fontFamily = fontFamily),
+                titleLarge = base.titleLarge.copy(fontFamily = fontFamily),
+                titleMedium = base.titleMedium.copy(fontFamily = fontFamily),
+                titleSmall = base.titleSmall.copy(fontFamily = fontFamily),
+                labelLarge = base.labelLarge.copy(fontFamily = fontFamily),
+                labelMedium = base.labelMedium.copy(fontFamily = fontFamily),
+                labelSmall = base.labelSmall.copy(fontFamily = fontFamily),
+                bodyLarge = base.bodyLarge.copy(fontFamily = fontFamily),
+                bodyMedium = base.bodyMedium.copy(fontFamily = fontFamily),
+                bodySmall = base.bodySmall.copy(fontFamily = fontFamily),
+                bodyExtraSmall = base.bodyExtraSmall.copy(fontFamily = fontFamily),
+                numeralExtraLarge = base.numeralExtraLarge.copy(fontFamily = fontFamily),
+                numeralLarge = base.numeralLarge.copy(fontFamily = fontFamily),
+                numeralMedium = base.numeralMedium.copy(fontFamily = fontFamily),
+                numeralSmall = base.numeralSmall.copy(fontFamily = fontFamily),
+                numeralExtraSmall = base.numeralExtraSmall.copy(fontFamily = fontFamily),
+            )
         }
         MaterialTheme(
             colorScheme = colors,

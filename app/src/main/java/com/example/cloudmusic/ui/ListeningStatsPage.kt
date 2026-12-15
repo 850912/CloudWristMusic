@@ -399,15 +399,18 @@ internal fun ListeningStatsPage(
             item {
                 MenuRow(
                     icon = Icons.Rounded.Save,
-                    title = "一键创建本地备份快照",
-                    subtitle = "无需文件管理器，保存收藏、统计与界面配置",
+                    title = "一键创建备份快照",
+                    subtitle = "写入公共目录 Documents/CloudWristMusic（卸载不丢失），无需文件管理器",
                     click = {
                         scope.launch {
                             val snap = withContext(Dispatchers.IO) {
                                 AppDataBackupManager.saveLocalSnapshot(context, repository, favoritesRepository)
                             }
                             snapshots = AppDataBackupManager.listLocalSnapshots(context)
-                            localStatus = if (snap != null) "已保存本地快照（${snap.formattedTime()}）" else "保存快照失败"
+                            localStatus = if (snap != null) {
+                                if (snap.isPublicStorage) "已保存到公共目录 Documents/CloudWristMusic（卸载保留）"
+                                else "已保存备份快照（${snap.formattedTime()}）"
+                            } else "保存快照失败"
                         }
                     },
                     modifier = Modifier.transformedHeight(this, spec),
@@ -419,8 +422,8 @@ internal fun ListeningStatsPage(
                 item {
                     MenuRow(
                         icon = Icons.Rounded.Restore,
-                        title = "恢复最近本地快照",
-                        subtitle = "${latestSnap.formattedTime()} · ${(latestSnap.sizeBytes / 1024L).coerceAtLeast(1L)} KB（共 ${snapshots.size} 份）",
+                        title = "恢复最近备份快照",
+                        subtitle = "${latestSnap.locationBadge()} · ${latestSnap.formattedTime()} · ${(latestSnap.sizeBytes / 1024L).coerceAtLeast(1L)} KB（共 ${snapshots.size} 份）",
                         click = {
                             scope.launch {
                                 val (_, msg) = withContext(Dispatchers.IO) {

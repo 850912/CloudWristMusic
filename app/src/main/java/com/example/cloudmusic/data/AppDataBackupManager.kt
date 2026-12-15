@@ -1,6 +1,12 @@
 package com.cloudwrist.music.data
 
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -13,22 +19,34 @@ data class LocalBackupSnapshot(
     val filePath: String,
     val createdAtMs: Long,
     val sizeBytes: Long,
+    val contentUri: String? = null,
+    val isPublicStorage: Boolean = false,
 ) {
     fun formattedTime(): String =
         SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(createdAtMs))
+
+    fun locationBadge(): String =
+        if (isPublicStorage) "公共目录 · 卸载保留" else "应用内快照"
 }
 
 /**
- * Cross-device backup & restore manager that works natively on Wear OS (which removes the system
- * Documents/Files app) by storing snapshots inside the app's private `files/backups/` folder,
- * while also generating portable JSON for Android Phone SAF export/import.
+ * Cross-device backup & restore manager designed for both Android Phones and Wear OS watches
+ * (which lack a system Files app):
+ * - Writes snapshots to public `Documents/CloudWristMusic/` via MediaStore (API 29+, zero runtime
+ *   permissions required) so backups SURVIVE app uninstall/reinstall.
+ * - Mirrors a copy into app-private `files/backups/` (covered by Android Auto Backup) for instant
+ *   access on devices with strict scoped-storage isolation.
  */
 internal object AppDataBackupManager {
     private const val BACKUP_DIR = "backups"
+    private const val PUBLIC_SUBDIR = "CloudWristMusic"
     private const val MAX_SNAPSHOTS = 6
 
-    private fun backupDir(context: Context): File =
+    private fun privateBackupDir(context: Context): File =
         File(context.applicationContext.filesDir, BACKUP_DIR).apply { mkdirs() }
+
+    private fun legacyPublicBackupDir(): File =
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), PUBLIC_SUBDIR)
 
     fun exportBackupJson(
         context: Context,
@@ -84,26 +102,156 @@ internal object AppDataBackupManager {
         statsRepo: ListeningStatsRepository,
         favoritesRepo: UnifiedFavoritesRepository,
     ): LocalBackupSnapshot? = runCatching {
-        val dir = backupDir(context)
+        val app = context.applicationContext
         val ts = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(ts))
-        val target = File(dir, "cloudwrist_backup_$stamp.json")
-        val json = exportBackupJson(context, statsRepo, favoritesRepo)
-        target.writeText(json, Charsets.UTF_8)
-        // Prune old snapshots beyond MAX_SNAPSHOTS
-        dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }
+        val fileName = "cloudwrist_backup_$stamp.json"
+        val json = exportBackupJson(app, statsRepo, favoritesRepo)
+        val bytes = json.toByteArray(Charsets.UTF_8)
+
+        // 1. Save to public Documents/CloudWristMusic/ so backups survive app uninstall!
+        var publicUriStr: String? = null
+        var publicPath = "${Environment.DIRECTORY_DOCUMENTS}/$PUBLIC_SUBDIR/$fileName"
+        var savedPublic = false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                    put(
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_DOCUMENTS}/$PUBLIC_SUBDIR",
+                    )
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val uri = app.contentResolver.insert(collection, values)
+                if (uri != null) {
+                    app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    app.contentResolver.update(uri, done, null, null)
+                    publicUriStr = uri.toString()
+                    savedPublic = true
+                }
+            }
+        } else {
+            runCatching {
+                val pubDir = legacyPublicBackupDir().apply { mkdirs() }
+                val pubFile = File(pubDir, fileName)
+                pubFile.writeBytes(bytes)
+                publicPath = pubFile.absolutePath
+                savedPublic = true
+            }
+        }
+
+        // 2. Also save a private copy (covered by Android Auto Backup) for guaranteed local access
+        val privDir = privateBackupDir(app)
+        val privTarget = File(privDir, fileName)
+        runCatching { privTarget.writeBytes(bytes) }
+        privDir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }
             ?.sortedByDescending { it.lastModified() }
             ?.drop(MAX_SNAPSHOTS)
             ?.forEach { runCatching { it.delete() } }
-        LocalBackupSnapshot(target.name, target.absolutePath, target.lastModified(), target.length())
+
+        LocalBackupSnapshot(
+            fileName = fileName,
+            filePath = if (savedPublic) publicPath else privTarget.absolutePath,
+            createdAtMs = ts,
+            sizeBytes = bytes.size.toLong(),
+            contentUri = publicUriStr,
+            isPublicStorage = savedPublic,
+        )
     }.getOrNull()
 
-    fun listLocalSnapshots(context: Context): List<LocalBackupSnapshot> = runCatching {
-        backupDir(context).listFiles().orEmpty()
-            .filter { it.isFile && it.name.endsWith(".json") }
-            .sortedByDescending { it.lastModified() }
-            .map { LocalBackupSnapshot(it.name, it.absolutePath, it.lastModified(), it.length()) }
-    }.getOrDefault(emptyList())
+    fun listLocalSnapshots(context: Context): List<LocalBackupSnapshot> {
+        val app = context.applicationContext
+        val byName = LinkedHashMap<String, LocalBackupSnapshot>()
+
+        // 1. Scan public Documents/CloudWristMusic/ via MediaStore (API 29+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val projection = arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.DATE_MODIFIED,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                )
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                val args = arrayOf("cloudwrist_backup_%.json", "%$PUBLIC_SUBDIR%")
+                app.contentResolver.query(
+                    collection,
+                    projection,
+                    selection,
+                    args,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val modIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idIdx)
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val modMs = cursor.getLong(modIdx) * 1_000L
+                        val size = cursor.getLong(sizeIdx)
+                        val uri = ContentUris.withAppendedId(collection, id)
+                        byName[name] = LocalBackupSnapshot(
+                            fileName = name,
+                            filePath = "${Environment.DIRECTORY_DOCUMENTS}/$PUBLIC_SUBDIR/$name",
+                            createdAtMs = modMs,
+                            sizeBytes = size,
+                            contentUri = uri.toString(),
+                            isPublicStorage = true,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Also try direct filesystem scan of public Documents/CloudWristMusic/ (works when readable)
+        runCatching {
+            val pubDir = legacyPublicBackupDir()
+            if (pubDir.isDirectory) {
+                pubDir.listFiles().orEmpty()
+                    .filter { it.isFile && it.name.endsWith(".json") && it.canRead() }
+                    .forEach { f ->
+                        if (f.name !in byName) {
+                            byName[f.name] = LocalBackupSnapshot(
+                                fileName = f.name,
+                                filePath = f.absolutePath,
+                                createdAtMs = f.lastModified(),
+                                sizeBytes = f.length(),
+                                contentUri = null,
+                                isPublicStorage = true,
+                            )
+                        }
+                    }
+            }
+        }
+
+        // 3. Merge app-private snapshots (auto-backed up by system)
+        runCatching {
+            privateBackupDir(app).listFiles().orEmpty()
+                .filter { it.isFile && it.name.endsWith(".json") }
+                .forEach { f ->
+                    if (f.name !in byName) {
+                        byName[f.name] = LocalBackupSnapshot(
+                            fileName = f.name,
+                            filePath = f.absolutePath,
+                            createdAtMs = f.lastModified(),
+                            sizeBytes = f.length(),
+                            contentUri = null,
+                            isPublicStorage = false,
+                        )
+                    }
+                }
+        }
+
+        return byName.values.sortedByDescending { it.createdAtMs }
+    }
 
     fun restoreLocalSnapshot(
         context: Context,
@@ -111,10 +259,18 @@ internal object AppDataBackupManager {
         statsRepo: ListeningStatsRepository,
         favoritesRepo: UnifiedFavoritesRepository,
     ): Pair<Boolean, String> {
-        val file = File(snapshot.filePath)
-        if (!file.isFile) return false to "快照文件不存在"
-        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
-            ?: return false to "无法读取快照文件"
+        val raw = snapshot.contentUri?.let { uriStr ->
+            runCatching {
+                context.applicationContext.contentResolver
+                    .openInputStream(Uri.parse(uriStr))
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+            }.getOrNull()
+        } ?: runCatching {
+            val file = File(snapshot.filePath)
+            if (file.isFile) file.readText(Charsets.UTF_8) else null
+        }.getOrNull()
+            ?: return false to "无法读取快照文件（可能已被清理）"
         return importBackupJson(context, raw, statsRepo, favoritesRepo)
     }
 
