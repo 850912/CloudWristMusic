@@ -40,4 +40,15 @@ android {
             isShrinkResources = false
         }
     }
+
+    packaging {
+        resources.excludes += setOf(
+            "kotlin/**",
+            "META-INF/*.kotlin_module",
+        )
+    }
+}
+
+configurations.configureEach {
+    exclude(group = "org.jetbrains.kotlin")
 }
