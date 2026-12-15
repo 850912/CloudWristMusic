@@ -3023,7 +3023,7 @@ private fun PhoneSeekBar(
     }
 }
 
-private data class QuickMenuAction(
+internal data class QuickMenuAction(
     val icon: ImageVector,
     val label: String,
     val active: Boolean = false,
@@ -3032,7 +3032,7 @@ private data class QuickMenuAction(
 )
 
 @Composable
-private fun QuickActionGrid(
+internal fun QuickActionGrid(
     actions: List<QuickMenuAction>,
     columns: Int = 3,
 ) {
@@ -3101,12 +3101,18 @@ private fun CollapsibleMoreHeader(
     onToggle: () -> Unit,
 ) {
     val isPhone = LocalIsPhone.current
+    val reduced = LocalReducedMotion.current
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "collapsible-arrow",
+    )
     SurfaceButton(modifier.fillMaxWidth(), selected = false, click = onToggle, transformation = transformation) {
         Row(Modifier.heightIn(min = if (isPhone) 28.dp else 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                Icons.Rounded.ExpandMore,
                 contentDescription = null,
-                modifier = Modifier.size(if (isPhone) 22.dp else 20.dp),
+                modifier = Modifier.size(if (isPhone) 22.dp else 20.dp).graphicsLayer { rotationZ = arrowRotation },
                 tint = Secondary,
             )
             Column(Modifier.weight(1f).padding(horizontal = if (isPhone) 12.dp else 10.dp)) {
@@ -3260,7 +3266,7 @@ private fun PlaybackOptionsPage(
             )
         }
         if (quickActions.isNotEmpty()) {
-            item { QuickActionGrid(actions = quickActions, columns = 3) }
+            item { QuickActionGrid(actions = quickActions, columns = if (isPhone) 3 else 2) }
         }
         if (onHandoffToPeer != null && handoffPeers.isNotEmpty()) {
             item { SectionTitle("接力流转") }
@@ -4594,13 +4600,14 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                     onClick = onToggleSource,
                 )
             }
-            // Decluttered single-row Watch action bar: [搜索] + [更多] + [设置]
+            // Clean Watch action bar: strictly max 2 buttons per row so text is never clipped
             item {
                 var showMoreLibTools by remember { mutableStateOf(false) }
+                val reducedLib = LocalReducedMotion.current
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         LibraryActionPill(
@@ -4621,45 +4628,53 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                             },
                         )
                         LibraryActionPill(
-                            icon = if (showMoreLibTools) Icons.Rounded.ExpandLess else Icons.Rounded.Apps,
-                            label = if (showMoreLibTools) "收起" else "更多",
-                            active = showMoreLibTools,
-                            modifier = Modifier.weight(0.9f),
-                            onClick = { showMoreLibTools = !showMoreLibTools },
-                        )
-                        LibraryActionPill(
                             icon = Icons.Rounded.Settings,
                             label = "设置",
                             active = false,
-                            modifier = Modifier.weight(0.9f),
+                            modifier = Modifier.weight(1f),
                             onClick = openSettings,
                         )
                     }
-                    AnimatedVisibility(visible = showMoreLibTools) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            LibraryActionPill(
-                                icon = Icons.Rounded.Bookmarks,
-                                label = "收藏",
-                                active = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = openFavorites,
-                            )
-                            LibraryActionPill(
-                                icon = Icons.Rounded.TravelExplore,
-                                label = "全网搜",
-                                active = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = openExternalSearch,
-                            )
+                    LibraryActionPill(
+                        icon = if (showMoreLibTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        label = if (showMoreLibTools) "收起更多工具" else "更多工具（收藏 / 搜歌 / 统计）",
+                        active = showMoreLibTools,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { showMoreLibTools = !showMoreLibTools },
+                    )
+                    AnimatedVisibility(
+                        visible = showMoreLibTools,
+                        enter = fadeIn(tween(if (reducedLib) 0 else 200)) +
+                            expandVertically(if (reducedLib) snap() else spring(dampingRatio = 0.86f, stiffness = 360f)),
+                        exit = fadeOut(tween(if (reducedLib) 0 else 160)) +
+                            shrinkVertically(if (reducedLib) snap() else spring(dampingRatio = 0.90f, stiffness = 400f)),
+                    ) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LibraryActionPill(
+                                    icon = Icons.Rounded.Bookmarks,
+                                    label = "聚合收藏",
+                                    active = false,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = openFavorites,
+                                )
+                                LibraryActionPill(
+                                    icon = Icons.Rounded.TravelExplore,
+                                    label = "全网搜歌",
+                                    active = false,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = openExternalSearch,
+                                )
+                            }
                             LibraryActionPill(
                                 icon = Icons.Rounded.BarChart,
-                                label = "统计",
+                                label = "听歌统计",
                                 active = false,
-                                modifier = Modifier.weight(0.9f),
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = openStats,
                             )
                         }
@@ -5551,7 +5566,7 @@ private fun SettingsRootPage(
     }
     WatchList { spec ->
         item { WatchPageHeader("设置", SurfaceTransformation(spec)) }
-        item { QuickActionGrid(actions = quickEntries, columns = 3) }
+        item { QuickActionGrid(actions = quickEntries, columns = if (LocalIsPhone.current) 3 else 2) }
         item { SectionTitle("偏好设置") }
         items(SettingsSection.entries) { entry ->
             val sub = when (entry) {
@@ -5619,46 +5634,41 @@ private fun SettingsRootPage(
                 onToggle = { showMoreSettings = !showMoreSettings },
             )
         }
-        if (showMoreSettings) {
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.CloudDownload,
-                    title = "歌曲资料",
-                    subtitle = "离线信息与封面匹配",
-                    click = openSongInfo,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.VolunteerActivism,
-                    title = "特别鸣谢",
-                    subtitle = "感谢参与测试与反馈的伙伴",
-                    click = openCredits,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.Gavel,
-                    title = "免责说明",
-                    subtitle = "版权与使用须知",
-                    click = openDisclaimer,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.RestartAlt,
-                    title = "恢复显示默认",
-                    subtitle = "重置背景、歌词与动效参数",
-                    click = resetDefaults,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
+        item(key = "settings-more-animated") {
+            val reducedAnim = LocalReducedMotion.current
+            AnimatedVisibility(
+                visible = showMoreSettings,
+                enter = fadeIn(tween(if (reducedAnim) 0 else 220, easing = FastOutSlowInEasing)) +
+                    expandVertically(if (reducedAnim) snap() else spring(dampingRatio = 0.84f, stiffness = 340f)),
+                exit = fadeOut(tween(if (reducedAnim) 0 else 170, easing = FastOutSlowInEasing)) +
+                    shrinkVertically(if (reducedAnim) snap() else spring(dampingRatio = 0.90f, stiffness = 380f)),
+            ) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MenuRow(
+                        icon = Icons.Rounded.CloudDownload,
+                        title = "歌曲资料",
+                        subtitle = "离线信息与封面匹配",
+                        click = openSongInfo,
+                    )
+                    MenuRow(
+                        icon = Icons.Rounded.VolunteerActivism,
+                        title = "特别鸣谢",
+                        subtitle = "感谢参与测试与反馈的伙伴",
+                        click = openCredits,
+                    )
+                    MenuRow(
+                        icon = Icons.Rounded.Gavel,
+                        title = "免责说明",
+                        subtitle = "版权与使用须知",
+                        click = openDisclaimer,
+                    )
+                    MenuRow(
+                        icon = Icons.Rounded.RestartAlt,
+                        title = "恢复显示默认",
+                        subtitle = "重置背景、歌词与动效参数",
+                        click = resetDefaults,
+                    )
+                }
             }
         }
     }

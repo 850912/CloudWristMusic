@@ -1,5 +1,7 @@
 package com.cloudwrist.music.ui
 
+import androidx.activity.compose.BackHandler
+
 import android.widget.Toast
 import com.cloudwrist.music.playback.NetEasePlaybackHost
 
@@ -848,9 +850,10 @@ internal fun NetEaseDirectRootPage(
                 )
             }
         }
-        // Decluttered single-row primary actions + collapsible "更多" drawer so playlists show immediately
+        // Clean 2-per-row primary actions + animated collapsible "更多" drawer (never 3-per-row on Watch)
         item {
             var showMoreTools by remember { mutableStateOf(false) }
+            val reducedTools = LocalReducedMotion.current
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -883,15 +886,21 @@ internal fun NetEaseDirectRootPage(
                         modifier = Modifier.weight(1f),
                         onClick = onOpenDaily,
                     )
-                    NetEaseQuickPill(
-                        icon = if (showMoreTools) Icons.Rounded.ExpandLess else Icons.Rounded.Apps,
-                        label = if (showMoreTools) "收起" else "更多",
-                        active = showMoreTools,
-                        modifier = Modifier.weight(0.85f),
-                        onClick = { showMoreTools = !showMoreTools },
-                    )
                 }
-                AnimatedVisibility(visible = showMoreTools) {
+                NetEaseQuickPill(
+                    icon = if (showMoreTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    label = if (showMoreTools) "收起更多功能" else "更多功能（漫游 / 榜单 / 缓存）",
+                    active = showMoreTools,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showMoreTools = !showMoreTools },
+                )
+                AnimatedVisibility(
+                    visible = showMoreTools,
+                    enter = fadeIn(tween(if (reducedTools) 0 else 200)) +
+                        expandVertically(if (reducedTools) snap() else spring(dampingRatio = 0.86f, stiffness = 360f)),
+                    exit = fadeOut(tween(if (reducedTools) 0 else 160)) +
+                        shrinkVertically(if (reducedTools) snap() else spring(dampingRatio = 0.90f, stiffness = 400f)),
+                ) {
                     Column(
                         Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1006,7 +1015,6 @@ internal fun NetEaseDirectRootPage(
                                             if (q.isNotBlank()) {
                                                 focusManager.clearFocus(force = true)
                                                 keyboardController?.hide()
-                                                NetEaseSearchHistoryStore.record(context, q)
                                                 onOpenSearch(q)
                                             }
                                         }),
@@ -1047,64 +1055,24 @@ internal fun NetEaseDirectRootPage(
                             if (q.isNotBlank()) {
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
-                                NetEaseSearchHistoryStore.record(context, q)
                                 onOpenSearch(q)
                             }
                         },
                         primary = searchQuery.isNotBlank(),
                     )
                 }
-                // Recent Search History + Hot Search chips for fast tap-to-search (especially on Watch)
-                var history by remember(searching) { mutableStateOf(NetEaseSearchHistoryStore.load(context)) }
+                // Hot Search chips (max 2 per row on Watch, 3 on Phone)
                 var hotWords by remember { mutableStateOf<List<String>>(emptyList()) }
                 LaunchedEffect(searching) {
                     if (searching && hotWords.isEmpty()) {
                         hotWords = runCatching { repository.fetchHotSearchKeywords() }.getOrDefault(emptyList())
                     }
                 }
-                if (history.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("最近搜索", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                            Text(
-                                "清空",
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable {
-                                    NetEaseSearchHistoryStore.clear(context)
-                                    history = emptyList()
-                                },
-                            )
-                        }
-                        history.chunked(3).forEach { row ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                row.forEach { kw ->
-                                    Box(
-                                        Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color.White.copy(alpha = 0.08f))
-                                            .clickable {
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
-                                                NetEaseSearchHistoryStore.record(context, kw)
-                                                onOpenSearch(kw)
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(kw, fontSize = 10.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                    }
-                }
                 if (hotWords.isNotEmpty()) {
+                    val hotCols = if (isPhone) 3 else 2
                     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("热门搜索", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        hotWords.take(6).chunked(3).forEach { row ->
+                        hotWords.take(6).chunked(hotCols).forEach { row ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 row.forEach { kw ->
                                     Box(
@@ -1115,7 +1083,6 @@ internal fun NetEaseDirectRootPage(
                                             .clickable {
                                                 focusManager.clearFocus(force = true)
                                                 keyboardController?.hide()
-                                                NetEaseSearchHistoryStore.record(context, kw)
                                                 onOpenSearch(kw)
                                             }
                                             .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1124,7 +1091,7 @@ internal fun NetEaseDirectRootPage(
                                         Text(kw, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                repeat(hotCols - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -1273,6 +1240,7 @@ internal fun NetEaseTrackListPage(
     progressiveLoader: (suspend ((List<NetEaseTrack>, Int) -> Unit) -> List<NetEaseTrack>)? = null,
     playlistId: Long? = null,
     onOpenSimilar: ((NetEaseTrack) -> Unit)? = null,
+    headerExtra: (@Composable () -> Unit)? = null,
 ) {
     val downloadStatuses by downloadRepository.statuses.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -1314,8 +1282,9 @@ internal fun NetEaseTrackListPage(
         }
     }
 
-    WatchList(compact = true) { spec ->
+    WatchList(compact = !isPhone) { spec ->
         item { WatchPageHeader(title, SurfaceTransformation(spec)) }
+        if (headerExtra != null) { item { headerExtra() } }
         if (tracks.isNotEmpty()) {
             item {
                 val countLabel = if (loading && expectedTotal > tracks.size) {
@@ -1515,57 +1484,26 @@ internal fun NetEaseTrackListPage(
         }
     }
     val actionTrack = watchActionTrack
+    BackHandler(enabled = actionTrack != null) { watchActionTrack = null }
     if (actionTrack != null) {
         val actionDlStatus = downloadStatuses[actionTrack.id] ?: DownloadStatus.NotDownloaded
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.80f))
-                .clickable { watchActionTrack = null }
-                .padding(14.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(enabled = false) {}
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    actionTrack.title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    actionTrack.artist,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (onPlayNext != null) {
-                    NetEaseQuickPill(
+        val trackActions = buildList {
+            if (onPlayNext != null) {
+                add(
+                    QuickMenuAction(
                         icon = Icons.Rounded.PlaylistAdd,
-                        label = "下一首播放",
-                        active = false,
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "下一首",
                         onClick = {
                             watchActionTrack = null
                             onPlayNext(actionTrack)
                         },
-                    )
-                }
-                NetEaseQuickPill(
+                    ),
+                )
+            }
+            add(
+                QuickMenuAction(
                     icon = Icons.Rounded.LibraryAdd,
-                    label = "收藏到歌单",
-                    active = false,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "收藏歌单",
                     onClick = {
                         watchActionTrack = null
                         addToPlaylistTarget = actionTrack
@@ -1575,22 +1513,26 @@ internal fun NetEaseTrackListPage(
                             }
                         }
                     },
-                )
-                NetEaseQuickPill(
+                ),
+            )
+            val dlDone = actionDlStatus is DownloadStatus.Downloaded
+            val dlBusy = actionDlStatus is DownloadStatus.Downloading
+            add(
+                QuickMenuAction(
                     icon = when (actionDlStatus) {
                         is DownloadStatus.Downloaded -> Icons.Rounded.DownloadDone
                         is DownloadStatus.Downloading -> Icons.Rounded.Downloading
                         else -> Icons.Rounded.Download
                     },
                     label = when (actionDlStatus) {
-                        is DownloadStatus.Downloaded -> "已离线下载"
-                        is DownloadStatus.Downloading -> "下载中 ${(actionDlStatus.progress * 100).toInt()}%"
-                        else -> "下载到手表"
+                        is DownloadStatus.Downloaded -> "已下载"
+                        is DownloadStatus.Downloading -> "${(actionDlStatus.progress * 100).toInt()}%"
+                        else -> "下载"
                     },
-                    active = actionDlStatus is DownloadStatus.Downloaded,
-                    modifier = Modifier.fillMaxWidth(),
+                    active = dlDone,
+                    enabled = !dlBusy,
                     onClick = {
-                        if (actionDlStatus !is DownloadStatus.Downloaded && actionDlStatus !is DownloadStatus.Downloading) {
+                        if (!dlDone && !dlBusy) {
                             watchActionTrack = null
                             scope.launch {
                                 val res = downloadRepository.downloadTrack(actionTrack, repository, lyricsRepository, dlQuality)
@@ -1598,23 +1540,55 @@ internal fun NetEaseTrackListPage(
                             }
                         }
                     },
-                )
-                if (onOpenSimilar != null) {
-                    NetEaseQuickPill(
+                ),
+            )
+            if (onOpenSimilar != null) {
+                add(
+                    QuickMenuAction(
                         icon = Icons.Rounded.AutoAwesome,
-                        label = "相似歌曲推荐",
-                        active = false,
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "相似推荐",
                         onClick = {
                             watchActionTrack = null
                             onOpenSimilar(actionTrack)
                         },
+                    ),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f)),
+        ) {
+            WatchList(compact = !isPhone) { spec ->
+                item { WatchPageHeader("曲目选项", SurfaceTransformation(spec)) }
+                item {
+                    Text(
+                        "${actionTrack.title} · ${actionTrack.artist}",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                item { QuickActionGrid(actions = trackActions, columns = if (isPhone) 3 else 2) }
+                item {
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Close,
+                        label = "返回列表",
+                        active = false,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        onClick = { watchActionTrack = null },
                     )
                 }
             }
         }
     }
     val targetTrack = addToPlaylistTarget
+    BackHandler(enabled = targetTrack != null) { addToPlaylistTarget = null }
     if (targetTrack != null) {
         Box(
             modifier = Modifier
@@ -2535,31 +2509,6 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "0 KB"
 }
 
-internal object NetEaseSearchHistoryStore {
-    private const val PREFS = "netease_search_history"
-    private const val KEY = "recent_queries"
-
-    fun load(context: android.content.Context): List<String> {
-        val raw = context.applicationContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-            .getString(KEY, "").orEmpty()
-        if (raw.isBlank()) return emptyList()
-        return raw.split("").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8)
-    }
-
-    fun record(context: android.content.Context, query: String) {
-        val q = query.trim()
-        if (q.isBlank()) return
-        val next = (listOf(q) + load(context).filterNot { it.equals(q, ignoreCase = true) }).take(8)
-        context.applicationContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-            .edit().putString(KEY, next.joinToString("")).apply()
-    }
-
-    fun clear(context: android.content.Context) {
-        context.applicationContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-            .edit().remove(KEY).apply()
-    }
-}
-
 @Composable
 internal fun NetEaseSearchResultsPage(
     query: String,
@@ -2591,11 +2540,11 @@ internal fun NetEaseSearchResultsPage(
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    val tabSwitcherRow: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isPhone) 16.dp else 22.dp, vertical = 6.dp),
+                .padding(bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             NetEaseQuickPill(
@@ -2613,71 +2562,72 @@ internal fun NetEaseSearchResultsPage(
                 onClick = { tab = 1 },
             )
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (tab == 0) {
-                NetEaseTrackListPage(
-                    title = "搜索 · $query",
-                    loader = { repository.searchTracks(query, limit = 50, offset = 0) },
-                    emptyMessage = "未找到匹配歌曲",
-                    repository = repository,
-                    downloadRepository = downloadRepository,
-                    lyricsRepository = lyricsRepository,
-                    activeNetEaseSongId = activeNetEaseSongId,
-                    onPlayTrack = onPlayTrack,
-                    onDownloadsChanged = onDownloadsChanged,
-                    onPlayNext = onPlayNext,
-                    loadMore = { offset -> repository.searchTracks(query, limit = 50, offset = offset) },
-                    onOpenSimilar = onOpenSimilar,
-                )
+    }
+
+    if (tab == 0) {
+        NetEaseTrackListPage(
+            title = "搜索 · $query",
+            loader = { repository.searchTracks(query, limit = 50, offset = 0) },
+            emptyMessage = "未找到匹配歌曲",
+            repository = repository,
+            downloadRepository = downloadRepository,
+            lyricsRepository = lyricsRepository,
+            activeNetEaseSongId = activeNetEaseSongId,
+            onPlayTrack = onPlayTrack,
+            onDownloadsChanged = onDownloadsChanged,
+            onPlayNext = onPlayNext,
+            loadMore = { offset -> repository.searchTracks(query, limit = 50, offset = offset) },
+            onOpenSimilar = onOpenSimilar,
+            headerExtra = tabSwitcherRow,
+        )
+    } else {
+        WatchList(compact = !isPhone) { spec ->
+            item { WatchPageHeader("搜索 · $query", SurfaceTransformation(spec)) }
+            item { tabSwitcherRow() }
+            if (loadingPlaylists && playlists.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
+                }
+            } else if (playlists.isEmpty()) {
+                item {
+                    Text(
+                        "未找到匹配歌单",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    )
+                }
             } else {
-                WatchList(compact = !isPhone) { spec ->
-                    item { WatchPageHeader("歌单 · $query", SurfaceTransformation(spec)) }
-                    if (loadingPlaylists && playlists.isEmpty()) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                            }
-                        }
-                    } else if (playlists.isEmpty()) {
-                        item {
+                items(playlists, key = { it.id }) { pl ->
+                    SurfaceButton(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).transformedHeight(this, spec),
+                        click = { onOpenPlaylist(pl) },
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        val cover = rememberNetEaseCover(pl.coverUrl)
+                        NetEaseThumb(cover, pl.name, Modifier.size(40.dp))
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                             Text(
-                                "未找到匹配歌单",
-                                fontSize = 12.sp,
+                                pl.name,
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "共 ${pl.trackCount} 首",
+                                fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    } else {
-                        items(playlists, key = { it.id }) { pl ->
-                            SurfaceButton(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).transformedHeight(this, spec),
-                                click = { onOpenPlaylist(pl) },
-                                transformation = SurfaceTransformation(spec),
-                            ) {
-                                val cover = rememberNetEaseCover(pl.coverUrl)
-                                NetEaseThumb(cover, pl.name, Modifier.size(40.dp))
-                                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                    Text(
-                                        pl.name,
-                                        fontSize = 13.sp,
-                                        lineHeight = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "共 ${pl.trackCount} 首",
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Icon(Icons.Rounded.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
