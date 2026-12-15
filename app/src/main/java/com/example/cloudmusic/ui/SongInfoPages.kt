@@ -219,7 +219,7 @@ internal fun SingleSongInfoPage(
 }
 
 @Composable
-internal fun AboutPage(openDeveloperCode: () -> Unit) {
+internal fun AboutPage(openDeveloperCode: () -> Unit, openLicenses: () -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     WatchList { spec ->
@@ -255,6 +255,20 @@ internal fun AboutPage(openDeveloperCode: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(Icons.Rounded.QrCode, "查看抖音码", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+        item {
+            SurfaceButton(
+                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                click = openLicenses,
+                transformation = SurfaceTransformation(spec),
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("开源声明与致谢", fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("查看所有使用的开源库、参考协议与字体声明", fontSize = 10.sp, lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.Rounded.Info, "查看开源声明", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
             }
         }
     }

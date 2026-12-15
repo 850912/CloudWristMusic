@@ -55,32 +55,32 @@
                     <Variant mode="AMBIENT" target="alpha" value="0" />
                     <Image resource="vignette_scrim" />
                 </PartImage>
+
+                <!-- 60-Tick Horological Bezel & Outer Battery Ring (only in Rich mode, Active only) -->
+                <PartImage x="0" y="0" width="450" height="450" alpha="235">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Image resource="bezel_ticks" />
+                </PartImage>
+
+                <PartDraw x="0" y="0" width="450" height="450" alpha="235">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Arc centerX="225" centerY="225" width="434" height="434" startAngle="0" endAngle="360">
+                        <Stroke color="#22FFFFFF" thickness="5" cap="ROUND" />
+                    </Arc>
+                    <Arc centerX="225" centerY="225" width="434" height="434" startAngle="0" endAngle="360">
+                        <Transform target="endAngle" value="([BATTERY_PERCENT] * 3.6)" />
+                        <Stroke color="[CONFIGURATION.theme_accent.0]" thickness="5" cap="ROUND" />
+                    </Arc>
+                </PartDraw>
             </ListOption>
             <ListOption id="1" />
         </ListConfiguration>
 
-        <!-- Layer 2: Precision 60-Tick Horological Bezel & Outer Battery Ring (Active only) -->
-        <PartImage x="0" y="0" width="450" height="450" alpha="235">
-            <Variant mode="AMBIENT" target="alpha" value="0" />
-            <Image resource="bezel_ticks" />
-        </PartImage>
-
-        <PartDraw x="0" y="0" width="450" height="450" alpha="235">
-            <Variant mode="AMBIENT" target="alpha" value="0" />
-            <Arc centerX="225" centerY="225" width="434" height="434" startAngle="0" endAngle="360">
-                <Stroke color="#22FFFFFF" thickness="5" cap="ROUND" />
-            </Arc>
-            <Arc centerX="225" centerY="225" width="434" height="434" startAngle="0" endAngle="360">
-                <Transform target="endAngle" value="([BATTERY_PERCENT] * 3.6)" />
-                <Stroke color="[CONFIGURATION.theme_accent.0]" thickness="5" cap="ROUND" />
-            </Arc>
-        </PartDraw>
-
-        <!-- Layer 3: Top Date & Battery Status -->
-        <PartText x="75" y="92" width="300" height="34" alpha="230">
-            <Variant mode="AMBIENT" target="alpha" value="135" />
+        <!-- Layer 2: Top Date & Battery Status (Active & dimmed in Ambient) -->
+        <PartText x="75" y="90" width="300" height="32" alpha="225">
+            <Variant mode="AMBIENT" target="alpha" value="128" />
             <Text align="CENTER" ellipsis="TRUE">
-                <Font family="SYNC_TO_DEVICE" size="22" weight="MEDIUM" color="#E6FFFFFF">
+                <Font family="SYNC_TO_DEVICE" size="21" weight="MEDIUM" color="#E6FFFFFF">
                     <Template>%d月%d日 · %d%%
                         <Parameter expression="[MONTH]" />
                         <Parameter expression="[DAY]" />
@@ -90,30 +90,30 @@
             </Text>
         </PartText>
 
-        <!-- Layer 4: Hero Digital Timepiece (Active Bold / Ambient Low-OPR Dimmed) -->
-        <DigitalClock x="35" y="138" width="380" height="126">
-            <TimeText x="0" y="0" width="380" height="126" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
+        <!-- Layer 3: Hero Digital Timepiece (Active Bold / Ambient Low-OPR Thin Dimmed matching App OLED AOD) -->
+        <DigitalClock x="35" y="132" width="380" height="122">
+            <TimeText x="0" y="0" width="380" height="122" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="255">
                 <Variant mode="AMBIENT" target="alpha" value="0" />
-                <Font family="SYNC_TO_DEVICE" size="106" weight="BOLD" color="#FFFFFFFF" />
+                <Font family="SYNC_TO_DEVICE" size="104" weight="BOLD" color="#FFFFFFFF" />
             </TimeText>
-            <TimeText x="0" y="0" width="380" height="126" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
-                <Variant mode="AMBIENT" target="alpha" value="180" />
-                <Font family="SYNC_TO_DEVICE" size="106" weight="NORMAL" color="#FFFFFFFF" />
+            <TimeText x="0" y="0" width="380" height="122" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" alpha="0">
+                <Variant mode="AMBIENT" target="alpha" value="182" />
+                <Font family="SYNC_TO_DEVICE" size="104" weight="NORMAL" color="#FFFFFFFF" />
             </TimeText>
         </DigitalClock>
 
-        <!-- Layer 5: Frosted Glass Now-Playing Complication Capsule (Active only; tap launches CloudWristMusic) -->
+        <!-- Layer 4: Now-Playing Complication (Frosted Glass in Active; Unified Minimal Outline & Dimmed Title in Ambient / OLED mode) -->
         <ComplicationSlot
             slotId="2"
             name="slot_now_playing"
             displayName="slot_now_playing"
             x="55"
-            y="290"
+            y="282"
             width="340"
-            height="76"
+            height="82"
             supportedTypes="LONG_TEXT SHORT_TEXT EMPTY"
             isCustomizable="true">
-            <BoundingRoundBox x="55" y="290" width="340" height="76" cornerRadius="38" />
+            <BoundingRoundBox x="55" y="282" width="340" height="82" cornerRadius="41" />
             <DefaultProviderPolicy
                 primaryProvider="com.cloudwrist.music/com.cloudwrist.music.widget.CloudMusicComplicationService"
                 primaryProviderType="LONG_TEXT"
@@ -121,15 +121,16 @@
                 defaultSystemProviderType="EMPTY" />
 
             <Complication type="LONG_TEXT">
-                <Group x="0" y="0" width="340" height="76" alpha="255">
+                <!-- Active Rich Frosted Capsule -->
+                <Group x="0" y="0" width="340" height="82" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="0" />
-                    <PartImage x="0" y="0" width="340" height="76">
+                    <PartImage x="0" y="3" width="340" height="76">
                         <Image resource="music_pill_bg" />
                     </PartImage>
-                    <PartImage x="18" y="22" width="32" height="32" tintColor="[CONFIGURATION.theme_accent.0]">
+                    <PartImage x="18" y="25" width="32" height="32" tintColor="[CONFIGURATION.theme_accent.0]">
                         <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
                     </PartImage>
-                    <PartText x="62" y="13" width="256" height="28">
+                    <PartText x="62" y="16" width="256" height="28">
                         <Text align="START" ellipsis="TRUE" maxLines="1">
                             <Font family="SYNC_TO_DEVICE" size="21" weight="BOLD" color="#FFFFFFFF">
                                 <Template>%s
@@ -138,9 +139,35 @@
                             </Font>
                         </Text>
                     </PartText>
-                    <PartText x="62" y="42" width="256" height="22">
+                    <PartText x="62" y="45" width="256" height="22">
                         <Text align="START" ellipsis="TRUE" maxLines="1">
                             <Font family="SYNC_TO_DEVICE" size="16" weight="NORMAL" color="#B8FFFFFF">
+                                <Template>%s
+                                    <Parameter expression="[COMPLICATION.TITLE]" />
+                                </Template>
+                            </Font>
+                        </Text>
+                    </PartText>
+                </Group>
+
+                <!-- Ambient / OLED Minimal Outline Style (matches in-app WatchAodPlaybackOverlay!) -->
+                <Group x="0" y="0" width="340" height="82" alpha="0">
+                    <Variant mode="AMBIENT" target="alpha" value="185" />
+                    <PartText x="10" y="0" width="320" height="28">
+                        <Text align="CENTER" ellipsis="TRUE" maxLines="1">
+                            <Font family="SYNC_TO_DEVICE" size="21" weight="NORMAL" color="#D0FFFFFF">
+                                <Template>%s
+                                    <Parameter expression="[COMPLICATION.TEXT]" />
+                                </Template>
+                            </Font>
+                        </Text>
+                    </PartText>
+                    <PartImage x="60" y="38" width="220" height="34">
+                        <Image resource="music_pill_outline" />
+                    </PartImage>
+                    <PartText x="70" y="44" width="200" height="22">
+                        <Text align="CENTER" ellipsis="TRUE" maxLines="1">
+                            <Font family="SYNC_TO_DEVICE" size="14" weight="NORMAL" color="#99FFFFFF">
                                 <Template>%s
                                     <Parameter expression="[COMPLICATION.TITLE]" />
                                 </Template>
@@ -151,17 +178,33 @@
             </Complication>
 
             <Complication type="SHORT_TEXT">
-                <Group x="0" y="0" width="340" height="76" alpha="255">
+                <Group x="0" y="0" width="340" height="82" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="0" />
-                    <PartImage x="0" y="0" width="340" height="76">
+                    <PartImage x="0" y="3" width="340" height="76">
                         <Image resource="music_pill_bg" />
                     </PartImage>
-                    <PartImage x="22" y="22" width="32" height="32" tintColor="[CONFIGURATION.theme_accent.0]">
+                    <PartImage x="22" y="25" width="32" height="32" tintColor="[CONFIGURATION.theme_accent.0]">
                         <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
                     </PartImage>
-                    <PartText x="66" y="22" width="250" height="32">
+                    <PartText x="66" y="25" width="250" height="32">
                         <Text align="START" ellipsis="TRUE" maxLines="1">
                             <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="#FFFFFFFF">
+                                <Template>%s
+                                    <Parameter expression="[COMPLICATION.TEXT]" />
+                                </Template>
+                            </Font>
+                        </Text>
+                    </PartText>
+                </Group>
+
+                <Group x="0" y="0" width="340" height="82" alpha="0">
+                    <Variant mode="AMBIENT" target="alpha" value="180" />
+                    <PartImage x="60" y="24" width="220" height="34">
+                        <Image resource="music_pill_outline" />
+                    </PartImage>
+                    <PartText x="70" y="30" width="200" height="22">
+                        <Text align="CENTER" ellipsis="TRUE" maxLines="1">
+                            <Font family="SYNC_TO_DEVICE" size="15" weight="NORMAL" color="#B0FFFFFF">
                                 <Template>%s
                                     <Parameter expression="[COMPLICATION.TEXT]" />
                                 </Template>

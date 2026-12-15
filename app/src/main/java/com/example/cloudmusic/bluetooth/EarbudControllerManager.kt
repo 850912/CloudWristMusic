@@ -1,5 +1,7 @@
 package com.cloudwrist.music.bluetooth
 
+import com.cloudwrist.music.playback.PlaybackExtrasHost
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
@@ -959,11 +961,17 @@ internal class EarbudControllerManager(context: Context) {
     }
 
     fun setSamsungSpatialAudio(enabled: Boolean) {
+        // Always engage in-app hardware Virtualizer DSP so 360 Spatial Audio is immediately audible
+        // on Galaxy Watch 7 (Wear OS) and non-Samsung phones without Samsung SoundAlive.
+        PlaybackExtrasHost.setSpatialAudio(enabled)
+        _state.update { it.copy(samsungSpatialAudio = enabled) }
         if (!ensureConnectedOrReconnect { setSamsungSpatialAudio(enabled) }) return
+        val fam = _state.value.samsungFamily
         scope.launch {
-            if (sendRaw(SamsungBudsCodec.buildSetSpatialAudio(enabled, headTracking = enabled), "三星 360 空间音频: ${if (enabled) "开" else "关"}")) {
-                _state.update { it.copy(samsungSpatialAudio = enabled) }
-            }
+            sendRaw(
+                SamsungBudsCodec.buildSetSpatialAudio(enabled, headTracking = enabled, family = fam),
+                "三星 360 空间音频 + 声场虚拟化: ${if (enabled) "开" else "关"}",
+            )
         }
     }
 

@@ -795,6 +795,11 @@ class MusicService : MediaSessionService() {
         exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
     }
 
+    internal fun applySpatialAudio(enabled: Boolean) {
+        audioEffects.setSpatialAudio(enabled)
+        exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
+    }
+
     internal fun applySmoothFade(enabled: Boolean) {
         audioEffects.setSmoothFade(enabled)
     }

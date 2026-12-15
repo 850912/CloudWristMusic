@@ -600,14 +600,20 @@ fun CloudMusicApp(
         bypassLocalForWordUpgrade = wordUpgradeNonce > 0,
     )
     val effectiveLyric = manualLyricOverride ?: lyric.first
-    LaunchedEffect(carLyricBroadcast, effectiveLyric, position.value, local.playing, isRemote) {
+    // Do NOT read position.value at top-level composition scope (which forced full-tree recomposition
+    // every 450ms on Galaxy Watch 7). Collect position inside snapshotFlow only when broadcast is active.
+    LaunchedEffect(carLyricBroadcast, effectiveLyric, local.playing, isRemote) {
         if (!carLyricBroadcast || isRemote || !local.playing) return@LaunchedEffect
         val parsed = effectiveLyric?.let { LyricTimeline.parse(it, preferWordSynced = false) }.orEmpty()
         if (parsed.isEmpty()) return@LaunchedEffect
-        val idx = parsed.indexOfLast { it.timeMs <= position.value }.coerceAtLeast(0)
-        val line = parsed.getOrNull(idx)?.text.orEmpty()
-        if (line.isNotBlank()) {
-            PlaybackExtrasHost.updateAvrcpLyric(line)
+        var lastLine = ""
+        androidx.compose.runtime.snapshotFlow { position.value }.collect { posMs ->
+            val idx = parsed.indexOfLast { it.timeMs <= posMs }.coerceAtLeast(0)
+            val line = parsed.getOrNull(idx)?.text.orEmpty()
+            if (line.isNotBlank() && line != lastLine) {
+                lastLine = line
+                PlaybackExtrasHost.updateAvrcpLyric(line)
+            }
         }
     }
 
@@ -1393,11 +1399,17 @@ fun CloudMusicApp(
                             DestinationScreen(BackdropSurface.LIST) {
                             AboutPage(
                                 openDeveloperCode = { navController.navigate("about/dev_qr") },
+                                openLicenses = { navController.navigate("about/licenses") },
                             )
                                                     }
                         }
 
                         composable("about/dev_qr") { DestinationScreen { DeveloperCodePage() } }
+                        composable("about/licenses") {
+                            DestinationScreen(BackdropSurface.LIST) {
+                                OpenSourceLicensesPage()
+                            }
+                        }
                         composable("settings/credits") {
                             DestinationScreen(BackdropSurface.LIST) {
                                 SpecialThanksPage()
@@ -1833,12 +1845,14 @@ fun CloudMusicApp(
                         }
                     }
                     if (!isPhone && aodMinimalMode) {
-                        val activeLyricText = remember(effectiveLyric, position.value) {
-                            val parsedLines = effectiveLyric?.let { LyricTimeline.parse(it, preferWordSynced = false) }.orEmpty()
-                            if (parsedLines.isEmpty()) ""
+                        val parsedAodLines = remember(effectiveLyric) {
+                            effectiveLyric?.let { LyricTimeline.parse(it, preferWordSynced = false) }.orEmpty()
+                        }
+                        val activeLyricText = remember(parsedAodLines, position.value) {
+                            if (parsedAodLines.isEmpty()) ""
                             else {
-                                val idx = parsedLines.indexOfLast { it.timeMs <= position.value }.coerceAtLeast(0)
-                                parsedLines.getOrNull(idx)?.text.orEmpty()
+                                val idx = parsedAodLines.indexOfLast { it.timeMs <= position.value }.coerceAtLeast(0)
+                                parsedAodLines.getOrNull(idx)?.text.orEmpty()
                             }
                         }
                         WatchAodPlaybackOverlay(

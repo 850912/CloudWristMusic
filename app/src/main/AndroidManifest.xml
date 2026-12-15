@@ -129,7 +129,10 @@
                 android:value="PHOTO_IMAGE,LONG_TEXT,SHORT_TEXT" />
             <meta-data
                 android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
-                android:value="300" />
+                android:value="0" />
+            <meta-data
+                android:name="android.support.wearable.complications.SAFE_WATCH_FACES"
+                android:value="com.cloudwrist.music.watchface" />
         </service>
     </application>
 </manifest>

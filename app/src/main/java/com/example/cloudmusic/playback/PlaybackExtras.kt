@@ -13,6 +13,7 @@ import java.io.FileOutputStream
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
 import com.cloudwrist.music.widget.CloudMusicComplicationService
 import com.cloudwrist.music.widget.CloudMusicTileService
 import com.cloudwrist.music.widget.CloudMusicWidgetProvider
@@ -91,6 +92,9 @@ internal object PlaybackExtrasHost {
     private val _carLyricBroadcast = MutableStateFlow(false)
     val carLyricBroadcast: StateFlow<Boolean> = _carLyricBroadcast.asStateFlow()
 
+    private val _spatialAudio = MutableStateFlow(false)
+    val spatialAudio: StateFlow<Boolean> = _spatialAudio.asStateFlow()
+
     fun attach(target: MusicService) {
         service = target
     }
@@ -151,6 +155,11 @@ internal object PlaybackExtrasHost {
         service?.applyCarLyricBroadcast(enabled)
     }
 
+    fun setSpatialAudio(enabled: Boolean) {
+        _spatialAudio.value = enabled
+        service?.applySpatialAudio(enabled)
+    }
+
     fun updateAvrcpLyric(lyricLine: String) {
         if (_carLyricBroadcast.value) {
             service?.pushAvrcpLyricMetadata(lyricLine)
@@ -175,6 +184,7 @@ internal object PlaybackExtrasHost {
         loudnessNorm: Boolean = false,
         smoothFade: Boolean = true,
         carLyricBroadcast: Boolean = false,
+        spatialAudio: Boolean = false,
     ) {
         _eqPreset.value = preset
         _playbackSpeed.value = speed
@@ -183,6 +193,7 @@ internal object PlaybackExtrasHost {
         _loudnessNorm.value = loudnessNorm
         _smoothFade.value = smoothFade
         _carLyricBroadcast.value = carLyricBroadcast
+        _spatialAudio.value = spatialAudio
     }
 }
 
@@ -191,6 +202,7 @@ internal class AudioEffectsManager(context: Context) {
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var virtualizer: Virtualizer? = null
     private var boundSessionId: Int = 0
 
     var currentPreset: EqPreset = loadPreset()
@@ -209,6 +221,9 @@ internal class AudioEffectsManager(context: Context) {
         private set
 
     var carLyricBroadcast: Boolean = prefs.getBoolean("car_lyric_broadcast", false)
+        private set
+
+    var spatialAudio: Boolean = prefs.getBoolean("spatial_audio", false)
         private set
 
     fun setBtAutoResume(enabled: Boolean) {
@@ -230,6 +245,12 @@ internal class AudioEffectsManager(context: Context) {
     fun setCarLyricBroadcast(enabled: Boolean) {
         carLyricBroadcast = enabled
         prefs.edit().putBoolean("car_lyric_broadcast", enabled).apply()
+    }
+
+    fun setSpatialAudio(enabled: Boolean) {
+        spatialAudio = enabled
+        prefs.edit().putBoolean("spatial_audio", enabled).apply()
+        applySpatialAudioInternal()
     }
 
     var customBands: List<Float> = (0..4).map { idx ->
@@ -254,6 +275,9 @@ internal class AudioEffectsManager(context: Context) {
         }
         runCatching {
             loudnessEnhancer = LoudnessEnhancer(audioSessionId)
+        }
+        runCatching {
+            virtualizer = Virtualizer(0, audioSessionId)
         }
         applyPresetInternal(currentPreset)
     }
@@ -312,6 +336,7 @@ internal class AudioEffectsManager(context: Context) {
             }
         }
         applyLoudnessInternal()
+        applySpatialAudioInternal()
     }
 
     private fun applyLoudnessInternal() {
@@ -327,13 +352,29 @@ internal class AudioEffectsManager(context: Context) {
         }
     }
 
+    private fun applySpatialAudioInternal() {
+        runCatching {
+            val v = virtualizer ?: return@runCatching
+            if (spatialAudio) {
+                if (v.strengthSupported) {
+                    v.setStrength(750.toShort())
+                }
+                v.enabled = true
+            } else {
+                v.enabled = false
+            }
+        }
+    }
+
     fun releaseEffects() {
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
         runCatching { loudnessEnhancer?.release() }
+        runCatching { virtualizer?.release() }
         equalizer = null
         bassBoost = null
         loudnessEnhancer = null
+        virtualizer = null
         boundSessionId = 0
     }
 }
@@ -429,17 +470,21 @@ internal object WidgetStateStore {
         val app = context.applicationContext
         val style = app.getSharedPreferences("watch_cloud_music", Context.MODE_PRIVATE)
             .getString("watch_face_style", "COVER_BLUR") ?: "COVER_BLUR"
-        val out = Bitmap.createBitmap(450, 450, Bitmap.Config.ARGB_8888)
+        // Keep Wear OS Complication PHOTO_IMAGE compact (240x240 RGB_565 ~= 115 KB)
+        // so Binder IPC to the WFF watch face on Galaxy Watch 7 never drops frames.
+        val size = 240
+        val sizeF = size.toFloat()
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
         val c = Canvas(out)
         if (style == "COVER_BLUR" && cover != null) {
             // Fast multi-pass downsample + bilinear upsample gives creamy Gaussian-like blur on Wear OS
-            val small = Bitmap.createScaledBitmap(cover, 28, 28, true)
-            val mid = Bitmap.createScaledBitmap(small, 96, 96, true)
-            val blurred = Bitmap.createScaledBitmap(mid, 450, 450, true)
+            val small = Bitmap.createScaledBitmap(cover, 24, 24, true)
+            val mid = Bitmap.createScaledBitmap(small, 72, 72, true)
+            val blurred = Bitmap.createScaledBitmap(mid, size, size, true)
             c.drawBitmap(blurred, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
             val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = android.graphics.LinearGradient(
-                    0f, 0f, 0f, 450f,
+                    0f, 0f, 0f, sizeF,
                     intArrayOf(
                         AndroidColor.argb(115, 0, 0, 0),
                         AndroidColor.argb(85, 0, 0, 0),
@@ -449,41 +494,41 @@ internal object WidgetStateStore {
                     android.graphics.Shader.TileMode.CLAMP,
                 )
             }
-            c.drawRect(0f, 0f, 450f, 450f, scrim)
+            c.drawRect(0f, 0f, sizeF, sizeF, scrim)
         } else {
             // Monet Fluid Gradient Mesh matching in-app Fluid backdrop
             c.drawColor(AndroidColor.rgb(7, 9, 15))
             val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = android.graphics.RadialGradient(
-                    110f, 115f, 320f,
+                    59f, 61f, 170f,
                     intArrayOf(AndroidColor.argb(215, AndroidColor.red(topColor), AndroidColor.green(topColor), AndroidColor.blue(topColor)), AndroidColor.TRANSPARENT),
                     floatArrayOf(0f, 1f),
                     android.graphics.Shader.TileMode.CLAMP,
                 )
             }
-            c.drawCircle(110f, 115f, 320f, p1)
+            c.drawCircle(59f, 61f, 170f, p1)
             val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = android.graphics.RadialGradient(
-                    350f, 330f, 340f,
-                    intArrayOf(AndroidColor.argb(200, AndroidColor.red(bottomColor) + 32, AndroidColor.green(bottomColor) + 32, AndroidColor.blue(bottomColor) + 48), AndroidColor.TRANSPARENT),
+                    186f, 176f, 180f,
+                    intArrayOf(AndroidColor.argb(200, (AndroidColor.red(bottomColor) + 32).coerceAtMost(255), (AndroidColor.green(bottomColor) + 32).coerceAtMost(255), (AndroidColor.blue(bottomColor) + 48).coerceAtMost(255)), AndroidColor.TRANSPARENT),
                     floatArrayOf(0f, 1f),
                     android.graphics.Shader.TileMode.CLAMP,
                 )
             }
-            c.drawCircle(350f, 330f, 340f, p2)
+            c.drawCircle(186f, 176f, 180f, p2)
             val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = android.graphics.LinearGradient(
-                    0f, 0f, 0f, 450f,
+                    0f, 0f, 0f, sizeF,
                     intArrayOf(AndroidColor.argb(40, 0, 0, 0), AndroidColor.argb(150, 0, 0, 0)),
                     null,
                     android.graphics.Shader.TileMode.CLAMP,
                 )
             }
-            c.drawRect(0f, 0f, 450f, 450f, scrim)
+            c.drawRect(0f, 0f, sizeF, sizeF, scrim)
         }
         val file = File(app.cacheDir, WATCHFACE_BG_FILE)
         runCatching {
-            FileOutputStream(file).use { fos -> out.compress(Bitmap.CompressFormat.JPEG, 86, fos) }
+            FileOutputStream(file).use { fos -> out.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
         }
     }
 
@@ -491,30 +536,31 @@ internal object WidgetStateStore {
         val app = context.applicationContext
         val file = File(app.cacheDir, WATCHFACE_BG_FILE)
         if (file.exists()) {
-            runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()?.let { return it }
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+            runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()?.let { return it }
         }
-        // Fallback default deep-indigo fluid mesh
-        val fallback = Bitmap.createBitmap(450, 450, Bitmap.Config.ARGB_8888)
+        // Fallback default deep-indigo fluid mesh (240x240 RGB_565 for safe Binder IPC)
+        val fallback = Bitmap.createBitmap(240, 240, Bitmap.Config.RGB_565)
         val c = Canvas(fallback)
         c.drawColor(AndroidColor.rgb(8, 11, 20))
         val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.RadialGradient(
-                120f, 120f, 320f,
+                64f, 64f, 170f,
                 intArrayOf(AndroidColor.argb(200, 62, 86, 152), AndroidColor.TRANSPARENT),
                 floatArrayOf(0f, 1f),
                 android.graphics.Shader.TileMode.CLAMP,
             )
         }
-        c.drawCircle(120f, 120f, 320f, p1)
+        c.drawCircle(64f, 64f, 170f, p1)
         val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.RadialGradient(
-                340f, 330f, 320f,
+                180f, 176f, 170f,
                 intArrayOf(AndroidColor.argb(180, 96, 54, 134), AndroidColor.TRANSPARENT),
                 floatArrayOf(0f, 1f),
                 android.graphics.Shader.TileMode.CLAMP,
             )
         }
-        c.drawCircle(340f, 330f, 320f, p2)
+        c.drawCircle(180f, 176f, 170f, p2)
         return fallback
     }
 

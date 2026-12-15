@@ -356,11 +356,19 @@ internal object SamsungBudsCodec {
     fun buildSetWearPause(enabled: Boolean): ByteArray =
         encodeFrame(MSG_PAUSE_WHEN_TAKEN_OUT, byteArrayOf(if (enabled) 1 else 0))
 
-    fun buildSetSpatialAudio(enabled: Boolean, headTracking: Boolean = false): ByteArray =
-        encodeFrame(
-            MSG_SET_SPATIAL_AUDIO,
-            byteArrayOf(if (enabled) 1 else 0, if (enabled && headTracking) 1 else 0),
-        )
+    fun buildSetSpatialAudio(
+        enabled: Boolean,
+        headTracking: Boolean = false,
+        family: SamsungModelFamily = SamsungModelFamily.BUDS3_SERIES,
+    ): ByteArray {
+        // Buds4 / H1 uses 2-byte [enabled, headTracking]; Buds3 / Buds3 Pro (paranmgr) & Buds2 Pro use 1-byte [enabled]
+        val payload = if (family == SamsungModelFamily.BUDS4_SERIES) {
+            byteArrayOf(if (enabled) 1 else 0, if (enabled && headTracking) 1 else 0)
+        } else {
+            byteArrayOf(if (enabled) 1 else 0)
+        }
+        return encodeFrame(MSG_SET_SPATIAL_AUDIO, payload)
+    }
 
     fun buildFindMyEarbuds(start: Boolean, allowWhileWearing: Boolean = false): ByteArray =
         encodeFrame(
