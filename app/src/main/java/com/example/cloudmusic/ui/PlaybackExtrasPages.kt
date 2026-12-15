@@ -106,6 +106,8 @@ internal fun PlayQueuePage(
     isHeartbeatMode: Boolean,
     onJump: (Int) -> Unit,
     onRemove: (Int) -> Unit,
+    onMoveNext: ((Int) -> Unit)? = null,
+    onClearQueue: (() -> Unit)? = null,
 ) {
     WatchList(compact = !LocalIsPhone.current) { spec ->
         item { WatchPageHeader("播放队列", SurfaceTransformation(spec)) }
@@ -134,6 +136,18 @@ internal fun PlayQueuePage(
                 )
             }
         } else {
+            if (onClearQueue != null && entries.size > 1) {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.ClearAll,
+                        title = "清空待播队列",
+                        subtitle = "仅保留当前正在播放的曲目",
+                        click = onClearQueue,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
             itemsIndexed(entries, key = { _, e -> e.id }) { idx, entry ->
                 SurfaceButton(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).transformedHeight(this, spec),
@@ -169,15 +183,29 @@ internal fun PlayQueuePage(
                         )
                     }
                     if (!entry.isCurrent && entries.size > 1) {
-                        Box(
-                            Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable { onRemove(idx) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Close, "移出队列", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (onMoveNext != null) {
+                                Box(
+                                    Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                        .clickable { onMoveNext(idx) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.VerticalAlignTop, "顶到下一首", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .clickable { onRemove(idx) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Close, "移出队列", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     } else if (entry.isCurrent) {
                         Icon(Icons.Rounded.GraphicEq, "正在播放", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
@@ -198,6 +226,12 @@ internal fun AudioEffectsPage(
     onSelectSpeed: (Float) -> Unit,
     btAutoResume: Boolean = false,
     onToggleBtAutoResume: ((Boolean) -> Unit)? = null,
+    loudnessNorm: Boolean = false,
+    onToggleLoudnessNorm: ((Boolean) -> Unit)? = null,
+    smoothFade: Boolean = true,
+    onToggleSmoothFade: ((Boolean) -> Unit)? = null,
+    carLyricBroadcast: Boolean = false,
+    onToggleCarLyricBroadcast: ((Boolean) -> Unit)? = null,
 ) {
     val bandLabels = listOf("60Hz 低音", "230Hz 中低", "910Hz 人声", "3.6kHz 清晰", "14kHz 高音")
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -339,6 +373,42 @@ internal fun AudioEffectsPage(
                         }
                     }
                 }
+            }
+        }
+        if (onToggleLoudnessNorm != null) {
+            item {
+                ToggleRow(
+                    title = "跨平台响度均衡",
+                    subtitle = "温和动态音量补偿，缓解切歌音量忽大忽小",
+                    checked = loudnessNorm,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = { onToggleLoudnessNorm(!loudnessNorm) },
+                )
+            }
+        }
+        if (onToggleSmoothFade != null) {
+            item {
+                ToggleRow(
+                    title = "柔和淡入淡出",
+                    subtitle = "续播平顺渐入，睡眠定时最后 10 秒渐弱停播",
+                    checked = smoothFade,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = { onToggleSmoothFade(!smoothFade) },
+                )
+            }
+        }
+        if (onToggleCarLyricBroadcast != null) {
+            item {
+                ToggleRow(
+                    title = "蓝牙车机 / 外设实时歌词",
+                    subtitle = "通过 AVRCP 媒体元数据推送当前歌词句",
+                    checked = carLyricBroadcast,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = { onToggleCarLyricBroadcast(!carLyricBroadcast) },
+                )
             }
         }
         if (onToggleBtAutoResume != null) {

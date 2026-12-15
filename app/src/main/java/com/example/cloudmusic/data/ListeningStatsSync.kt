@@ -10,11 +10,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.net.HttpURLConnection
+import java.io.File
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
-import java.net.URL
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 data class StatsSyncResult(
     val success: Boolean,
@@ -24,17 +28,22 @@ data class StatsSyncResult(
 )
 
 /**
- * Zero-cloud bidirectional LAN HTTP sync between Android Phone and Wear OS Watch.
- * One device runs the lightweight host on port 18923; the peer connects to `ip:18923`,
- * exchanges listening stats + unified favorites in 1 round trip, and merges both ways.
+ * Zero-cloud bidirectional LAN TCP/HTTP sync & Wi-Fi audio transfer between Android Phone and Wear OS Watch.
+ * Uses raw TCP sockets (immune to Android Cleartext HTTP policy) on port 18923:
+ * - POST /sync : exchanges listening stats + unified favorites in 1 round trip
+ * - POST /upload-track : receives an offline audio file pushed from Phone to Watch
  */
 object ListeningStatsSync {
     const val DEFAULT_PORT = 18923
+    private const val MAX_JSON_BYTES = 4 * 1024 * 1024
+    private const val MAX_AUDIO_BYTES = 64 * 1024 * 1024
 
     fun localLanIp(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .asSequence()
+        val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .filter { it.isUp && !it.isLoopback }
+        // Prefer wlan interfaces first
+        val sorted = ifaces.sortedByDescending { it.name.startsWith("wlan", ignoreCase = true) }
+        sorted.asSequence()
             .flatMap { it.inetAddresses.toList().asSequence() }
             .filterIsInstance<Inet4Address>()
             .mapNotNull { it.hostAddress }
@@ -82,57 +91,88 @@ object ListeningStatsSync {
         scope: CoroutineScope,
         repository: ListeningStatsRepository,
         favoritesRepository: UnifiedFavoritesRepository? = null,
+        downloadRepository: NetEaseDownloadRepository? = null,
         port: Int = DEFAULT_PORT,
         onSynced: (Int) -> Unit = {},
+        onTrackReceived: (String) -> Unit = {},
     ): Pair<ServerSocket?, Job?> {
-        val server = runCatching { ServerSocket(port) }.getOrNull() ?: return null to null
+        val server = runCatching {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+            }
+        }.getOrNull() ?: return null to null
+
         val job = scope.launch(Dispatchers.IO) {
             try {
                 while (isActive && !server.isClosed) {
                     val socket = runCatching { server.accept() }.getOrNull() ?: break
                     launch(Dispatchers.IO) {
-                        socket.use { s ->
-                            s.soTimeout = 6_000
-                            val input = BufferedInputStream(s.getInputStream())
-                            val headerBuilder = StringBuilder()
-                            var contentLength = 0
-                            while (true) {
-                                val line = readAsciiLine(input) ?: break
-                                if (line.isEmpty()) break
-                                headerBuilder.append(line).append('\n')
-                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                                    contentLength = line.substringAfter(':').trim().toIntOrNull()?.coerceIn(0, 4_194_304) ?: 0
+                        runCatching {
+                            socket.use { s ->
+                                s.soTimeout = 20_000
+                                val input = BufferedInputStream(s.getInputStream())
+                                val requestLine = readAsciiLine(input) ?: return@use
+                                val path = requestLine.split(' ').getOrNull(1).orEmpty()
+                                val headers = mutableMapOf<String, String>()
+                                var contentLength = 0
+                                while (true) {
+                                    val line = readAsciiLine(input) ?: break
+                                    if (line.isEmpty()) break
+                                    val colon = line.indexOf(':')
+                                    if (colon > 0) {
+                                        val k = line.substring(0, colon).trim().lowercase()
+                                        val v = line.substring(colon + 1).trim()
+                                        headers[k] = v
+                                        if (k == "content-length") {
+                                            contentLength = v.toIntOrNull()?.coerceIn(0, MAX_AUDIO_BYTES) ?: 0
+                                        }
+                                    }
+                                }
+
+                                val out = BufferedOutputStream(s.getOutputStream())
+                                if (path.startsWith("/upload-track")) {
+                                    if (downloadRepository == null || contentLength <= 0) {
+                                        writeHttpResponse(out, 400, """{"ok":false,"error":"empty"}""".toByteArray())
+                                        return@use
+                                    }
+                                    val audioBytes = readExact(input, contentLength)
+                                    val trackId = headers["x-track-id"]?.toLongOrNull() ?: 0L
+                                    val title = decodeHeader(headers["x-track-title"].orEmpty())
+                                    val artist = decodeHeader(headers["x-track-artist"].orEmpty())
+                                    val album = decodeHeader(headers["x-track-album"].orEmpty())
+                                    val durationMs = headers["x-track-duration"]?.toLongOrNull() ?: 0L
+                                    val ext = headers["x-track-ext"].orEmpty().ifBlank { "mp3" }
+                                    val saved = downloadRepository.importTransferredTrack(
+                                        id = trackId,
+                                        title = title,
+                                        artist = artist,
+                                        album = album,
+                                        durationMs = durationMs,
+                                        ext = ext,
+                                        audioBytes = audioBytes,
+                                    )
+                                    if (saved != null) {
+                                        onTrackReceived(saved.title)
+                                        writeHttpResponse(out, 200, """{"ok":true}""".toByteArray())
+                                    } else {
+                                        writeHttpResponse(out, 500, """{"ok":false}""".toByteArray())
+                                    }
+                                } else {
+                                    val clampedLen = contentLength.coerceAtMost(MAX_JSON_BYTES)
+                                    val bodyBytes = if (clampedLen > 0) readExact(input, clampedLen) else ByteArray(0)
+                                    val (addedStats, addedFavs) = if (bodyBytes.isNotEmpty()) {
+                                        mergeSyncPayload(
+                                            String(bodyBytes, Charsets.UTF_8),
+                                            repository,
+                                            favoritesRepository,
+                                        )
+                                    } else 0 to 0
+                                    onSynced(addedStats + addedFavs)
+                                    val mergedPayload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
+                                    writeHttpResponse(out, 200, mergedPayload)
                                 }
                             }
-                            val bodyBytes = if (contentLength > 0) {
-                                val buf = ByteArray(contentLength)
-                                var read = 0
-                                while (read < contentLength) {
-                                    val n = input.read(buf, read, contentLength - read)
-                                    if (n <= 0) break
-                                    read += n
-                                }
-                                buf.copyOf(read)
-                            } else ByteArray(0)
-
-                            val (addedStats, addedFavs) = if (bodyBytes.isNotEmpty()) {
-                                mergeSyncPayload(
-                                    String(bodyBytes, Charsets.UTF_8),
-                                    repository,
-                                    favoritesRepository,
-                                )
-                            } else 0 to 0
-                            if (addedStats + addedFavs > 0) onSynced(addedStats + addedFavs)
-
-                            val mergedPayload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
-                            val out = BufferedOutputStream(s.getOutputStream())
-                            val respHeader = "HTTP/1.1 200 OK\r\n" +
-                                "Content-Type: application/json; charset=utf-8\r\n" +
-                                "Content-Length: ${mergedPayload.size}\r\n" +
-                                "Connection: close\r\n\r\n"
-                            out.write(respHeader.toByteArray(Charsets.US_ASCII))
-                            out.write(mergedPayload)
-                            out.flush()
                         }
                     }
                 }
@@ -148,50 +188,151 @@ object ListeningStatsSync {
         repository: ListeningStatsRepository,
         favoritesRepository: UnifiedFavoritesRepository? = null,
     ): StatsSyncResult = withContext(Dispatchers.IO) {
-        val cleaned = hostInput.trim()
+        val (host, port) = parseHostPort(hostInput)
+            ?: return@withContext StatsSyncResult(false, message = "请输入有效的局域网 IP 地址")
+        try {
+            val payload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), 4_500)
+                sock.soTimeout = 7_000
+                val out = BufferedOutputStream(sock.getOutputStream())
+                val reqHeader = "POST /sync HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${payload.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                out.write(payload)
+                out.flush()
+
+                val input = BufferedInputStream(sock.getInputStream())
+                val statusLine = readAsciiLine(input).orEmpty()
+                val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                var respLen = -1
+                while (true) {
+                    val line = readAsciiLine(input) ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                        respLen = line.substringAfter(':').trim().toIntOrNull()?.coerceIn(0, MAX_JSON_BYTES) ?: -1
+                    }
+                }
+                if (statusCode !in 200..299) {
+                    return@withContext StatsSyncResult(false, message = "对端返回异常（HTTP $statusCode）")
+                }
+                val respBytes = if (respLen >= 0) readExact(input, respLen) else input.readBounded(MAX_JSON_BYTES)
+                val respText = String(respBytes, Charsets.UTF_8)
+                val (addedStats, addedFavs) = mergeSyncPayload(respText, repository, favoritesRepository)
+                val msg = when {
+                    addedStats > 0 && addedFavs > 0 -> "双向同步完成，新增 $addedStats 条记录、$addedFavs 首收藏"
+                    addedStats > 0 -> "双向同步完成，新增 $addedStats 条播放记录"
+                    addedFavs > 0 -> "双向同步完成，新增 $addedFavs 首收藏"
+                    else -> "双向同步完成，数据已是最新"
+                }
+                StatsSyncResult(
+                    success = true,
+                    addedLocal = addedStats,
+                    addedFavorites = addedFavs,
+                    message = msg,
+                )
+            }
+        } catch (_: SocketTimeoutException) {
+            StatsSyncResult(false, message = "连接 $host:$port 超时，请确认同一 Wi-Fi 且对方已打开 App")
+        } catch (e: Exception) {
+            val detail = e.message?.take(42).orEmpty()
+            StatsSyncResult(false, message = "连接 $host:$port 失败${if (detail.isNotBlank()) "（$detail）" else ""}")
+        }
+    }
+
+    /**
+     * Transfers a downloaded local audio file from Phone to Watch over Wi-Fi LAN TCP.
+     */
+    internal suspend fun sendTrackToHost(
+        hostInput: String,
+        track: DownloadedNetEaseTrack,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val (host, port) = parseHostPort(hostInput) ?: return@withContext (false to "未找到手表 IP，请先在同步页输入或等待发现")
+        val file = File(track.filePath)
+        if (!file.isFile || file.length() <= 0L) {
+            return@withContext (false to "本地音频文件不存在")
+        }
+        if (file.length() > MAX_AUDIO_BYTES) {
+            return@withContext (false to "文件超过 64MB 限制")
+        }
+        try {
+            val bytes = file.readBytes()
+            val ext = file.extension.ifBlank { "mp3" }
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), 5_000)
+                sock.soTimeout = 25_000
+                val out = BufferedOutputStream(sock.getOutputStream())
+                val reqHeader = "POST /upload-track HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: ${bytes.size}\r\n" +
+                    "X-Track-Id: ${track.id}\r\n" +
+                    "X-Track-Title: ${encodeHeader(track.title)}\r\n" +
+                    "X-Track-Artist: ${encodeHeader(track.artist)}\r\n" +
+                    "X-Track-Album: ${encodeHeader(track.album)}\r\n" +
+                    "X-Track-Duration: ${track.durationMs}\r\n" +
+                    "X-Track-Ext: $ext\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                out.write(bytes)
+                out.flush()
+
+                val input = BufferedInputStream(sock.getInputStream())
+                val statusLine = readAsciiLine(input).orEmpty()
+                val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                if (code in 200..299) {
+                    true to "已无线传输「${track.title}」到手表"
+                } else {
+                    false to "手表接收失败（HTTP $code）"
+                }
+            }
+        } catch (e: Exception) {
+            false to "传输失败：${e.message?.take(40) ?: "请确认同 Wi-Fi 且手表已打开云腕音乐"}"
+        }
+    }
+
+    private fun parseHostPort(raw: String): Pair<String, Int>? {
+        val cleaned = raw.trim()
             .removePrefix("http://")
             .removePrefix("https://")
             .substringBefore('/')
-        if (cleaned.isBlank()) {
-            return@withContext StatsSyncResult(false, message = "请输入对方设备的局域网 IP 地址")
-        }
-        val address = if (':' in cleaned) cleaned else "$cleaned:$DEFAULT_PORT"
-        val url = runCatching { URL("http://$address/sync") }.getOrNull()
-            ?: return@withContext StatsSyncResult(false, message = "IP 地址格式无效")
-        val conn = runCatching { url.openConnection() as HttpURLConnection }.getOrNull()
-            ?: return@withContext StatsSyncResult(false, message = "无法连接目标设备")
-        try {
-            val payload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.connectTimeout = 4_500
-            conn.readTimeout = 7_000
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            conn.setRequestProperty("Content-Length", payload.size.toString())
-            conn.outputStream.use { it.write(payload) }
-            if (conn.responseCode !in 200..299) {
-                return@withContext StatsSyncResult(false, message = "同步失败（HTTP ${conn.responseCode}）")
-            }
-            val respText = conn.inputStream.use { String(it.readBounded(4_194_304), Charsets.UTF_8) }
-            val (addedStats, addedFavs) = mergeSyncPayload(respText, repository, favoritesRepository)
-            val msg = when {
-                addedStats > 0 && addedFavs > 0 -> "双向同步完成，新增 $addedStats 条记录、$addedFavs 首收藏"
-                addedStats > 0 -> "双向同步完成，新增 $addedStats 条播放记录"
-                addedFavs > 0 -> "双向同步完成，新增 $addedFavs 首收藏"
-                else -> "双向同步完成，数据已是最新"
-            }
-            StatsSyncResult(
-                success = true,
-                addedLocal = addedStats,
-                addedFavorites = addedFavs,
-                message = msg,
-            )
-        } catch (_: Exception) {
-            StatsSyncResult(false, message = "连接失败，请确认手机与手表在同一 Wi-Fi 且对方已打开 App")
-        } finally {
-            conn.disconnect()
-        }
+        if (cleaned.isBlank()) return null
+        val host = cleaned.substringBefore(':').trim()
+        val port = if (':' in cleaned) cleaned.substringAfter(':').toIntOrNull() ?: DEFAULT_PORT else DEFAULT_PORT
+        if (host.isBlank() || port !in 1..65535) return null
+        return host to port
     }
+
+    private fun writeHttpResponse(out: BufferedOutputStream, code: Int, body: ByteArray) {
+        val reason = if (code == 200) "OK" else "ERROR"
+        val header = "HTTP/1.1 $code $reason\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun readExact(input: BufferedInputStream, length: Int): ByteArray {
+        val buf = ByteArray(length)
+        var read = 0
+        while (read < length) {
+            val n = input.read(buf, read, length - read)
+            if (n <= 0) break
+            read += n
+        }
+        return if (read == length) buf else buf.copyOf(read)
+    }
+
+    private fun encodeHeader(value: String): String =
+        runCatching { URLEncoder.encode(value, "UTF-8") }.getOrDefault("")
+
+    private fun decodeHeader(value: String): String =
+        runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
 
     private fun readAsciiLine(input: BufferedInputStream): String? {
         val sb = StringBuilder()

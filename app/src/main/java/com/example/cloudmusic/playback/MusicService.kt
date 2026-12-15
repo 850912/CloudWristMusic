@@ -407,7 +407,19 @@ class MusicService : MediaSessionService() {
                 scrobbleTracker.onIsPlayingChanged(isPlaying)
                 appStatsTracker.onIsPlayingChanged(isPlaying)
                 publishWidgetSnapshot(player)
-                if (!isPlaying) saveQueueSnapshot()
+                if (isPlaying && audioEffects.smoothFade && sleepTimerJob?.isActive != true) {
+                    serviceScope.launch {
+                        val steps = 8
+                        for (i in 1..steps) {
+                            if (!player.isPlaying) break
+                            player.volume = (i.toFloat() / steps.toFloat()).coerceIn(0.12f, 1f)
+                            delay(30L)
+                        }
+                        if (sleepTimerJob?.isActive != true) player.volume = 1f
+                    }
+                } else if (!isPlaying) {
+                    saveQueueSnapshot()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -722,8 +734,8 @@ class MusicService : MediaSessionService() {
             while (true) {
                 val rem = (endElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 PlaybackExtrasHost.updateSleepTimer(SleepTimerState(active = true, endOfTrack = false, remainingMs = rem))
-                if (rem <= 4_000L && rem > 0L) {
-                    exoPlayer?.volume = (rem.toFloat() / 4_000f).coerceIn(0.05f, 1f)
+                if (rem <= 10_000L && rem > 0L) {
+                    exoPlayer?.volume = (rem.toFloat() / 10_000f).coerceIn(0.03f, 1f)
                 }
                 if (rem <= 0L) {
                     exoPlayer?.let { p ->
@@ -753,6 +765,79 @@ class MusicService : MediaSessionService() {
         sleepStopAtTrackEnd = false
         exoPlayer?.volume = 1f
         PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
+    }
+
+    internal fun moveNetEaseToNext(index: Int): Boolean {
+        if (index !in netEaseQueue.indices || index == netEaseIndex || netEaseQueue.size <= 1) return false
+        val mutable = netEaseQueue.toMutableList()
+        val item = mutable.removeAt(index)
+        val adjustedCurrent = if (index < netEaseIndex) netEaseIndex - 1 else netEaseIndex
+        val insertAt = (adjustedCurrent + 1).coerceIn(0, mutable.size)
+        mutable.add(insertAt, item)
+        netEaseQueue = mutable
+        netEaseIndex = adjustedCurrent
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        return true
+    }
+
+    internal fun clearActiveQueue() {
+        clearNetEaseQueue()
+        clearExternalQueue()
+        exoPlayer?.let { p ->
+            p.stop()
+            p.clearMediaItems()
+            publishWidgetSnapshot(p)
+        }
+    }
+
+    internal fun applyLoudnessNorm(enabled: Boolean) {
+        audioEffects.setLoudnessNorm(enabled)
+        exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
+    }
+
+    internal fun applySmoothFade(enabled: Boolean) {
+        audioEffects.setSmoothFade(enabled)
+    }
+
+    internal fun applyCarLyricBroadcast(enabled: Boolean) {
+        audioEffects.setCarLyricBroadcast(enabled)
+        if (!enabled) {
+            exoPlayer?.let { p ->
+                val cur = p.currentMediaItem ?: return@let
+                val idx = p.currentMediaItemIndex
+                if (idx in 0 until p.mediaItemCount) {
+                    // Restore original title if lyric was temporarily projected
+                    val origTitle = netEaseQueue.getOrNull(netEaseIndex)?.title
+                        ?: externalQueue.getOrNull(externalIndex)?.title
+                        ?: cur.mediaMetadata.displayTitle?.toString()
+                    if (!origTitle.isNullOrBlank() && origTitle != cur.mediaMetadata.title?.toString()) {
+                        val restored = cur.buildUpon()
+                            .setMediaMetadata(cur.mediaMetadata.buildUpon().setTitle(origTitle).build())
+                            .build()
+                        p.replaceMediaItem(idx, restored)
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun pushAvrcpLyricMetadata(lyricLine: String) {
+        if (!audioEffects.carLyricBroadcast) return
+        val clean = lyricLine.trim().take(64)
+        if (clean.isEmpty()) return
+        val p = exoPlayer ?: return
+        if (!p.isPlaying) return
+        val idx = p.currentMediaItemIndex
+        if (idx !in 0 until p.mediaItemCount) return
+        val cur = p.getMediaItemAt(idx)
+        if (cur.mediaMetadata.title?.toString() == clean) return
+        val origDisplay = cur.mediaMetadata.displayTitle ?: cur.mediaMetadata.title
+        val updatedMeta = cur.mediaMetadata.buildUpon()
+            .setTitle(clean)
+            .setDisplayTitle(origDisplay)
+            .build()
+        val updatedItem = cur.buildUpon().setMediaMetadata(updatedMeta).build()
+        runCatching { p.replaceMediaItem(idx, updatedItem) }
     }
 
     internal fun applyEqPreset(preset: EqPreset) {

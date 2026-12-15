@@ -55,6 +55,12 @@ enum class EarbudBrand(
         subtitle = "QC35 / QC45 / QC Ultra / NC700 · 降噪/通透/电量",
         supportsAnc = true,
     ),
+    VIVO_TWS(
+        label = "vivo / iQOO TWS",
+        subtitle = "TWS 4 / 4 Hi-Fi / 3e / Air3 Pro / 5 · 降噪/电量/低延迟",
+        supportsAnc = true,
+        supportsGameMode = true,
+    ),
     QUALCOMM_GAIA(
         label = "高通 GAIA 通用协议",
         subtitle = "漫步者/水月雨/森海塞尔/万魔/泥炭/倍思/绿联/EarFun",
@@ -113,6 +119,7 @@ internal object EarbudBrandDetector {
         if (uuidStrings.any { it.startsWith(SoundcoreCodec.UUID_VENDOR_PREFIX) }) return EarbudBrand.ANKER_SOUNDCORE
         if (uuids.any { it == XiaomiBudsCodec.UUID_MIUI_FD2D || it == XiaomiBudsCodec.UUID_REDMI_ALT }) return EarbudBrand.XIAOMI_REDMI
         if (uuids.any { it == HuaweiFreeBudsCodec.UUID_HUAWEI_HILINK }) return EarbudBrand.HUAWEI_FREEBUDS
+        if (uuids.any { it == VivoTwsCodec.UUID_VIVO_GAIA }) return EarbudBrand.VIVO_TWS
 
         // 2. Comprehensive model & brand name matching
         val n = deviceName.orEmpty().lowercase()
@@ -131,10 +138,12 @@ internal object EarbudBrandDetector {
                 EarbudBrand.SONY_MDR
             "bose" in n || "quietcomfort" in n || "qc35" in n || "qc45" in n || "qc ultra" in n || "nc 700" in n || "nc700" in n ->
                 EarbudBrand.BOSE_BMAP
+            "vivo tws" in n || "iqoo tws" in n || "tws 4" in n || "tws4" in n || "tws 3e" in n || "tws air" in n || "tws 5" in n ->
+                EarbudBrand.VIVO_TWS
             "edifier" in n || "漫步者" in n || "neobuds" in n || "lollipods" in n || "w820nb" in n ||
                 "moondrop" in n || "水月雨" in n || "space travel" in n || "sennheiser" in n || "momentum" in n ||
                 "1more" in n || "万魔" in n || "soundpeats" in n || "泥炭" in n || "baseus" in n || "倍思" in n ||
-                "ugreen" in n || "绿联" in n || "earfun" in n || "haylou" in n || "qcy" in n || "fiil" in n || "vivo tws" in n || "iqoo tws" in n ->
+                "ugreen" in n || "绿联" in n || "earfun" in n || "haylou" in n || "qcy" in n || "fiil" in n ->
                 EarbudBrand.QUALCOMM_GAIA
             "galaxy buds" in n || "buds2" in n || "buds 2" in n || "buds3" in n || "buds 3" in n || "buds4" in n || "buds 4" in n || "buds pro" in n || "buds fe" in n || "buds live" in n || "buds+" in n || "buds core" in n || "sm-r630" in n || "sm-r640" in n || "sm-r530" in n || "sm-r540" in n || "sm-r510" in n || "sm-r400" in n || "samsung" in n ->
                 EarbudBrand.SAMSUNG_BUDS
@@ -1393,5 +1402,158 @@ internal object AppleAirPodsBleCodec {
             leftInEar = leftInEar,
             rightInEar = rightInEar,
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. vivo / iQOO TWS Private GAIA RFCOMM Protocol
+// Reference: Zhaoyi-ya/TWS-Pods-PC (vivo/PROTOCOL.md) & hdzw1155/vivo-tws-watch-control
+// UUID: 00000837-d102-11e1-9b23-00025b00a5a5 (fallback RFCOMM channel 13)
+// Frame: FF | ver(3 or 4) | 00 | len | vendor(2B BE) | cmd(2B BE) | payload
+// ---------------------------------------------------------------------------
+internal enum class VivoModelProfile(val label: String, val controlVer: Int, val ancSuffix: ByteArray) {
+    TWS4_FAMILY("TWS 4 / 5 系", 4, byteArrayOf(0x03, 0x01)),
+    AIR3_PRO("TWS Air3 Pro", 3, byteArrayOf(0x04, 0x00)),
+    TWS3E("TWS 3e / 3 系", 3, byteArrayOf(0x03)),
+}
+
+internal data class VivoFrame(
+    val version: Int,
+    val vendor: Int,
+    val cmd: Int,
+    val payload: ByteArray,
+)
+
+internal object VivoTwsCodec {
+    val UUID_VIVO_GAIA: UUID = UUID.fromString("00000837-d102-11e1-9b23-00025b00a5a5")
+    const val FALLBACK_RFCOMM_CHANNEL = 13
+
+    const val VENDOR_GAIA = 0x000A
+    const val VENDOR_VIVO = 0x001B
+
+    const val CMD_HANDSHAKE = 0x0300
+    const val CMD_GET_BATTERY = 0x0207
+    const val CMD_REPORT_BATTERY = 0x8207
+    const val CMD_SET_NOISE_MODE = 0x0130
+    const val CMD_GET_NOISE_MODE = 0x0230
+    const val CMD_ACK_NOISE_MODE = 0x8130
+    const val CMD_REPORT_NOISE_MODE = 0x8230
+    const val CMD_FIND_EARBUDS = 0x0120
+    const val CMD_SET_GAME_MODE = 0x0151
+
+    fun detectProfile(deviceName: String?): VivoModelProfile {
+        val n = deviceName.orEmpty().lowercase()
+        return when {
+            "air3" in n || "air 3" in n -> VivoModelProfile.AIR3_PRO
+            "3e" in n || "tws3" in n || "tws 3" in n -> VivoModelProfile.TWS3E
+            else -> VivoModelProfile.TWS4_FAMILY
+        }
+    }
+
+    fun encodeFrame(version: Int, vendor: Int, cmd: Int, payload: ByteArray = ByteArray(0)): ByteArray {
+        val out = ByteArray(8 + payload.size)
+        out[0] = 0xFF.toByte()
+        out[1] = (version and 0xFF).toByte()
+        out[2] = 0x00
+        out[3] = (payload.size and 0xFF).toByte()
+        out[4] = ((vendor shr 8) and 0xFF).toByte()
+        out[5] = (vendor and 0xFF).toByte()
+        out[6] = ((cmd shr 8) and 0xFF).toByte()
+        out[7] = (cmd and 0xFF).toByte()
+        if (payload.isNotEmpty()) payload.copyInto(out, destinationOffset = 8)
+        return out
+    }
+
+    fun buildHandshake(): ByteArray = encodeFrame(4, VENDOR_GAIA, CMD_HANDSHAKE)
+
+    fun buildNotifySubscribeChain(): List<ByteArray> =
+        (0x0202..0x0206).map { cmd -> encodeFrame(4, VENDOR_VIVO, cmd) }
+
+    // Battery query is ALWAYS v4 across all vivo TWS generations
+    fun buildGetBattery(): ByteArray = encodeFrame(4, VENDOR_VIVO, CMD_GET_BATTERY)
+
+    fun buildGetAnc(profile: VivoModelProfile): ByteArray =
+        encodeFrame(profile.controlVer, VENDOR_VIVO, CMD_GET_NOISE_MODE)
+
+    fun buildSetAnc(mode: EarbudAncMode, profile: VivoModelProfile): ByteArray {
+        val code: Byte = when (mode) {
+            EarbudAncMode.ANC -> 0x00
+            EarbudAncMode.OFF -> 0x01
+            EarbudAncMode.AMBIENT, EarbudAncMode.ADAPTIVE -> 0x02
+        }
+        val payload = ByteArray(1 + profile.ancSuffix.size)
+        payload[0] = code
+        profile.ancSuffix.copyInto(payload, destinationOffset = 1)
+        return encodeFrame(profile.controlVer, VENDOR_VIVO, CMD_SET_NOISE_MODE, payload)
+    }
+
+    fun buildSetGameMode(enabled: Boolean, profile: VivoModelProfile): ByteArray =
+        encodeFrame(profile.controlVer, VENDOR_VIVO, CMD_SET_GAME_MODE, byteArrayOf(if (enabled) 1 else 0))
+
+    fun buildFindEarbuds(start: Boolean, profile: VivoModelProfile): ByteArray =
+        encodeFrame(profile.controlVer, VENDOR_VIVO, CMD_FIND_EARBUDS, byteArrayOf(if (start) 1 else 0))
+
+    fun parseFrames(data: ByteArray): Pair<List<VivoFrame>, ByteArray> {
+        val frames = mutableListOf<VivoFrame>()
+        var i = 0
+        while (i < data.size) {
+            if ((data[i].toInt() and 0xFF) != 0xFF) {
+                i++
+                continue
+            }
+            if (i + 8 > data.size) break
+            val ver = data[i + 1].toInt() and 0xFF
+            val flags = data[i + 2].toInt() and 0xFF
+            val payloadLen = data[i + 3].toInt() and 0xFF
+            val checksumLen = if ((flags and 0x01) != 0) 1 else 0
+            val totalLen = 8 + payloadLen + checksumLen
+            if (ver !in 1..5 || totalLen > 260) {
+                i++
+                continue
+            }
+            if (i + totalLen > data.size) break
+            val vendor = ((data[i + 4].toInt() and 0xFF) shl 8) or (data[i + 5].toInt() and 0xFF)
+            val cmd = ((data[i + 6].toInt() and 0xFF) shl 8) or (data[i + 7].toInt() and 0xFF)
+            val payload = data.copyOfRange(i + 8, i + 8 + payloadLen)
+            frames += VivoFrame(ver, vendor, cmd, payload)
+            i += totalLen
+        }
+        val rem = if (i < data.size) data.copyOfRange(i, data.size) else ByteArray(0)
+        return frames to rem
+    }
+
+    fun parseBattery(frame: VivoFrame): EarbudBatteryInfo? {
+        if (frame.vendor != VENDOR_VIVO || frame.cmd != CMD_REPORT_BATTERY) return null
+        val p = frame.payload
+        if (p.size < 4) return null
+        val offset = if (p.size >= 5 && (p[0].toInt() and 0xFF) == 0x00) 1 else 0
+        if (p.size < offset + 3) return null
+        val left = (p[offset].toInt() and 0xFF).takeIf { it in 0..100 }
+        val right = (p[offset + 1].toInt() and 0xFF).takeIf { it in 0..100 }
+        val caseLvl = (p[offset + 2].toInt() and 0xFF).takeIf { it in 0..100 }
+        val chg = if (p.size > offset + 3) (p[offset + 3].toInt() and 0xFF) else 0
+        if (left == null && right == null && caseLvl == null) return null
+        return EarbudBatteryInfo(
+            left = left,
+            right = right,
+            caseLevel = caseLvl,
+            leftCharging = (chg and 0x01) != 0,
+            rightCharging = (chg and 0x02) != 0,
+            caseCharging = (chg and 0x04) != 0,
+        )
+    }
+
+    fun parseAncMode(frame: VivoFrame): EarbudAncMode? {
+        if (frame.vendor != VENDOR_VIVO) return null
+        if (frame.cmd != CMD_ACK_NOISE_MODE && frame.cmd != CMD_REPORT_NOISE_MODE) return null
+        val p = frame.payload
+        if (p.size < 2) return null
+        val modeByte = p[1].toInt() and 0xFF
+        return when (modeByte) {
+            0 -> EarbudAncMode.ANC
+            1 -> EarbudAncMode.OFF
+            2 -> EarbudAncMode.AMBIENT
+            else -> null
+        }
     }
 }

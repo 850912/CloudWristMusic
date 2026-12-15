@@ -2,14 +2,13 @@ package com.cloudwrist.music.ui
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,16 +19,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,22 +44,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.cloudwrist.music.data.Song
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 internal enum class LocalLibraryGroupTab(val label: String) {
     ALL("全部"),
@@ -162,11 +182,6 @@ internal fun LocalLibraryGroupTabRow(
     }
 }
 
-/**
- * Pure-black OLED minimal AOD playback screen for Wear OS watches.
- * Displays only current clock time, song title, and current lyric line to minimize
- * pixel burn-in and battery consumption, with double-tap to exit.
- */
 private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -174,19 +189,29 @@ private tailrec fun android.content.Context.findActivity(): Activity? = when (th
 }
 
 /**
- * Wear OS Always-On / Ambient-inspired minimal OLED playback screen.
- * Follows Google Wear OS Always-On developer guidelines:
- * - True black (#000000) background (>85% black pixels) with zero animations or high-frequency bars.
- * - Minute-cadence clock refresh to minimize CPU wakeups.
- * - Safe >= 10px edge padding (28dp/26dp) + low-luminance thin typography + outline pill when
- *   [burnInProtection] is enabled.
- * - Optional [blindGestures] (single-tap play/pause, swipe prev/next) controlled by user in Settings.
+ * Wear OS Music Watchface & Always-On OLED Playback Screen.
+ *
+ * - Normal mode ([powerSaving] = false): A horological music watchface with 60-tick circular bezel,
+ *   outer playback progress arc, large tabular timepiece, date capsule, frosted Now-Playing glass
+ *   pill with mini circular cover, and either Gaussian-blurred album art ([WatchFaceStyle.COVER_BLUR])
+ *   or static Monet fluid color mesh ([WatchFaceStyle.FLUID]).
+ * - Power-saving mode ([powerSaving] = true): Pure-black (#000000) Wear OS Always-On minimal screen
+ *   following Google Wear OS burn-in guidelines (>85% black pixels, minute-cadence refresh, safe
+ *   >= 10px edge padding, thin low-luminance typography, and 8-step pixel shift).
  */
 @Composable
 internal fun WatchAodPlaybackOverlay(
     title: String,
+    artist: String = "",
     activeLyricLine: String,
     isPlaying: Boolean,
+    artwork: Bitmap? = null,
+    coverTone: Color = Color(0xFF3E4E6E),
+    secondaryCoverTone: Color = Color(0xFF1F2A44),
+    accent: Color = Color(0xFFA8C7FA),
+    progressFraction: Float = 0f,
+    powerSaving: Boolean = false,
+    watchFaceStyle: WatchFaceStyle = WatchFaceStyle.COVER_BLUR,
     burnInProtection: Boolean = true,
     blindGestures: Boolean = true,
     onTogglePlay: () -> Unit = {},
@@ -195,10 +220,11 @@ internal fun WatchAodPlaybackOverlay(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
-    DisposableEffect(burnInProtection) {
+    val applyDimBrightness = powerSaving && burnInProtection
+    DisposableEffect(applyDimBrightness) {
         val window = context.findActivity()?.window
         val prevBrightness = window?.attributes?.screenBrightness ?: -1f
-        if (window != null && burnInProtection) {
+        if (window != null && applyDimBrightness) {
             val attrs = window.attributes
             attrs.screenBrightness = 0.08f
             window.attributes = attrs
@@ -213,107 +239,392 @@ internal fun WatchAodPlaybackOverlay(
     }
 
     var clockText by remember { mutableStateOf("") }
+    var dateText by remember { mutableStateOf("") }
     var shiftStep by remember { mutableIntStateOf(0) }
-    LaunchedEffect(burnInProtection) {
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    LaunchedEffect(powerSaving, burnInProtection) {
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val dateFmt = SimpleDateFormat("M月d日 E", Locale.getDefault())
         while (true) {
-            clockText = fmt.format(Date())
-            if (burnInProtection) {
+            val now = Date()
+            clockText = timeFmt.format(now)
+            dateText = dateFmt.format(now)
+            if (powerSaving && burnInProtection) {
                 shiftStep = (shiftStep + 1) % 8
             }
-            // Minute-level tick matching Wear OS AmbientTickEffect guidance
-            delay(60_000L)
+            // Refresh aligned to minute cadence to avoid waking CPU
+            val msIntoMinute = now.time % 60_000L
+            delay((60_000L - msIntoMinute).coerceIn(1_000L, 60_000L))
         }
     }
-    val pixelOffsets = remember {
-        listOf(0 to 0, 5 to -4, 6 to 3, 2 to 6, -5 to 4, -6 to -2, -3 to -6, 3 to 5)
+
+    // Pre-blur album cover off the UI thread when in Cover Blur Watchface mode
+    var blurredCover by remember { mutableStateOf<ImageBitmap?>(null) }
+    val miniCover = remember(artwork) { artwork?.asImageBitmap() }
+    LaunchedEffect(artwork, powerSaving, watchFaceStyle) {
+        if (powerSaving || watchFaceStyle != WatchFaceStyle.COVER_BLUR || artwork == null) {
+            blurredCover = null
+        } else {
+            blurredCover = withContext(Dispatchers.Default) {
+                runCatching { preBlurBackdropBitmap(artwork, radiusDp = 20).asImageBitmap() }.getOrNull()
+            }
+        }
     }
-    val (shiftX, shiftY) = if (burnInProtection) pixelOffsets[shiftStep] else (0 to 0)
 
-    val clockAlpha = if (burnInProtection) 0.72f else 0.90f
-    val titleAlpha = if (burnInProtection) 0.62f else 0.82f
-    val lyricAlpha = if (burnInProtection) 0.70f else 0.88f
+    val gestureModifier = Modifier
+        .fillMaxSize()
+        .pointerInput(blindGestures) {
+            detectTapGestures(
+                onTap = { if (blindGestures) onTogglePlay() },
+                onDoubleTap = { onExit() },
+            )
+        }
+        .pointerInput(blindGestures) {
+            if (!blindGestures) return@pointerInput
+            var dragSum = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { dragSum = 0f },
+                onHorizontalDrag = { _, dragAmount -> dragSum += dragAmount },
+                onDragEnd = {
+                    if (dragSum > 60f) onPrev()
+                    else if (dragSum < -60f) onNext()
+                },
+            )
+        }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(blindGestures) {
-                detectTapGestures(
-                    onTap = { if (blindGestures) onTogglePlay() },
-                    onDoubleTap = { onExit() },
-                )
-            }
-            .pointerInput(blindGestures) {
-                if (!blindGestures) return@pointerInput
-                var dragSum = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { dragSum = 0f },
-                    onHorizontalDrag = { _, dragAmount -> dragSum += dragAmount },
-                    onDragEnd = {
-                        if (dragSum > 60f) onPrev()
-                        else if (dragSum < -60f) onNext()
-                    },
-                )
-            }
-            // >= 10px safe edge padding per Wear OS burn-in protection guidelines
-            .padding(horizontal = 28.dp, vertical = 26.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.offset { IntOffset(shiftX, shiftY) },
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+    if (powerSaving) {
+        // Pure-black Wear OS Always-On minimal mode (OLED power-saving)
+        val pixelOffsets = remember {
+            listOf(0 to 0, 5 to -4, 6 to 3, 2 to 6, -5 to 4, -6 to -2, -3 to -6, 3 to 5)
+        }
+        val (shiftX, shiftY) = if (burnInProtection) pixelOffsets[shiftStep] else (0 to 0)
+        val clockAlpha = if (burnInProtection) 0.72f else 0.90f
+        val titleAlpha = if (burnInProtection) 0.62f else 0.82f
+        val lyricAlpha = if (burnInProtection) 0.70f else 0.88f
+
+        Box(
+            modifier = gestureModifier
+                .background(Color.Black)
+                .padding(horizontal = 28.dp, vertical = 26.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = clockText,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Light,
-                color = Color.White.copy(alpha = clockAlpha),
-            )
-            Text(
-                text = title.ifBlank { "云腕音乐" },
-                fontSize = 13.sp,
-                fontWeight = if (burnInProtection) FontWeight.Normal else FontWeight.Medium,
-                color = Color.White.copy(alpha = titleAlpha),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-            if (activeLyricLine.isNotBlank()) {
+            Column(
+                modifier = Modifier.offset { IntOffset(shiftX, shiftY) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
                 Text(
-                    text = activeLyricLine,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    text = clockText,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.Light,
-                    color = Color.White.copy(alpha = lyricAlpha),
-                    maxLines = 2,
+                    letterSpacing = (-0.5).sp,
+                    color = Color.White.copy(alpha = clockAlpha),
+                )
+                Text(
+                    text = title.ifBlank { "云腕音乐" },
+                    fontSize = 13.sp,
+                    fontWeight = if (burnInProtection) FontWeight.Normal else FontWeight.Medium,
+                    color = Color.White.copy(alpha = titleAlpha),
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
+                if (activeLyricLine.isNotBlank()) {
+                    Text(
+                        text = activeLyricLine,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Light,
+                        color = Color.White.copy(alpha = lyricAlpha),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = if (burnInProtection) 0.24f else 0.36f),
+                            shape = RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = when {
+                            !blindGestures -> if (isPlaying) "省电息屏 · 双击退出" else "已暂停 · 双击退出"
+                            isPlaying -> "单击暂停 · 滑动切歌 · 双击退出"
+                            else -> "已暂停 · 单击续播 · 双击退出"
+                        },
+                        fontSize = 9.sp,
+                        color = Color.White.copy(alpha = 0.42f),
+                        maxLines = 1,
+                    )
+                }
             }
-            Spacer(Modifier.height(2.dp))
-            // Outlined (non-solid fill) status capsule following Wear OS Always-on outline guidance
+        }
+        return
+    }
+
+    // Rich Music Watchface Mode (Cover Blur or Fluid Monet Mesh + Horological Dial)
+    val clampedProgress = progressFraction.coerceIn(0f, 1f)
+    Box(
+        modifier = gestureModifier.background(Color(0xFF07090F)),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Layer 1: Watchface Backdrop
+        if (watchFaceStyle == WatchFaceStyle.COVER_BLUR && blurredCover != null) {
+            Image(
+                bitmap = blurredCover!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Luxury radial + vertical dark vignette for crisp dial legibility
             Box(
                 modifier = Modifier
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = if (burnInProtection) 0.24f else 0.36f),
-                        shape = RoundedCornerShape(999.dp),
-                    )
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Black.copy(alpha = 0.42f),
+                                0.45f to Color.Black.copy(alpha = 0.36f),
+                                1.0f to Color.Black.copy(alpha = 0.78f),
+                            ),
+                        ),
+                    ),
+            )
+        } else {
+            // Static Monet Fluid Mesh (zero 60fps redraw cost, rich glassy depth)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawRect(Color(0xFF07090F))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(coverTone.copy(alpha = 0.78f), Color.Transparent),
+                        center = Offset(w * 0.24f, h * 0.24f),
+                        radius = w * 0.72f,
+                    ),
+                    radius = w * 0.72f,
+                    center = Offset(w * 0.24f, h * 0.24f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(secondaryCoverTone.copy(alpha = 0.72f), Color.Transparent),
+                        center = Offset(w * 0.78f, h * 0.72f),
+                        radius = w * 0.76f,
+                    ),
+                    radius = w * 0.76f,
+                    center = Offset(w * 0.78f, h * 0.72f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.34f), Color.Transparent),
+                        center = Offset(w * 0.68f, h * 0.22f),
+                        radius = w * 0.52f,
+                    ),
+                    radius = w * 0.52f,
+                    center = Offset(w * 0.68f, h * 0.22f),
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.14f),
+                            Color.Black.copy(alpha = 0.30f),
+                            Color.Black.copy(alpha = 0.62f),
+                        ),
+                    ),
+                )
+            }
+        }
+
+        // Layer 2: 60-Tick Horological Bezel + Outer Playback Progress Arc
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val minDim = size.minDimension
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val tickOuterR = minDim * 0.472f
+            for (i in 0 until 60) {
+                val isHour = i % 5 == 0
+                val angleRad = (i * 6.0 - 90.0) * PI / 180.0
+                val innerR = tickOuterR - if (isHour) 6.5.dp.toPx() else 3.2.dp.toPx()
+                val sx = center.x + (cos(angleRad) * innerR).toFloat()
+                val sy = center.y + (sin(angleRad) * innerR).toFloat()
+                val ex = center.x + (cos(angleRad) * tickOuterR).toFloat()
+                val ey = center.y + (sin(angleRad) * tickOuterR).toFloat()
+                drawLine(
+                    color = Color.White.copy(alpha = if (isHour) 0.46f else 0.16f),
+                    start = Offset(sx, sy),
+                    end = Offset(ex, ey),
+                    strokeWidth = if (isHour) 1.6.dp.toPx() else 0.9.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Outer playback progress track + glowing progress arc
+            val arcInset = 4.dp.toPx()
+            val arcSize = Size(size.width - arcInset * 2f, size.height - arcInset * 2f)
+            val topLeft = Offset(arcInset, arcInset)
+            drawArc(
+                color = Color.White.copy(alpha = 0.12f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+            )
+            if (clampedProgress > 0.002f) {
+                val sweep = 360f * clampedProgress
+                drawArc(
+                    color = accent.copy(alpha = 0.92f),
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                )
+                val headAngleRad = (sweep - 90.0) * PI / 180.0
+                val arcRadius = arcSize.minDimension / 2f
+                val headX = center.x + (cos(headAngleRad) * arcRadius).toFloat()
+                val headY = center.y + (sin(headAngleRad) * arcRadius).toFloat()
+                drawCircle(
+                    color = Color.White,
+                    radius = 2.6.dp.toPx(),
+                    center = Offset(headX, headY),
+                )
+            }
+        }
+
+        // Layer 3: Dial Face Content
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            // Top date & playback indicator capsule
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isPlaying) accent else Color.White.copy(alpha = 0.4f)),
+                )
                 Text(
-                    text = when {
-                        !blindGestures -> if (isPlaying) "息屏播放中 · 双击退出" else "已暂停 · 双击退出"
-                        isPlaying -> "单击暂停 · 滑动切歌 · 双击退出"
-                        else -> "已暂停 · 单击续播 · 双击退出"
-                    },
-                    fontSize = 9.sp,
-                    color = Color.White.copy(alpha = 0.42f),
+                    text = dateText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.6.sp,
+                    color = Color.White.copy(alpha = 0.78f),
                     maxLines = 1,
                 )
             }
+
+            Spacer(Modifier.height(2.dp))
+
+            // Hero Timepiece
+            Text(
+                text = clockText,
+                fontSize = 44.sp,
+                lineHeight = 46.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-1.5).sp,
+                color = Color.White,
+                maxLines = 1,
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // Frosted Glass Now-Playing Pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.13f))
+                    .border(
+                        width = 0.6.dp,
+                        color = Color.White.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(999.dp),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                if (miniCover != null) {
+                    Image(
+                        bitmap = miniCover,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.28f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title.ifBlank { "云腕音乐" },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (artist.isNotBlank()) {
+                        Text(
+                            text = artist,
+                            fontSize = 9.5.sp,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.86f),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Active lyric line or subtle gesture hint
+            Text(
+                text = when {
+                    activeLyricLine.isNotBlank() -> activeLyricLine
+                    blindGestures -> "单击暂停 · 滑动切歌 · 双击退出"
+                    else -> "双击屏幕退出表盘"
+                },
+                fontSize = 10.sp,
+                color = Color.White.copy(alpha = if (activeLyricLine.isNotBlank()) 0.80f else 0.48f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(0.86f),
+            )
         }
     }
 }

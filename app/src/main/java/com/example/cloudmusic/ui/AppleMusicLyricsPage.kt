@@ -423,6 +423,7 @@ internal fun AppleLyricsPage(
         }
     }
 
+    val isWatchPolling = !LocalIsPhone.current
     val needsHighRefreshState = rememberUpdatedState(activeHasWords || showIntroDots || showActiveInterlude)
     KeepScreenOn(enabled = visible && playing && lines.isNotEmpty() && customization.keepLyricsScreenOn && !reduced)
 
@@ -439,7 +440,7 @@ internal fun AppleLyricsPage(
                         }
                     }
                 } else {
-                    delay(if (reduced) 200 else 90)
+                    delay(if (reduced) 240 else if (isWatchPolling) 160 else 90)
                     val sampled = anchor.sample(true)
                     drawClockState.longValue = sampled
                     lyricClockState.longValue = sampled

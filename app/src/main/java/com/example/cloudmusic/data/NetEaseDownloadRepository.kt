@@ -605,4 +605,53 @@ class NetEaseDownloadRepository(context: Context) {
             }
         }
     }
+
+    suspend fun importTransferredTrack(
+        id: Long,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        ext: String,
+        audioBytes: ByteArray,
+    ): DownloadedNetEaseTrack? = withContext(Dispatchers.IO) {
+        if (audioBytes.isEmpty()) return@withContext null
+        runCatching {
+            downloadsDir.mkdirs()
+            val safeExt = ext.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "mp3" }
+            val safeId = if (id != 0L) id else -(System.currentTimeMillis() and 0x7FFFFFFFL)
+            val target = File(downloadsDir, "transfer_${safeId}.$safeExt")
+            target.writeBytes(audioBytes)
+            val entry = DownloadedNetEaseTrack(
+                id = safeId,
+                title = title.ifBlank { "无线传输曲目" },
+                artist = artist.ifBlank { "未知音乐人" },
+                album = album,
+                durationMs = durationMs.coerceAtLeast(0L),
+                coverUrl = "",
+                filePath = target.absolutePath,
+                quality = "wifi",
+                fileSizeBytes = target.length(),
+                downloadedAt = System.currentTimeMillis(),
+            )
+            indexMutex.withLock {
+                val updated = _tracks.value.filterNot { it.id == safeId } + entry
+                _tracks.value = updated.sortedByDescending { it.downloadedAt }
+                _statuses.value = _statuses.value + (safeId to DownloadStatus.Downloaded(target.absolutePath, target.length()))
+                val arr = JSONArray()
+                _tracks.value.forEach { arr.put(it.toJson()) }
+                val af = AtomicFile(indexFile)
+                val fos = af.startWrite()
+                try {
+                    fos.write(arr.toString().toByteArray(Charsets.UTF_8))
+                    af.finishWrite(fos)
+                } catch (t: Throwable) {
+                    af.failWrite(fos)
+                    throw t
+                }
+            }
+            entry
+        }.getOrNull()
+    }
+
 }

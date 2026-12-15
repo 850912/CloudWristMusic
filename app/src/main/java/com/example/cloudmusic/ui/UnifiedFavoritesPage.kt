@@ -1,5 +1,9 @@
 package com.cloudwrist.music.ui
 
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,20 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import android.content.Intent
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.FileProvider
-import java.io.File
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,11 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.material3.Icon
@@ -53,6 +54,13 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.cloudwrist.music.data.FavoritePlatform
 import com.cloudwrist.music.data.UnifiedFavoriteTrack
 import com.cloudwrist.music.data.UnifiedFavoritesRepository
+import java.io.File
+
+private enum class FavoriteSortMode(val label: String) {
+    RECENT("最近收藏"),
+    TITLE("按歌名"),
+    ARTIST("按歌手"),
+}
 
 private fun platformBadgeColor(platform: FavoritePlatform): Color = when (platform) {
     FavoritePlatform.LOCAL -> Color(0xFF4CAF50)
@@ -74,6 +82,8 @@ internal fun UnifiedFavoritesPage(
     val haptics = rememberWatchHaptics()
     val context = LocalContext.current
     var selectedPlatform by remember { mutableStateOf<FavoritePlatform?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(FavoriteSortMode.RECENT) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -108,7 +118,11 @@ internal fun UnifiedFavoritesPage(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "导出聚合收藏 ($ext)"))
+            if (intent.resolveActivity(context.packageManager) == null) {
+                Toast.makeText(context, "当前设备不支持系统分享，请到「听歌统计」使用本地快照备份", Toast.LENGTH_LONG).show()
+            } else {
+                context.startActivity(Intent.createChooser(intent, "导出聚合收藏 ($ext)"))
+            }
         }.onFailure {
             Toast.makeText(context, "导出失败", Toast.LENGTH_SHORT).show()
         }
@@ -122,8 +136,25 @@ internal fun UnifiedFavoritesPage(
     } else {
         null
     }
-    val filtered = remember(allItems, effectivePlatform) {
-        if (effectivePlatform == null) allItems else allItems.filter { it.platform == effectivePlatform }
+    val filtered = remember(allItems, effectivePlatform, searchQuery, sortMode) {
+        val byPlatform = if (effectivePlatform == null) allItems else allItems.filter { it.platform == effectivePlatform }
+        val q = searchQuery.trim()
+        val byQuery = if (q.isEmpty()) {
+            byPlatform
+        } else {
+            byPlatform.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.album.contains(q, ignoreCase = true)
+            }
+        }
+        when (sortMode) {
+            FavoriteSortMode.RECENT -> byQuery
+            FavoriteSortMode.TITLE -> byQuery.sortedBy { it.title.lowercase() }
+            FavoriteSortMode.ARTIST -> byQuery.sortedWith(
+                compareBy<UnifiedFavoriteTrack> { it.artist.lowercase() }.thenBy { it.title.lowercase() },
+            )
+        }
     }
 
     WatchList(compact = !isPhone) { spec ->
@@ -140,6 +171,93 @@ internal fun UnifiedFavoritesPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = if (isPhone) TextAlign.Start else TextAlign.Center,
                 )
+            }
+        }
+
+        if (allItems.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                            .padding(horizontal = 10.dp, vertical = if (isPhone) 8.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(if (isPhone) 16.dp else 13.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "筛选歌名/歌手…",
+                                    fontSize = if (isPhone) 12.sp else 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = Color.White,
+                                    fontSize = if (isPhone) 12.sp else 10.sp,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(if (isPhone) 16.dp else 13.dp)
+                                    .clickable { searchQuery = "" },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f))
+                            .clickable {
+                                haptics.tap()
+                                val entries = FavoriteSortMode.entries
+                                sortMode = entries[(sortMode.ordinal + 1) % entries.size]
+                            }
+                            .padding(horizontal = 9.dp, vertical = if (isPhone) 8.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "排序",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(if (isPhone) 14.dp else 12.dp),
+                        )
+                        Text(
+                            text = sortMode.label,
+                            fontSize = if (isPhone) 11.sp else 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
 
@@ -193,13 +311,14 @@ internal fun UnifiedFavoritesPage(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "暂无聚合收藏",
+                            text = if (searchQuery.isNotBlank()) "未找到匹配曲目" else "暂无聚合收藏",
                             fontSize = if (isPhone) 16.sp else 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "在播放页「更多选项」中点击收藏，即可把本地、网易云、QQ、酷狗、酷我、咪咕的歌曲统一收进这里",
+                            text = if (searchQuery.isNotBlank()) "试试清空筛选关键词或切换平台标签"
+                            else "在播放页「更多选项」中点击收藏，即可把本地、网易云、QQ、酷狗、酷我、咪咕的歌曲统一收进这里",
                             fontSize = if (isPhone) 12.sp else 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -298,39 +417,63 @@ internal fun UnifiedFavoritesPage(
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (allItems.isNotEmpty()) {
+        if (isPhone) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (allItems.isNotEmpty()) {
+                        FavoriteFilterChip(
+                            label = "导出 JSON",
+                            selected = false,
+                            onClick = {
+                                haptics.tap()
+                                exportAndShare(isM3u = false)
+                            },
+                        )
+                        FavoriteFilterChip(
+                            label = "导出 M3U",
+                            selected = false,
+                            onClick = {
+                                haptics.tap()
+                                exportAndShare(isM3u = true)
+                            },
+                        )
+                    }
                     FavoriteFilterChip(
-                        label = "导出 JSON",
+                        label = "导入备份",
                         selected = false,
+                        accent = MaterialTheme.colorScheme.primary,
                         onClick = {
                             haptics.tap()
-                            exportAndShare(isM3u = false)
-                        },
-                    )
-                    FavoriteFilterChip(
-                        label = "导出 M3U",
-                        selected = false,
-                        onClick = {
-                            haptics.tap()
-                            exportAndShare(isM3u = true)
+                            val probe = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                            if (probe.resolveActivity(context.packageManager) == null) {
+                                Toast.makeText(
+                                    context,
+                                    "当前设备无系统文件选择器，请在「听歌统计」使用本地快照或局域网同步",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } else {
+                                importLauncher.launch(arrayOf("application/json", "audio/x-mpegurl", "text/*", "*/*"))
+                            }
                         },
                     )
                 }
-                FavoriteFilterChip(
-                    label = "导入备份",
-                    selected = false,
-                    accent = MaterialTheme.colorScheme.primary,
-                    onClick = {
-                        haptics.tap()
-                        importLauncher.launch(arrayOf("application/json", "audio/x-mpegurl", "text/*", "*/*"))
-                    },
+            }
+        } else {
+            item {
+                Text(
+                    text = "手表备份/恢复请前往「听歌统计」使用本地快照或手机局域网一键同步",
+                    fontSize = 9.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
                 )
             }
         }

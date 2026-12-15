@@ -300,6 +300,30 @@ class PlayerConnection(context: Context) : Player.Listener {
         }
     }
 
+    fun moveQueueItemToNext(index: Int): Boolean {
+        if (released) return false
+        return when {
+            NetEasePlaybackHost.hasQueue() -> PlaybackExtrasHost.moveNetEaseToNext(index)
+            ExternalPlaybackHost.hasQueue() -> false
+            else -> {
+                val p = controller ?: return false
+                val cur = p.currentMediaItemIndex
+                if (index in 0 until p.mediaItemCount && index != cur) {
+                    val target = if (index < cur) cur else (cur + 1).coerceAtMost(p.mediaItemCount - 1)
+                    if (target != index) {
+                        p.moveMediaItem(index, target)
+                        true
+                    } else false
+                } else false
+            }
+        }
+    }
+
+    fun clearQueue() {
+        if (released) return
+        PlaybackExtrasHost.clearActiveQueue()
+    }
+
     fun setSleepTimerMinutes(minutes: Int) = PlaybackExtrasHost.setSleepTimerMinutes(minutes)
     fun setSleepTimerEndOfTrack() = PlaybackExtrasHost.setSleepTimerEndOfTrack()
     fun cancelSleepTimer() = PlaybackExtrasHost.cancelSleepTimer()

@@ -3,6 +3,9 @@ package com.cloudwrist.music.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,80 +36,78 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.material3.*
 import androidx.wear.compose.material3.lazy.transformedHeight
-import com.cloudwrist.music.data.ListeningStatsRepository
+import com.cloudwrist.music.data.AppDataBackupManager
 import com.cloudwrist.music.data.DeviceSyncScheduler
+import com.cloudwrist.music.data.ListeningStatsRepository
 import com.cloudwrist.music.data.ListeningStatsSync
-import kotlinx.coroutines.Job
+import com.cloudwrist.music.data.UnifiedFavoritesRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.net.ServerSocket
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ListeningStatsPage(
     repository: ListeningStatsRepository,
+    favoritesRepository: UnifiedFavoritesRepository? = null,
 ) {
     val isPhone = LocalIsPhone.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val summary by repository.summary.collectAsStateWithLifecycle()
+    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { repository.reload() }
-
-    var hostRunning by remember { mutableStateOf(false) }
-    var hostSocket by remember { mutableStateOf<ServerSocket?>(null) }
-    var hostJob by remember { mutableStateOf<Job?>(null) }
-    var peerIp by rememberSaveable { mutableStateOf("") }
-    var syncing by remember { mutableStateOf(false) }
-    var syncStatus by remember { mutableStateOf<String?>(null) }
-    val localIp = remember(hostRunning) { ListeningStatsSync.localLanIp() }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { hostSocket?.close() }
-            hostJob?.cancel()
-        }
+    LaunchedEffect(Unit) {
+        repository.reload()
+        DeviceSyncScheduler.refreshConnectivity()
+        DeviceSyncScheduler.ensureHostRunning()
     }
 
-    fun toggleHost() {
-        if (hostRunning) {
-            runCatching { hostSocket?.close() }
-            hostJob?.cancel()
-            hostSocket = null
-            hostJob = null
-            hostRunning = false
-            syncStatus = "已关闭局域网同步主机"
-        } else {
-            val (sock, job) = ListeningStatsSync.startHost(
-                scope = scope,
-                repository = repository,
-                onSynced = { added ->
-                    syncStatus = "收到对方设备同步，新增 $added 条记录"
-                },
-            )
-            if (sock != null && job != null) {
-                hostSocket = sock
-                hostJob = job
-                hostRunning = true
-                val ipText = ListeningStatsSync.localLanIp()
-                syncStatus = if (ipText != null) "主机已就绪：$ipText:${ListeningStatsSync.DEFAULT_PORT}" else "主机已开启，请连接 Wi-Fi"
-            } else {
-                syncStatus = "开启主机失败，请重试"
+    var peerIp by rememberSaveable { mutableStateOf(syncState.savedPeerIp) }
+    var localStatus by remember { mutableStateOf<String?>(null) }
+    var snapshots by remember { mutableStateOf(AppDataBackupManager.listLocalSnapshots(context)) }
+
+    // Safe SAF export/import launchers for Phone (Wear OS uses built-in local snapshots — no file picker needed!)
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null && favoritesRepository != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = AppDataBackupManager.exportBackupJson(context, repository, favoritesRepository)
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                        true
+                    }.getOrDefault(false)
+                }
+                localStatus = if (ok) "已导出完整备份 JSON 文件" else "导出失败，请重试"
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null && favoritesRepository != null) {
+            scope.launch {
+                val (_, msg) = withContext(Dispatchers.IO) {
+                    val raw = runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull().orEmpty()
+                    if (raw.isBlank()) false to "无法读取所选文件"
+                    else AppDataBackupManager.importBackupJson(context, raw, repository, favoritesRepository)
+                }
+                localStatus = msg
             }
         }
     }
 
-    fun runPeerSync() {
-        if (syncing) return
-        scope.launch {
-            syncing = true
-            syncStatus = "正在与对方设备双向同步…"
-            val res = ListeningStatsSync.syncWithHost(peerIp, repository)
-            syncStatus = res.message
-            syncing = false
-        }
+    fun triggerManualSync() {
+        if (syncState.syncing) return
+        localStatus = null
+        DeviceSyncScheduler.manualSync(peerIp.takeIf { it.isNotBlank() })
     }
 
     WatchList(compact = !isPhone) { spec ->
-        item { WatchPageHeader("App 听歌统计", SurfaceTransformation(spec), action = { repository.reload() }) }
+        item { WatchPageHeader("听歌统计与同步", SurfaceTransformation(spec), action = { repository.reload() }) }
 
         // Hero summary card
         item {
@@ -280,10 +281,10 @@ internal fun ListeningStatsPage(
             }
         }
 
-        // Phone <-> Watch Sync Section
+        // Phone <-> Watch Unified Sync Section (single shared port 18923, zero BindException)
         item {
             Text(
-                "手机 ↔ 手表数据同步",
+                "手机 ↔ 手表局域网同步",
                 fontSize = if (isPhone) 13.sp else 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
@@ -291,37 +292,40 @@ internal fun ListeningStatsPage(
             )
         }
         item {
-            val autoState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+            val peerLabel = syncState.discoveredPeerName?.let { "已发现：$it" }
+                ?: syncState.savedPeerIp.takeIf { it.isNotBlank() }?.let { "记忆 IP：$it" }
+                ?: "点击自动发现同 Wi-Fi 对端"
             MenuRow(
                 icon = Icons.Rounded.Sync,
-                title = if (autoState.syncing) "正在双向同步…" else "立即手动同步",
-                subtitle = "${autoState.statusText} · 上次 ${autoState.formattedLastSync()}",
-                click = {
-                    if (!autoState.syncing) DeviceSyncScheduler.manualSync(peerIp.takeIf { it.isNotBlank() })
-                },
+                title = if (syncState.syncing) "正在双向同步…" else "一键手动同步",
+                subtitle = "$peerLabel · 上次 ${syncState.formattedLastSync()}",
+                click = ::triggerManualSync,
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
         }
         item {
-            val autoState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+            ToggleRow(
+                title = if (syncState.hostRunning) "局域网接收主机已开启" else "开启局域网接收主机",
+                subtitle = if (syncState.hostRunning && syncState.localIp != null) {
+                    "本机地址：${syncState.localIp}:${ListeningStatsSync.DEFAULT_PORT}（支持同步与传歌）"
+                } else {
+                    "同 Wi-Fi 下另一台设备可自动发现或输入本机 IP"
+                },
+                checked = syncState.hostRunning,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = { DeviceSyncScheduler.toggleHost() },
+            )
+        }
+        item {
             ToggleRow(
                 title = "自动同步（每小时 · Wi-Fi + 蓝牙）",
-                subtitle = "失败每10分钟重试(最多3次)，打开手机端自动与手表同步一次",
-                checked = autoState.autoSyncEnabled,
+                subtitle = "失败每10分钟重试(最多3次)；打开手机端自动同步",
+                checked = syncState.autoSyncEnabled,
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
-                click = { DeviceSyncScheduler.setAutoSyncEnabled(!autoState.autoSyncEnabled) },
-            )
-        }
-        item {
-            ToggleRow(
-                title = if (hostRunning) "同步主机已开启" else "开启局域网同步主机",
-                subtitle = if (hostRunning && localIp != null) "本机地址：$localIp:${ListeningStatsSync.DEFAULT_PORT}" else "同 Wi-Fi 下另一台设备输入本机 IP 即可双向合并",
-                checked = hostRunning,
-                modifier = Modifier.transformedHeight(this, spec),
-                transformation = SurfaceTransformation(spec),
-                click = ::toggleHost,
+                click = { DeviceSyncScheduler.setAutoSyncEnabled(!syncState.autoSyncEnabled) },
             )
         }
         item {
@@ -337,7 +341,7 @@ internal fun ListeningStatsPage(
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (peerIp.isEmpty()) {
                         Text(
-                            "输入对方 IP（如 192.168.1.8）",
+                            "对方 IP（选填，如 192.168.1.8）",
                             fontSize = if (isPhone) 13.sp else 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -350,7 +354,7 @@ internal fun ListeningStatsPage(
                         textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = if (isPhone) 14.sp else 12.sp),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { runPeerSync() }),
+                        keyboardActions = KeyboardActions(onDone = { triggerManualSync() }),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -359,11 +363,11 @@ internal fun ListeningStatsPage(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
-                        .clickable(enabled = !syncing, role = Role.Button) { runPeerSync() }
+                        .clickable(enabled = !syncState.syncing, role = Role.Button) { triggerManualSync() }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        if (syncing) "同步中…" else "同步",
+                        if (syncState.syncing) "同步中…" else "同步",
                         fontSize = if (isPhone) 12.sp else 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimary,
@@ -371,17 +375,112 @@ internal fun ListeningStatsPage(
                 }
             }
         }
-        if (!syncStatus.isNullOrBlank()) {
+        item {
+            Text(
+                localStatus ?: syncState.statusText,
+                fontSize = if (isPhone) 12.sp else 10.sp,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+
+        // Built-in Backup & Restore (zero dependency on Wear OS system file manager!)
+        if (favoritesRepository != null) {
             item {
                 Text(
-                    syncStatus.orEmpty(),
-                    fontSize = if (isPhone) 12.sp else 10.sp,
+                    "数据备份与恢复",
+                    fontSize = if (isPhone) 13.sp else 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
                 )
             }
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.Save,
+                    title = "一键创建本地备份快照",
+                    subtitle = "无需文件管理器，保存收藏、统计与界面配置",
+                    click = {
+                        scope.launch {
+                            val snap = withContext(Dispatchers.IO) {
+                                AppDataBackupManager.saveLocalSnapshot(context, repository, favoritesRepository)
+                            }
+                            snapshots = AppDataBackupManager.listLocalSnapshots(context)
+                            localStatus = if (snap != null) "已保存本地快照（${snap.formattedTime()}）" else "保存快照失败"
+                        }
+                    },
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            val latestSnap = snapshots.firstOrNull()
+            if (latestSnap != null) {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.Restore,
+                        title = "恢复最近本地快照",
+                        subtitle = "${latestSnap.formattedTime()} · ${(latestSnap.sizeBytes / 1024L).coerceAtLeast(1L)} KB（共 ${snapshots.size} 份）",
+                        click = {
+                            scope.launch {
+                                val (_, msg) = withContext(Dispatchers.IO) {
+                                    AppDataBackupManager.restoreLocalSnapshot(context, latestSnap, repository, favoritesRepository)
+                                }
+                                localStatus = msg
+                            }
+                        },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
+            if (isPhone) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                val probe = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "application/json"
+                                }
+                                if (probe.resolveActivity(context.packageManager) != null) {
+                                    exportLauncher.launch("CloudWristMusic_Backup.json")
+                                } else {
+                                    val snap = AppDataBackupManager.saveLocalSnapshot(context, repository, favoritesRepository)
+                                    snapshots = AppDataBackupManager.listLocalSnapshots(context)
+                                    localStatus = if (snap != null) "系统无文件管理器，已改为保存内置快照" else "保存失败"
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text("导出 JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                val probe = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "application/json"
+                                }
+                                if (probe.resolveActivity(context.packageManager) != null) {
+                                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                } else {
+                                    localStatus = "当前系统无文件管理器，请使用上方「恢复最近本地快照」或「粘贴合并」"
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text("导入 JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -391,7 +490,7 @@ internal fun ListeningStatsPage(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("CloudWristMusicStats", repository.exportJson()))
-                        syncStatus = "已复制统计数据到剪贴板"
+                        localStatus = "已复制统计数据到剪贴板"
                     },
                     modifier = Modifier.weight(1f).height(if (isPhone) 42.dp else 36.dp),
                     shape = RoundedCornerShape(999.dp),
@@ -403,7 +502,7 @@ internal fun ListeningStatsPage(
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                         val added = repository.mergeFromJson(clip)
-                        syncStatus = if (added > 0) "已从剪贴板合并 $added 条记录" else "剪贴板无新增有效统计记录"
+                        localStatus = if (added > 0) "已从剪贴板合并 $added 条记录" else "剪贴板无新增有效统计记录"
                     },
                     modifier = Modifier.weight(1f).height(if (isPhone) 42.dp else 36.dp),
                     shape = RoundedCornerShape(999.dp),

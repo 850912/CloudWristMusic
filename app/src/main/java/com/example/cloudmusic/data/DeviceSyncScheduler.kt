@@ -35,12 +35,13 @@ internal data class DeviceSyncState(
     val wifiConnected: Boolean = false,
     val bluetoothConnected: Boolean = false,
     val hostRunning: Boolean = false,
+    val localIp: String? = null,
     val discoveredPeerName: String? = null,
     val discoveredPeerIp: String? = null,
     val savedPeerIp: String = "",
     val lastSyncTimeMs: Long = 0L,
     val retryCount: Int = 0,
-    val statusText: String = "等待同 Wi-Fi 与蓝牙就绪",
+    val statusText: String = "等待同 Wi-Fi 就绪",
 ) {
     fun formattedLastSync(): String {
         if (lastSyncTimeMs <= 0L) return "尚未同步"
@@ -67,11 +68,8 @@ internal object DeviceSyncPolicy {
 }
 
 /**
- * Coordinates automatic and manual Phone <-> Watch bidirectional data sync:
- * - Manual sync: works anytime on Wi-Fi using auto-discovered peer or manual IP.
- * - Auto sync: requires BOTH Wi-Fi AND active Bluetooth connection, runs every 1 hour,
- *   retries every 10 minutes on failure up to 3 times.
- * - Phone app launch: automatically triggers an immediate sync with the paired Watch once.
+ * Unified singleton coordinator for Phone <-> Watch LAN sync & Wi-Fi audio transfer.
+ * Owns the single port 18923 ServerSocket so UI pages never conflict with BindException.
  */
 internal object DeviceSyncScheduler {
     private const val PREFS_NAME = "device_sync_prefs"
@@ -85,6 +83,8 @@ internal object DeviceSyncScheduler {
     private var appContext: Context? = null
     private var statsRepo: ListeningStatsRepository? = null
     private var favRepo: UnifiedFavoritesRepository? = null
+    private var downloadRepo: NetEaseDownloadRepository? = null
+    private var onTrackReceivedCallback: ((String) -> Unit)? = null
     private var hostSocket: ServerSocket? = null
     private var hostJob: Job? = null
     private var loopJob: Job? = null
@@ -96,12 +96,16 @@ internal object DeviceSyncScheduler {
         isPhone: Boolean,
         statsRepository: ListeningStatsRepository,
         favoritesRepository: UnifiedFavoritesRepository,
+        downloadRepository: NetEaseDownloadRepository? = null,
+        onTrackReceived: ((String) -> Unit)? = null,
     ) {
         val ctx = context.applicationContext
         appContext = ctx
         isPhoneDevice = isPhone
         statsRepo = statsRepository
         favRepo = favoritesRepository
+        if (downloadRepository != null) downloadRepo = downloadRepository
+        if (onTrackReceived != null) onTrackReceivedCallback = onTrackReceived
 
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedAuto = prefs.getBoolean("auto_sync_enabled", true)
@@ -114,6 +118,7 @@ internal object DeviceSyncScheduler {
                 autoSyncEnabled = savedAuto,
                 savedPeerIp = savedIp,
                 lastSyncTimeMs = lastSync,
+                localIp = ListeningStatsSync.localLanIp(),
             )
         }
 
@@ -128,6 +133,7 @@ internal object DeviceSyncScheduler {
                         it.copy(
                             discoveredPeerName = target?.deviceName,
                             discoveredPeerIp = target?.hostAddress,
+                            localIp = ListeningStatsSync.localLanIp(),
                         )
                     }
                 }
@@ -135,21 +141,41 @@ internal object DeviceSyncScheduler {
             startAutoLoop()
         }
 
-        // Opening the Phone app automatically triggers one sync with the Watch
         if (isPhone && !startupSyncTriggered) {
             startupSyncTriggered = true
             scope.launch {
-                // Wait briefly for UDP discovery to find the Watch on LAN
+                PlaybackHandoffManager.burstDiscoverNow()
                 var waited = 0
-                while (waited < 4_000 && _state.value.discoveredPeerIp.isNullOrBlank()) {
-                    delay(400)
-                    waited += 400
+                while (waited < 3_000 && _state.value.discoveredPeerIp.isNullOrBlank()) {
+                    delay(350)
+                    waited += 350
                 }
                 refreshConnectivity()
-                if (_state.value.wifiConnected) {
+                if (_state.value.wifiConnected && (!_state.value.discoveredPeerIp.isNullOrBlank() || _state.value.savedPeerIp.isNotBlank())) {
                     performSyncInternal(isManual = false, manualIp = null, triggerLabel = "打开手机端自动同步")
                 }
             }
+        }
+    }
+
+    fun toggleHost() {
+        if (hostSocket != null && hostSocket?.isClosed == false) {
+            stopHost()
+        } else {
+            ensureHostRunning()
+        }
+    }
+
+    fun stopHost() {
+        runCatching { hostSocket?.close() }
+        hostJob?.cancel()
+        hostSocket = null
+        hostJob = null
+        _state.update {
+            it.copy(
+                hostRunning = false,
+                statusText = "已暂停局域网接收主机",
+            )
         }
     }
 
@@ -166,18 +192,50 @@ internal object DeviceSyncScheduler {
 
     fun manualSync(manualIp: String? = null) {
         scope.launch {
+            ensureHostRunning()
+            if (manualIp.isNullOrBlank() && _state.value.discoveredPeerIp.isNullOrBlank()) {
+                _state.update { it.copy(statusText = "正在搜索同 Wi-Fi 对端设备…") }
+                PlaybackHandoffManager.burstDiscoverNow()
+                var waited = 0
+                while (waited < 2_400 && _state.value.discoveredPeerIp.isNullOrBlank()) {
+                    delay(300)
+                    waited += 300
+                }
+            }
             performSyncInternal(isManual = true, manualIp = manualIp, triggerLabel = "手动同步")
         }
     }
 
-    private fun ensureHostRunning() {
-        if (hostSocket != null && hostSocket?.isClosed == false) return
+    suspend fun sendTrackToWatch(
+        track: DownloadedNetEaseTrack,
+        manualIp: String? = null,
+    ): Pair<Boolean, String> {
+        val targetIp = manualIp?.trim().takeIf { !it.isNullOrBlank() }
+            ?: _state.value.discoveredPeerIp
+            ?: _state.value.savedPeerIp.takeIf { it.isNotBlank() }
+        if (targetIp.isNullOrBlank()) {
+            PlaybackHandoffManager.burstDiscoverNow()
+            delay(1_800)
+        }
+        val finalIp = manualIp?.trim().takeIf { !it.isNullOrBlank() }
+            ?: _state.value.discoveredPeerIp
+            ?: _state.value.savedPeerIp.takeIf { it.isNotBlank() }
+            ?: return false to "未发现手表，请确认手表与手机连同一 Wi-Fi 且已打开云腕音乐"
+        return ListeningStatsSync.sendTrackToHost(finalIp, track)
+    }
+
+    fun ensureHostRunning() {
+        if (hostSocket != null && hostSocket?.isClosed == false) {
+            _state.update { it.copy(hostRunning = true, localIp = ListeningStatsSync.localLanIp()) }
+            return
+        }
         val sRepo = statsRepo ?: return
         val fRepo = favRepo
         val (sock, job) = ListeningStatsSync.startHost(
             scope = scope,
             repository = sRepo,
             favoritesRepository = fRepo,
+            downloadRepository = downloadRepo,
             onSynced = { added ->
                 val now = System.currentTimeMillis()
                 appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -189,10 +247,25 @@ internal object DeviceSyncScheduler {
                     )
                 }
             },
+            onTrackReceived = { title ->
+                _state.update { it.copy(statusText = "已无线接收曲目：$title") }
+                onTrackReceivedCallback?.invoke(title)
+            },
         )
         hostSocket = sock
         hostJob = job
-        _state.update { it.copy(hostRunning = sock != null) }
+        val ip = ListeningStatsSync.localLanIp()
+        _state.update {
+            it.copy(
+                hostRunning = sock != null,
+                localIp = ip,
+                statusText = if (sock != null) {
+                    if (ip != null) "局域网同步已就绪（$ip:${ListeningStatsSync.DEFAULT_PORT}）" else "主机已就绪，请连接 Wi-Fi"
+                } else {
+                    "局域网同步端口被占用，请重启 App 后重试"
+                },
+            )
+        }
     }
 
     private fun startAutoLoop() {
@@ -262,16 +335,16 @@ internal object DeviceSyncScheduler {
         if (targetIp.isNullOrBlank()) {
             _state.update {
                 it.copy(
-                    statusText = if (isManual) "未发现同 Wi-Fi 的${if (isPhoneDevice) "手表" else "手机"}，可输入对方 IP 同步" else "未发现局域网对端设备",
+                    statusText = if (isManual) "未发现同 Wi-Fi 对端设备，请确认对方已打开 App 或手动输入 IP" else "未发现对端设备，等待同 Wi-Fi 发现",
                 )
             }
             return false
         }
 
-        _state.update { it.copy(syncing = true, statusText = "$triggerLabel 中…") }
-        val result = ListeningStatsSync.syncWithHost(targetIp, sRepo, fRepo)
-        val now = System.currentTimeMillis()
-        if (result.success) {
+        _state.update { it.copy(syncing = true, statusText = "$triggerLabel（$targetIp）…") }
+        val res = ListeningStatsSync.syncWithHost(targetIp, sRepo, fRepo)
+        if (res.success) {
+            val now = System.currentTimeMillis()
             appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
                 ?.putString("last_peer_ip", targetIp)
                 ?.putLong("last_sync_ms", now)
@@ -282,7 +355,7 @@ internal object DeviceSyncScheduler {
                     savedPeerIp = targetIp,
                     lastSyncTimeMs = now,
                     retryCount = 0,
-                    statusText = result.message,
+                    statusText = res.message,
                 )
             }
             return true
@@ -290,53 +363,53 @@ internal object DeviceSyncScheduler {
             _state.update {
                 it.copy(
                     syncing = false,
-                    statusText = result.message,
+                    statusText = res.message,
                 )
             }
             return false
         }
     }
 
-    private fun pickOppositePeer(peers: List<HandoffPeer>, selfIsPhone: Boolean): HandoffPeer? =
-        peers.firstOrNull { it.isPhone != selfIsPhone } ?: peers.firstOrNull()
-
+    @SuppressLint("MissingPermission")
     fun refreshConnectivity() {
         val ctx = appContext ?: return
-        val wifi = checkWifiConnected(ctx)
-        val bt = checkBluetoothConnected(ctx)
-        _state.update { it.copy(wifiConnected = wifi, bluetoothConnected = bt) }
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val wifi = PlaybackHandoffManager.hasWifiOrLanInterface() ||
+            (cm?.allNetworks?.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } == true)
+
+        val bt = runCatching {
+            val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            val adapter = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            if (!hasPerm || adapter == null || !adapter.isEnabled) {
+                false
+            } else {
+                val a2dp = adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+                val headset = adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
+                val gatt = adapter.getProfileConnectionState(BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
+                a2dp || headset || gatt || adapter.bondedDevices.orEmpty().any { dev ->
+                    runCatching {
+                        val m = dev.javaClass.getMethod("isConnected")
+                        m.invoke(dev) as? Boolean ?: false
+                    }.getOrDefault(false)
+                }
+            }
+        }.getOrDefault(false)
+
+        _state.update {
+            it.copy(
+                wifiConnected = wifi,
+                bluetoothConnected = bt,
+                localIp = ListeningStatsSync.localLanIp(),
+            )
+        }
     }
 
-    private fun checkWifiConnected(ctx: Context): Boolean = runCatching {
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }.getOrDefault(false)
-
-    @SuppressLint("MissingPermission")
-    private fun checkBluetoothConnected(ctx: Context): Boolean = runCatching {
-        val mgr = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
-        val adapter = mgr.adapter ?: return false
-        if (!adapter.isEnabled) return false
-        val hasConnectPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        } else true
-        if (!hasConnectPerm) return false
-
-        // Check active Bluetooth profiles (GATT/Watch companion, A2DP, Headset) or bonded connected devices
-        val gattConnected = runCatching { mgr.getConnectedDevices(BluetoothProfile.GATT).isNotEmpty() }.getOrDefault(false)
-        if (gattConnected) return true
-        val profileConnected = listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP).any { profile ->
-            runCatching { adapter.getProfileConnectionState(profile) == BluetoothAdapter.STATE_CONNECTED }.getOrDefault(false)
-        }
-        if (profileConnected) return true
-        val bonded = runCatching { adapter.bondedDevices.orEmpty() }.getOrDefault(emptySet())
-        bonded.any { dev ->
-            runCatching {
-                val m = dev.javaClass.getMethod("isConnected")
-                (m.invoke(dev) as? Boolean) == true
-            }.getOrDefault(false)
-        }
-    }.getOrDefault(false)
+    private fun pickOppositePeer(peers: List<HandoffPeer>, selfIsPhone: Boolean): HandoffPeer? =
+        peers.firstOrNull { it.isPhone != selfIsPhone } ?: peers.firstOrNull()
 }

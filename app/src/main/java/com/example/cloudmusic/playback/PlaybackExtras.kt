@@ -13,6 +13,7 @@ import java.io.FileOutputStream
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import com.cloudwrist.music.widget.CloudMusicComplicationService
 import com.cloudwrist.music.widget.CloudMusicTileService
 import com.cloudwrist.music.widget.CloudMusicWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,14 +44,16 @@ enum class EqPreset(
     val bassStrength: Short = 0,
     val makeupGainMb: Int = 0,
 ) {
-    OFF("原声关闭", "保持原始音频输出", floatArrayOf(0f, 0f, 0f, 0f, 0f), 0, 0),
-    SAMSUNG_DYNAMIC("三星动感", "Galaxy 经典动感 V 型调音，低频澎湃高频通透", floatArrayOf(5.5f, 2.5f, -0.5f, 3.0f, 5.0f), 450, 600),
-    POP("流行清亮", "微抬人声与高频细节", floatArrayOf(1.5f, 2.5f, 3.0f, 2.0f, 1.5f), 200, 500),
-    VOCAL("人声增强", "突出中频清晰度与唇齿音", floatArrayOf(-1.0f, 1.5f, 4.0f, 3.5f, 1.5f), 0, 500),
-    BASS("重低音", "增强低频下潜与鼓点冲击", floatArrayOf(5.5f, 3.5f, 0.5f, 0.5f, 1.5f), 650, 550),
-    ROCK("摇滚现场", "强化低频与高频张力", floatArrayOf(4.5f, 2.0f, -0.5f, 2.5f, 4.5f), 400, 550),
-    CLASSICAL("古典厅堂", "宽广声场与自然高频延伸", floatArrayOf(2.5f, 1.0f, 0.0f, 2.0f, 3.5f), 150, 500),
-    CUSTOM("自定义均衡", "自由调节 5 个频段，实时生效并自动记忆", floatArrayOf(2.0f, 1.0f, 1.0f, 1.5f, 2.5f), 250, 550),
+    OFF("原声直出", "保持原始母带输出，不做染色", floatArrayOf(0f, 0f, 0f, 0f, 0f), 0, 0),
+    HARMAN_BALANCED("哈曼均衡（推荐）", "参考 Harman Target，低频紧实、人声自然、久听不累", floatArrayOf(2.0f, 0.5f, 0.0f, 1.5f, 1.0f), 0, 0),
+    POP("流行清亮", "突出节奏层次与人声清晰度，高频顺滑不刺耳", floatArrayOf(1.0f, 0.5f, 1.5f, 2.0f, 1.5f), 0, 0),
+    VOCAL("纯净人声", "轻收低频淤积，提升中频人声质感与通透度", floatArrayOf(-1.0f, 0.5f, 2.5f, 2.0f, 0.5f), 0, 0),
+    BASS("澎湃低音", "下潜饱满有弹性，不轰头不遮盖人声", floatArrayOf(3.5f, 2.0f, -0.5f, 0.5f, 1.0f), 0, 0),
+    ACOUSTIC("原声民谣 / 现场", "温暖木吉他与弦乐质感，自然空气感", floatArrayOf(1.0f, 1.5f, 1.0f, 1.5f, 2.0f), 0, 0),
+    ROCK("摇滚现场", "强化鼓点冲击与电吉他高频张力", floatArrayOf(2.5f, 1.0f, -0.5f, 2.0f, 2.5f), 0, 0),
+    CLASSICAL("古典厅堂", "宽广声场与细腻高频延伸", floatArrayOf(1.5f, 0.5f, 0.0f, 1.0f, 2.5f), 0, 0),
+    NIGHT_SOFT("深夜舒缓", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(1.0f, 1.0f, 0.0f, -1.5f, -2.5f), 0, 0),
+    CUSTOM("自定义 5 段", "60Hz / 230Hz / 910Hz / 3.6kHz / 14kHz 精细调节", floatArrayOf(0f, 0f, 0f, 0f, 0f), 0, 0),
 }
 
 data class QueueEntry(
@@ -78,6 +81,15 @@ internal object PlaybackExtrasHost {
 
     private val _btAutoResume = MutableStateFlow(false)
     val btAutoResume: StateFlow<Boolean> = _btAutoResume.asStateFlow()
+
+    private val _loudnessNorm = MutableStateFlow(false)
+    val loudnessNorm: StateFlow<Boolean> = _loudnessNorm.asStateFlow()
+
+    private val _smoothFade = MutableStateFlow(true)
+    val smoothFade: StateFlow<Boolean> = _smoothFade.asStateFlow()
+
+    private val _carLyricBroadcast = MutableStateFlow(false)
+    val carLyricBroadcast: StateFlow<Boolean> = _carLyricBroadcast.asStateFlow()
 
     fun attach(target: MusicService) {
         service = target
@@ -124,15 +136,53 @@ internal object PlaybackExtrasHost {
         service?.applyBtAutoResume(enabled)
     }
 
+    fun setLoudnessNorm(enabled: Boolean) {
+        _loudnessNorm.value = enabled
+        service?.applyLoudnessNorm(enabled)
+    }
+
+    fun setSmoothFade(enabled: Boolean) {
+        _smoothFade.value = enabled
+        service?.applySmoothFade(enabled)
+    }
+
+    fun setCarLyricBroadcast(enabled: Boolean) {
+        _carLyricBroadcast.value = enabled
+        service?.applyCarLyricBroadcast(enabled)
+    }
+
+    fun updateAvrcpLyric(lyricLine: String) {
+        if (_carLyricBroadcast.value) {
+            service?.pushAvrcpLyricMetadata(lyricLine)
+        }
+    }
+
+    fun moveNetEaseToNext(index: Int): Boolean = service?.moveNetEaseToNext(index) == true
+
+    fun clearActiveQueue() {
+        service?.clearActiveQueue()
+    }
+
     internal fun updateSleepTimer(state: SleepTimerState) {
         _sleepTimer.value = state
     }
 
-    internal fun syncInitial(preset: EqPreset, speed: Float, customBands: List<Float>, btAutoResume: Boolean) {
+    internal fun syncInitial(
+        preset: EqPreset,
+        speed: Float,
+        customBands: List<Float>,
+        btAutoResume: Boolean,
+        loudnessNorm: Boolean = false,
+        smoothFade: Boolean = true,
+        carLyricBroadcast: Boolean = false,
+    ) {
         _eqPreset.value = preset
         _playbackSpeed.value = speed
         _customEqBands.value = customBands
         _btAutoResume.value = btAutoResume
+        _loudnessNorm.value = loudnessNorm
+        _smoothFade.value = smoothFade
+        _carLyricBroadcast.value = carLyricBroadcast
     }
 }
 
@@ -152,9 +202,34 @@ internal class AudioEffectsManager(context: Context) {
     var btAutoResume: Boolean = prefs.getBoolean("bt_auto_resume", false)
         private set
 
+    var loudnessNorm: Boolean = prefs.getBoolean("loudness_norm", false)
+        private set
+
+    var smoothFade: Boolean = prefs.getBoolean("smooth_fade", true)
+        private set
+
+    var carLyricBroadcast: Boolean = prefs.getBoolean("car_lyric_broadcast", false)
+        private set
+
     fun setBtAutoResume(enabled: Boolean) {
         btAutoResume = enabled
         prefs.edit().putBoolean("bt_auto_resume", enabled).apply()
+    }
+
+    fun setLoudnessNorm(enabled: Boolean) {
+        loudnessNorm = enabled
+        prefs.edit().putBoolean("loudness_norm", enabled).apply()
+        applyLoudnessInternal()
+    }
+
+    fun setSmoothFade(enabled: Boolean) {
+        smoothFade = enabled
+        prefs.edit().putBoolean("smooth_fade", enabled).apply()
+    }
+
+    fun setCarLyricBroadcast(enabled: Boolean) {
+        carLyricBroadcast = enabled
+        prefs.edit().putBoolean("car_lyric_broadcast", enabled).apply()
     }
 
     var customBands: List<Float> = (0..4).map { idx ->
@@ -236,14 +311,18 @@ internal class AudioEffectsManager(context: Context) {
                 }
             }
         }
-        // Compensate for Android Equalizer's built-in headroom attenuation so volume never drops
+        applyLoudnessInternal()
+    }
+
+    private fun applyLoudnessInternal() {
         runCatching {
             val le = loudnessEnhancer ?: return@runCatching
-            if (preset == EqPreset.OFF || preset.makeupGainMb <= 0) {
-                le.enabled = false
-            } else {
-                le.setTargetGain(preset.makeupGainMb.coerceIn(0, 1000))
+            if (loudnessNorm) {
+                // Gentle +2.2 dB dynamic loudness normalization without clipping
+                le.setTargetGain(220)
                 le.enabled = true
+            } else {
+                le.enabled = false
             }
         }
     }
@@ -288,6 +367,7 @@ internal object WidgetStateStore {
             .apply()
         runCatching { CloudMusicWidgetProvider.requestUpdate(app) }
         runCatching { CloudMusicTileService.requestTileUpdate(app) }
+        runCatching { CloudMusicComplicationService.requestUpdate(app) }
     }
 
     fun saveCoverAndNotify(context: Context, cover: Bitmap?) {

@@ -390,19 +390,33 @@ fun CloudMusicApp(
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
     val listeningStats = remember(context) { ListeningStatsRepository(context) }
     val unifiedFavorites = remember(context) { UnifiedFavoritesRepository(context) }
-    DisposableEffect(handoffIsPhone, listeningStats, unifiedFavorites) {
-        DeviceSyncScheduler.start(context, handoffIsPhone, listeningStats, unifiedFavorites)
+    val netEaseDownloads = remember { NetEaseDownloadRepository(context) }
+    DisposableEffect(handoffIsPhone, listeningStats, unifiedFavorites, netEaseDownloads) {
+        DeviceSyncScheduler.start(
+            context = context,
+            isPhone = handoffIsPhone,
+            statsRepository = listeningStats,
+            favoritesRepository = unifiedFavorites,
+            downloadRepository = netEaseDownloads,
+            onTrackReceived = { trackTitle ->
+                scope.launch {
+                    Toast.makeText(context, "已收到传来的《$trackTitle》", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
         onDispose { }
     }
     val favoriteItems by unifiedFavorites.items.collectAsStateWithLifecycle()
     val isXiaomiWatch = remember(context) { XiaomiWatchCompat.isXiaomiWatch(context) }
     val currentExternalTrack by playerConnection.currentExternalTrack.collectAsStateWithLifecycle()
-    val netEaseDownloads = remember { NetEaseDownloadRepository(context) }
     val netEaseAccount by netEaseDirect.account.collectAsStateWithLifecycle()
     val likedSongIds by netEaseDirect.likedSongIds.collectAsStateWithLifecycle()
     val sleepTimerState by playerConnection.sleepTimerState.collectAsStateWithLifecycle()
     val eqPreset by playerConnection.eqPreset.collectAsStateWithLifecycle()
     val btAutoResume by PlaybackExtrasHost.btAutoResume.collectAsStateWithLifecycle()
+    val loudnessNorm by PlaybackExtrasHost.loudnessNorm.collectAsStateWithLifecycle()
+    val smoothFade by PlaybackExtrasHost.smoothFade.collectAsStateWithLifecycle()
+    val carLyricBroadcast by PlaybackExtrasHost.carLyricBroadcast.collectAsStateWithLifecycle()
     val customEqBands by playerConnection.customEqBands.collectAsStateWithLifecycle()
     val playbackSpeed by playerConnection.playbackSpeed.collectAsStateWithLifecycle()
     val isHeartbeatActive by playerConnection.isHeartbeatActive.collectAsStateWithLifecycle()
@@ -534,7 +548,7 @@ fun CloudMusicApp(
             }
         }
         while (needsPosition && local.playing && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
-            delay(if (reduced) 1_500 else if (homePage == 2 || playerOverlay == PlayerOverlay.PROGRESS) 250 else if (homePage == 1) 350 else 1_000)
+            delay(if (reduced) 1_500 else if (!handoffIsPhone) { if (homePage == 2 || playerOverlay == PlayerOverlay.PROGRESS) 450 else 1_000 } else if (homePage == 2 || playerOverlay == PlayerOverlay.PROGRESS) 250 else if (homePage == 1) 350 else 1_000)
             playerConnection.refresh()
         }
     }
@@ -586,6 +600,16 @@ fun CloudMusicApp(
         bypassLocalForWordUpgrade = wordUpgradeNonce > 0,
     )
     val effectiveLyric = manualLyricOverride ?: lyric.first
+    LaunchedEffect(carLyricBroadcast, effectiveLyric, position.value, local.playing, isRemote) {
+        if (!carLyricBroadcast || isRemote || !local.playing) return@LaunchedEffect
+        val parsed = effectiveLyric?.let { LyricTimeline.parse(it, preferWordSynced = false) }.orEmpty()
+        if (parsed.isEmpty()) return@LaunchedEffect
+        val idx = parsed.indexOfLast { it.timeMs <= position.value }.coerceAtLeast(0)
+        val line = parsed.getOrNull(idx)?.text.orEmpty()
+        if (line.isNotBlank()) {
+            PlaybackExtrasHost.updateAvrcpLyric(line)
+        }
+    }
 
     val themeArtwork = if (cloudActive && remote.connected) remote.artwork else artwork
     var backdropArtwork by remember { mutableStateOf(themeArtwork) }
@@ -673,13 +697,15 @@ fun CloudMusicApp(
                     value = bmp.asImageBitmap()
                 }
             }
+            val isCurrentlyPlaying = if (isRemote) remote.playing else local.playing
             val animateAurora = backdropMode == BackdropMode.FLUID &&
                 customization.backgroundStrength > 0 &&
                 lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
                 customization.fluidDrift &&
                 customization.fluidAmplitude > 0 &&
                 customization.animationMode != AnimationMode.OFF &&
-                !reduced
+                !reduced &&
+                (isPhone || (isCurrentlyPlaying && homePage > 0 && !aodMinimalMode))
             val sharedAuroraPhase = if (animateAurora) {
                 rememberInfiniteTransition(label = "apple-aurora").animateFloat(
                     initialValue = 0f,
@@ -1164,19 +1190,20 @@ fun CloudMusicApp(
 
                         composable("stats") {
                             DestinationScreen(BackdropSurface.LIST) {
-                                ListeningStatsPage(repository = listeningStats)
+                                ListeningStatsPage(repository = listeningStats, favoritesRepository = unifiedFavorites)
                             }
                         }
 
                         composable("favorites") {
                             DestinationScreen(BackdropSurface.LIST) {
                                 val activeFavKey = when {
-                                    currentExternalTrack != null -> UnifiedFavoriteTrack.keyForExternal(
-                                        currentExternalTrack!!.source,
-                                        currentExternalTrack!!.id,
-                                    )
-                                    currentNetEaseTrack != null -> UnifiedFavoriteTrack.keyForNetEase(currentNetEaseTrack!!.id)
-                                    activeSong != null -> UnifiedFavoriteTrack.keyForLocal(activeSong!!.contentUri)
+                                    currentExternalTrack != null -> currentExternalTrack?.let {
+                                        UnifiedFavoriteTrack.keyForExternal(it.source, it.id)
+                                    }
+                                    currentNetEaseTrack != null -> currentNetEaseTrack?.let {
+                                        UnifiedFavoriteTrack.keyForNetEase(it.id)
+                                    }
+                                    activeSong != null -> UnifiedFavoriteTrack.keyForLocal(activeSong.contentUri)
                                     else -> null
                                 }
                                 UnifiedFavoritesPage(
@@ -1443,9 +1470,9 @@ fun CloudMusicApp(
                                             val currentHasWordSynced = remember(effectiveLyric) { LyricTimeline.hasWordSyncedContent(effectiveLyric) }
                                             val currentFavCandidate: UnifiedFavoriteTrack? = when {
                                                 isRemote -> null
-                                                currentExternalTrack != null -> UnifiedFavoriteTrack.fromExternal(currentExternalTrack!!)
+                                                currentExternalTrack != null -> currentExternalTrack?.let { UnifiedFavoriteTrack.fromExternal(it) }
                                                 activeDirect != null -> UnifiedFavoriteTrack.fromNetEase(activeDirect)
-                                                activeSong != null -> UnifiedFavoriteTrack.fromLocal(activeSong!!)
+                                                activeSong != null -> UnifiedFavoriteTrack.fromLocal(activeSong)
                                                 else -> null
                                             }
                                             val isCurrentUnifiedFavorite = currentFavCandidate != null &&
@@ -1476,9 +1503,9 @@ fun CloudMusicApp(
                                                     }
                                                 } else null,
                                                 isLiked = isCurrentLiked,
-                                                onToggleLike = if (canLikeCloud) {
+                                                onToggleLike = if (canLikeCloud && activeCloudId != null) {
                                                     {
-                                                        val targetId = activeCloudId!!
+                                                        val targetId = activeCloudId
                                                         val nextLike = targetId !in likedSongIds
                                                         scope.launch {
                                                             val ok = netEaseDirect.toggleLikeSong(targetId, nextLike)
@@ -1695,6 +1722,17 @@ fun CloudMusicApp(
                                                         queueNonce++
                                                     }
                                                 },
+                                                onMoveNext = { idx ->
+                                                    if (playerConnection.moveQueueItemToNext(idx)) {
+                                                        queueNonce++
+                                                        Toast.makeText(context, "已置顶为下一首播放", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                                onClearQueue = {
+                                                    playerConnection.clearQueue()
+                                                    queueNonce++
+                                                    Toast.makeText(context, "已清空播放队列", Toast.LENGTH_SHORT).show()
+                                                },
                                             )
                                         }
                                         PlayerOverlay.AUDIO_EFFECTS -> {
@@ -1714,6 +1752,18 @@ fun CloudMusicApp(
                                                 btAutoResume = btAutoResume,
                                                 onToggleBtAutoResume = { enabled ->
                                                     PlaybackExtrasHost.setBtAutoResume(enabled)
+                                                },
+                                                loudnessNorm = loudnessNorm,
+                                                onToggleLoudnessNorm = { enabled ->
+                                                    PlaybackExtrasHost.setLoudnessNorm(enabled)
+                                                },
+                                                smoothFade = smoothFade,
+                                                onToggleSmoothFade = { enabled ->
+                                                    PlaybackExtrasHost.setSmoothFade(enabled)
+                                                },
+                                                carLyricBroadcast = carLyricBroadcast,
+                                                onToggleCarLyricBroadcast = { enabled ->
+                                                    PlaybackExtrasHost.setCarLyricBroadcast(enabled)
                                                 },
                                             )
                                         }
@@ -1764,8 +1814,16 @@ fun CloudMusicApp(
                         }
                         WatchAodPlaybackOverlay(
                             title = title,
+                            artist = artist,
                             activeLyricLine = activeLyricText,
                             isPlaying = if (isRemote) remote.playing else local.playing,
+                            artwork = themeArtwork,
+                            coverTone = rootTone,
+                            secondaryCoverTone = rootSecondaryTone,
+                            accent = accent,
+                            progressFraction = if (duration > 0L) (position.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
+                            powerSaving = reduced,
+                            watchFaceStyle = customization.watchFaceStyle,
                             burnInProtection = customization.watchAodBurnInProtection,
                             blindGestures = customization.watchAodBlindGestures,
                             onTogglePlay = {
@@ -5942,11 +6000,11 @@ private fun SettingsSectionPage(
                     )
                 }
                 if (!isPhone) {
-                    item { SectionTitle("手表 OLED 息屏与盲操") }
+                    item { SectionTitle("音乐表盘与省电息屏") }
                     item {
                         ToggleRow(
-                            title = "OLED 息屏极简播放",
-                            subtitle = "遵循 Wear OS Always-On 规范：纯黑无动画、分钟级刷新",
+                            title = "音乐表盘 / 息屏模式",
+                            subtitle = "常规为封面模糊/流体质感表盘；开启省电模式自动切换纯黑 OLED 防烧屏样式",
                             checked = customization.watchAodEnabled,
                             modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
@@ -5955,10 +6013,21 @@ private fun SettingsSectionPage(
                         }
                     }
                     if (customization.watchAodEnabled) {
+                        items(WatchFaceStyle.entries) { wfStyle ->
+                            MenuRow(
+                                icon = Icons.Rounded.Watch,
+                                title = "表盘背景 · ${wfStyle.title}",
+                                subtitle = wfStyle.subtitle,
+                                click = { customize(customization.copy(watchFaceStyle = wfStyle)) },
+                                selected = customization.watchFaceStyle == wfStyle,
+                                modifier = Modifier.transformedHeight(this, spec),
+                                transformation = SurfaceTransformation(spec),
+                            )
+                        }
                         item {
                             ToggleRow(
-                                title = "OLED 防烧屏保护",
-                                subtitle = "低亮细字轮廓、≥10px 边缘安全留白与每分钟微移防烧屏",
+                                title = "省电息屏防烧屏保护",
+                                subtitle = "省电模式下启用低亮细字轮廓、边缘安全留白与每分钟像素微移",
                                 checked = customization.watchAodBurnInProtection,
                                 modifier = Modifier.transformedHeight(this, spec),
                                 transformation = SurfaceTransformation(spec),
@@ -5968,9 +6037,9 @@ private fun SettingsSectionPage(
                         }
                         item {
                             ToggleRow(
-                                title = "息屏盲操手势",
+                                title = "表盘/息屏盲操手势",
                                 subtitle = if (customization.watchAodBlindGestures) "已开启：单击暂停/续播、左右滑切歌、双击退出"
-                                else "已关闭：防误触，仅保留双击退出息屏",
+                                else "已关闭：防误触，仅保留双击退出",
                                 checked = customization.watchAodBlindGestures,
                                 modifier = Modifier.transformedHeight(this, spec),
                                 transformation = SurfaceTransformation(spec),
@@ -6226,7 +6295,7 @@ private fun SpecialThanksPage() {
  * Fast 2-pass box blur on a tiny downscaled copy (48x48) of the album artwork.
  * Runs ONCE per song on Dispatchers.Default (<1ms), completely eliminating per-frame GPU Modifier.blur() passes!
  */
-private fun preBlurBackdropBitmap(source: Bitmap, radiusDp: Int): Bitmap {
+internal fun preBlurBackdropBitmap(source: Bitmap, radiusDp: Int): Bitmap {
     val size = 48
     val small = Bitmap.createScaledBitmap(source, size, size, true)
     val working = if (small.config == Bitmap.Config.ARGB_8888) small else small.copy(Bitmap.Config.ARGB_8888, true)

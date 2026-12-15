@@ -208,4 +208,58 @@ class EarbudProtocolsTest {
         val snap = SamsungBudsCodec.parseStatusSnapshot(ackFrames[0], SamsungModelFamily.BUDS4_SERIES)
         assertEquals(EarbudAncMode.ADAPTIVE, snap?.ancMode)
     }
+
+    @Test
+    fun vivoTwsCodec_detectsModelsAndRoundTripsBatteryAndAnc() {
+        assertEquals(EarbudBrand.VIVO_TWS, EarbudBrandDetector.detect("vivo TWS 4"))
+        assertEquals(EarbudBrand.VIVO_TWS, EarbudBrandDetector.detect("iQOO TWS 2"))
+        assertEquals(
+            EarbudBrand.VIVO_TWS,
+            EarbudBrandDetector.detect("Renamed TWS", listOf(VivoTwsCodec.UUID_VIVO_GAIA)),
+        )
+
+        val hs = VivoTwsCodec.buildHandshake()
+        val (hsFrames, hsRem) = VivoTwsCodec.parseFrames(hs)
+        assertEquals(0, hsRem.size)
+        assertEquals(1, hsFrames.size)
+        assertEquals(VivoTwsCodec.VENDOR_GAIA, hsFrames[0].vendor)
+        assertEquals(VivoTwsCodec.CMD_HANDSHAKE, hsFrames[0].cmd)
+
+        // Battery frame: [0x00, L=85, R=90, Case=60, chgBits=0x04 (case charging)]
+        val batFrame = VivoTwsCodec.encodeFrame(
+            version = 4,
+            vendor = VivoTwsCodec.VENDOR_VIVO,
+            cmd = VivoTwsCodec.CMD_REPORT_BATTERY,
+            payload = byteArrayOf(0x00, 85, 90, 60, 0x04),
+        )
+        val (batFrames, batRem) = VivoTwsCodec.parseFrames(batFrame)
+        assertEquals(0, batRem.size)
+        val bat = VivoTwsCodec.parseBattery(batFrames[0])
+        assertNotNull(bat)
+        assertEquals(85, bat!!.left)
+        assertEquals(90, bat.right)
+        assertEquals(60, bat.caseLevel)
+        assertTrue(!bat.leftCharging && !bat.rightCharging && bat.caseCharging)
+
+        // TWS 4 ANC frame: v4 [mode=0 (ANC), 0x03, 0x01]
+        val tws4Profile = VivoTwsCodec.detectProfile("vivo TWS 4")
+        val ancBytes = VivoTwsCodec.buildSetAnc(EarbudAncMode.ANC, tws4Profile)
+        val (ancFrames, _) = VivoTwsCodec.parseFrames(ancBytes)
+        assertEquals(1, ancFrames.size)
+        assertEquals(4, ancFrames[0].version)
+        assertEquals(VivoTwsCodec.CMD_SET_NOISE_MODE, ancFrames[0].cmd)
+        assertEquals(0, ancFrames[0].payload[0].toInt())
+
+        // Report frame parsing: [0x00, mode=2 (AMBIENT)]
+        val ancReport = VivoTwsCodec.encodeFrame(4, VivoTwsCodec.VENDOR_VIVO, VivoTwsCodec.CMD_REPORT_NOISE_MODE, byteArrayOf(0x00, 0x02))
+        val (repFrames, _) = VivoTwsCodec.parseFrames(ancReport)
+        assertEquals(EarbudAncMode.AMBIENT, VivoTwsCodec.parseAncMode(repFrames[0]))
+
+        // Air3 Pro ANC frame: v3 [mode=2 (AMBIENT), 0x04, 0x00]
+        val air3Profile = VivoTwsCodec.detectProfile("vivo TWS Air3 Pro")
+        val air3Bytes = VivoTwsCodec.buildSetAnc(EarbudAncMode.AMBIENT, air3Profile)
+        val (air3Frames, _) = VivoTwsCodec.parseFrames(air3Bytes)
+        assertEquals(3, air3Frames[0].version)
+        assertEquals(2, air3Frames[0].payload[0].toInt())
+    }
 }

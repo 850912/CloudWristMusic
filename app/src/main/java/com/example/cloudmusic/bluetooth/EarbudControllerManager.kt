@@ -29,7 +29,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -287,7 +289,7 @@ internal class EarbudControllerManager(context: Context) {
             // Phase 1: Try candidate Service UUIDs (Secure -> Insecure) with per-attempt 4.5s watchdog
             for (uuid in candidateUuids) {
                 if (!isActive) return@launch
-                val secureSock = connectWithTimeout(4_500L) {
+                val secureSock = connectWithTimeout(3_500L) {
                     device.createRfcommSocketToServiceRecord(uuid)
                 }
                 if (secureSock != null) {
@@ -296,7 +298,7 @@ internal class EarbudControllerManager(context: Context) {
                     appendLog("RFCOMM 安全连接成功 (${uuid.toString().take(8)})")
                     break
                 }
-                val insecureSock = connectWithTimeout(4_500L) {
+                val insecureSock = connectWithTimeout(3_500L) {
                     device.createInsecureRfcommSocketToServiceRecord(uuid)
                 }
                 if (insecureSock != null) {
@@ -312,9 +314,9 @@ internal class EarbudControllerManager(context: Context) {
             if (openedSocket == null && fallbackChannels.isNotEmpty()) {
                 for (ch in fallbackChannels) {
                     if (!isActive) return@launch
-                    val reflSock = connectWithTimeout(4_500L) {
+                    val reflSock = connectWithTimeout(3_500L) {
                         createRfcommChannelSocket(device, ch, insecure = false)
-                    } ?: connectWithTimeout(4_500L) {
+                    } ?: connectWithTimeout(3_500L) {
                         createRfcommChannelSocket(device, ch, insecure = true)
                     }
                     if (reflSock != null) {
@@ -331,7 +333,11 @@ internal class EarbudControllerManager(context: Context) {
                     it.copy(
                         connecting = false,
                         protocolConnected = false,
-                        statusText = "协议握手失败（可能官方耳机App正占用通道或该型号暂未开放SPP），请关闭官方App后点「刷新并重新握手」",
+                        statusText = if (brand == EarbudBrand.SAMSUNG_BUDS) {
+                            "三星通道握手超时：系统「Galaxy Wearable」可能正占用控制通道，请先强行停止官方穿戴 App（或用手表直连耳机）后重试"
+                        } else {
+                            "协议握手失败（可能官方耳机 App 正占用通道或蓝牙未完全连上），请关闭官方 App 后点「刷新并重新握手」"
+                        },
                     )
                 }
                 appendLog("连接失败: ${lastError ?: "SPP/RFCOMM 拒绝"}")
@@ -382,9 +388,20 @@ internal class EarbudControllerManager(context: Context) {
                 list += HuaweiFreeBudsCodec.UUID_HUAWEI_HILINK
             }
             EarbudBrand.SAMSUNG_BUDS -> {
-                list += SamsungBudsCodec.UUID_GEARMANAGER
-                list += SamsungBudsCodec.UUID_LEGACY_SPP
-                list += SamsungBudsCodec.UUID_SPP_FALLBACK
+                when (_state.value.samsungFamily) {
+                    SamsungModelFamily.LEGACY_2019 -> list += SamsungBudsCodec.UUID_LEGACY_SPP
+                    SamsungModelFamily.BUDS_PLUS_LIVE_PRO -> {
+                        list += SamsungBudsCodec.UUID_SPP_FALLBACK
+                        list += SamsungBudsCodec.UUID_GEARMANAGER
+                    }
+                    else -> {
+                        // Buds2 / Buds3 / Buds3 Pro / Buds4 ONLY speak on UUID_GEARMANAGER (per PairFree & GalaxyBudsClient)
+                        list += SamsungBudsCodec.UUID_GEARMANAGER
+                    }
+                }
+            }
+            EarbudBrand.VIVO_TWS -> {
+                list += VivoTwsCodec.UUID_VIVO_GAIA
             }
             EarbudBrand.SONY_MDR -> {
                 list += SonyMdrCodec.UUID_V2
@@ -419,30 +436,31 @@ internal class EarbudControllerManager(context: Context) {
         EarbudBrand.HUAWEI_FREEBUDS -> listOf(HuaweiFreeBudsCodec.FALLBACK_RFCOMM_CHANNEL)
         EarbudBrand.ANKER_SOUNDCORE -> listOf(SoundcoreCodec.FALLBACK_RFCOMM_CHANNEL)
         EarbudBrand.BOSE_BMAP -> BoseBmapCodec.FALLBACK_CHANNELS
+        EarbudBrand.VIVO_TWS -> listOf(VivoTwsCodec.FALLBACK_RFCOMM_CHANNEL)
         else -> emptyList()
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun connectWithTimeout(timeoutMs: Long, factory: () -> BluetoothSocket?): BluetoothSocket? {
         val sock = runCatching { factory() }.getOrNull() ?: return null
-        val watchdog = scope.launch {
-            delay(timeoutMs)
-            if (!sock.isConnected) {
-                runCatching { sock.close() }
+        val done = CompletableDeferred<Boolean>()
+        val worker = Thread({
+            val ok = try {
+                sock.connect()
+                sock.isConnected
+            } catch (_: Throwable) {
+                false
             }
+            done.complete(ok)
+        }, "bt-rfcomm-connect")
+        worker.isDaemon = true
+        worker.start()
+        val connected = withTimeoutOrNull(timeoutMs) { done.await() } == true
+        if (connected && sock.isConnected) {
+            return sock
         }
-        return try {
-            sock.connect()
-            watchdog.cancel()
-            if (sock.isConnected) sock else {
-                runCatching { sock.close() }
-                null
-            }
-        } catch (_: Throwable) {
-            watchdog.cancel()
-            runCatching { sock.close() }
-            null
-        }
+        runCatching { sock.close() }
+        return null
     }
 
     private fun createRfcommChannelSocket(device: BluetoothDevice, channel: Int, insecure: Boolean): BluetoothSocket? {
@@ -486,6 +504,20 @@ internal class EarbudControllerManager(context: Context) {
                 sendRaw(BoseBmapCodec.buildGetBattery(), "查询 Bose 电量")
                 delay(140)
                 sendRaw(BoseBmapCodec.buildGetAnr(), "查询 Bose 降噪状态")
+            }
+            EarbudBrand.VIVO_TWS -> {
+                val devName = _state.value.pairedDevices.firstOrNull { it.address == _state.value.selectedAddress }?.name
+                val profile = VivoTwsCodec.detectProfile(devName)
+                sendRaw(VivoTwsCodec.buildHandshake(), "握手 vivo GAIA (${profile.label})")
+                delay(120)
+                for (pkt in VivoTwsCodec.buildNotifySubscribeChain()) {
+                    sendRaw(pkt, null)
+                    delay(40)
+                }
+                delay(80)
+                sendRaw(VivoTwsCodec.buildGetBattery(), "查询 vivo 三路电量")
+                delay(120)
+                sendRaw(VivoTwsCodec.buildGetAnc(profile), "查询 vivo 降噪状态")
             }
             EarbudBrand.QUALCOMM_GAIA -> {
                 sendRaw(QualcommGaiaCodec.buildGetVersion(), "握手高通 GAIA v3")
@@ -538,6 +570,31 @@ internal class EarbudControllerManager(context: Context) {
                 readBuf.copyInto(merged, destinationOffset = accum.size, endIndex = n)
 
                 when (brand) {
+                    EarbudBrand.VIVO_TWS -> {
+                        val (frames, rem) = VivoTwsCodec.parseFrames(merged)
+                        accum = rem
+                        for (f in frames) {
+                            VivoTwsCodec.parseBattery(f)?.let { bat ->
+                                _state.update { cur ->
+                                    cur.copy(
+                                        battery = cur.battery.copy(
+                                            left = bat.left ?: cur.battery.left,
+                                            right = bat.right ?: cur.battery.right,
+                                            caseLevel = bat.caseLevel ?: cur.battery.caseLevel,
+                                            leftCharging = bat.leftCharging,
+                                            rightCharging = bat.rightCharging,
+                                            caseCharging = bat.caseCharging,
+                                        ),
+                                    )
+                                }
+                                appendLog("vivo 电量 L:${bat.left ?: "-"} R:${bat.right ?: "-"} 盒:${bat.caseLevel ?: "-"}")
+                            }
+                            VivoTwsCodec.parseAncMode(f)?.let { mode ->
+                                _state.update { it.copy(ancMode = mode) }
+                                appendLog("vivo 降噪同步: ${mode.label}")
+                            }
+                        }
+                    }
                     EarbudBrand.OPPO_ONEPLUS -> {
                         val (frames, rem) = OppoOnePlusCodec.parseFrames(merged)
                         accum = rem
@@ -805,6 +862,16 @@ internal class EarbudControllerManager(context: Context) {
                 EarbudBrand.BOSE_BMAP -> {
                     sendRaw(BoseBmapCodec.buildSetAnr(mode), "Bose 切换 ${mode.label}")
                 }
+                EarbudBrand.VIVO_TWS -> {
+                    val devName = _state.value.pairedDevices.firstOrNull { it.address == _state.value.selectedAddress }?.name
+                    val profile = VivoTwsCodec.detectProfile(devName)
+                    val sent = sendRaw(VivoTwsCodec.buildSetAnc(mode, profile), "vivo 切换 ${mode.label} (${profile.label})")
+                    if (sent) {
+                        delay(160)
+                        sendRaw(VivoTwsCodec.buildGetAnc(profile), null)
+                    }
+                    sent
+                }
                 EarbudBrand.QUALCOMM_GAIA -> {
                     var anySent = false
                     for (pkt in QualcommGaiaCodec.buildSetAncCommands(mode)) {
@@ -832,6 +899,11 @@ internal class EarbudControllerManager(context: Context) {
                     sendRaw(OppoOnePlusCodec.buildSetGameMode(enabled), "游戏低延迟: ${if (enabled) "开" else "关"}")
                 EarbudBrand.NOTHING_CMF ->
                     sendRaw(NothingEarCodec.buildSetLowLatency(enabled, nextGenericSeq()), "Nothing 低延迟: ${if (enabled) "开" else "关"}")
+                EarbudBrand.VIVO_TWS -> {
+                    val devName = _state.value.pairedDevices.firstOrNull { it.address == _state.value.selectedAddress }?.name
+                    val profile = VivoTwsCodec.detectProfile(devName)
+                    sendRaw(VivoTwsCodec.buildSetGameMode(enabled, profile), "vivo 游戏低延迟: ${if (enabled) "开" else "关"}")
+                }
                 else -> false
             }
             if (ok) {

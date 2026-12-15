@@ -1779,6 +1779,29 @@ internal fun NetEaseDownloadsPage(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (LocalIsPhone.current) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    haptics.tap()
+                                    Toast.makeText(context, "正在通过 Wi-Fi 发送《${dl.title}》到手表…", Toast.LENGTH_SHORT).show()
+                                    scope.launch {
+                                        val (_, msg) = DeviceSyncScheduler.sendTrackToWatch(dl)
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Watch,
+                                "传歌到手表",
+                                Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(40.dp)

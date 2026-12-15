@@ -3,6 +3,7 @@ package com.cloudwrist.music.remote
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -72,20 +74,22 @@ internal data class HandoffPayload(
 }
 
 /**
- * Lightweight LAN (same-Wi-Fi) playback handoff manager between Phone and Watch.
- * Uses UDP broadcast discovery (port 45821) + direct TCP JSON transfer so no cloud server
- * or cleartext HTTP policy exception is required.
+ * Battery-aware LAN (same-Wi-Fi) playback handoff & peer discovery manager between Phone and Watch.
+ * - Gates UDP announcements strictly on active Wi-Fi.
+ * - Uses relaxed 18s beacon interval on Watch (5s on Phone) to avoid waking the Watch radio.
+ * - Exposes [burstDiscoverNow] for instant on-demand discovery when manual sync or transfer runs.
  */
 internal object PlaybackHandoffManager {
     private const val DISCOVERY_PORT = 45821
-    private const val PEER_TTL_MS = 12_000L
+    private const val PEER_TTL_MS = 45_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var started = false
-    private var tcpPort = 0
-    private var selfDeviceId = ""
-    private var selfDeviceName = Build.MODEL.ifBlank { "云腕设备" }
-    private var selfIsPhone = true
+    @Volatile private var started = false
+    @Volatile private var tcpPort = 0
+    @Volatile private var selfDeviceId = ""
+    @Volatile private var selfDeviceName = Build.MODEL.ifBlank { "云腕设备" }
+    @Volatile private var selfIsPhone = true
+    @Volatile private var appContextRef: Context? = null
     private var discoveryJobs = mutableListOf<Job>()
     private var serverSocket: ServerSocket? = null
     private var onIncomingHandoff: ((HandoffPayload) -> Unit)? = null
@@ -128,9 +132,40 @@ internal object PlaybackHandoffManager {
         _peers.value = emptyList()
     }
 
+    /**
+     * Sends a brief 3-packet UDP discovery burst (and briefly holds MulticastLock) so manual sync
+     * discovers peers immediately without keeping the Watch Wi-Fi radio awake continuously.
+     */
+    fun burstDiscoverNow() {
+        if (!started || tcpPort <= 0) return
+        scope.launch {
+            val lock = runCatching {
+                val wm = appContextRef?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                wm?.createMulticastLock("cloudwrist_discover")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
+            try {
+                runCatching {
+                    DatagramSocket().use { s ->
+                        s.broadcast = true
+                        repeat(3) { idx ->
+                            sendAnnouncementPacket(s)
+                            if (idx < 2) delay(600)
+                        }
+                    }
+                }
+            } finally {
+                runCatching { if (lock?.isHeld == true) lock.release() }
+            }
+        }
+    }
+
     suspend fun sendHandoff(peer: HandoffPeer, payload: HandoffPayload): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            Socket(peer.hostAddress, peer.tcpPort).use { sock ->
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(peer.hostAddress, peer.tcpPort), 4_000)
                 sock.soTimeout = 4_000
                 val out = sock.getOutputStream()
                 val line = payload.toJson().toString() + "\n"
@@ -163,10 +198,11 @@ internal object PlaybackHandoffManager {
 
     private suspend fun runUdpListener() {
         val sock = runCatching {
-            DatagramSocket(DISCOVERY_PORT).apply {
+            DatagramSocket(null).apply {
                 reuseAddress = true
                 broadcast = true
-                soTimeout = 3_000
+                bind(InetSocketAddress(DISCOVERY_PORT))
+                soTimeout = 4_000
             }
         }.getOrNull() ?: return
         sock.use { s ->
@@ -206,14 +242,40 @@ internal object PlaybackHandoffManager {
         }
     }
 
-    private var appContextRef: Context? = null
+    internal fun hasWifiOrLanInterface(): Boolean {
+        val ctx = appContextRef
+        if (ctx != null) {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val hasWifiNet = cm?.allNetworks?.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } == true
+            if (hasWifiNet) return true
+        }
+        return runCatching {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().any { iface ->
+                iface.isUp && !iface.isLoopback && iface.inetAddresses.toList().any { addr ->
+                    addr is Inet4Address && (addr.hostAddress?.startsWith("192.168.") == true ||
+                        addr.hostAddress?.startsWith("10.") == true ||
+                        addr.hostAddress?.startsWith("172.") == true)
+                }
+            }
+        }.getOrDefault(false)
+    }
 
-    private fun isWifiConnected(): Boolean {
-        val ctx = appContextRef ?: return true
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    private fun sendAnnouncementPacket(socket: DatagramSocket) {
+        if (tcpPort <= 0) return
+        val msg = JSONObject()
+            .put("id", selfDeviceId)
+            .put("name", selfDeviceName)
+            .put("isPhone", selfIsPhone)
+            .put("port", tcpPort)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        for (addr in broadcastAddresses()) {
+            runCatching {
+                socket.send(DatagramPacket(msg, msg.size, addr, DISCOVERY_PORT))
+            }
+        }
     }
 
     private suspend fun runUdpAnnouncer() {
@@ -222,22 +284,10 @@ internal object PlaybackHandoffManager {
         }.getOrNull() ?: return
         sock.use { s ->
             while (scope.isActive && started) {
-                if (tcpPort > 0) {
-                    val msg = JSONObject()
-                        .put("id", selfDeviceId)
-                        .put("name", selfDeviceName)
-                        .put("isPhone", selfIsPhone)
-                        .put("port", tcpPort)
-                        .toString()
-                        .toByteArray(Charsets.UTF_8)
-                    val targets = broadcastAddresses()
-                    for (addr in targets) {
-                        runCatching {
-                            s.send(DatagramPacket(msg, msg.size, addr, DISCOVERY_PORT))
-                        }
-                    }
+                if (tcpPort > 0 && hasWifiOrLanInterface()) {
+                    sendAnnouncementPacket(s)
                 }
-                delay(3_500)
+                delay(if (selfIsPhone) 5_000L else 18_000L)
             }
         }
     }
@@ -256,9 +306,7 @@ internal object PlaybackHandoffManager {
                 }
             }
         }
-        if (result.isEmpty()) {
-            runCatching { result.add(InetAddress.getByName("255.255.255.255")) }
-        }
+        runCatching { result.add(InetAddress.getByName("255.255.255.255")) }
         return result.distinct()
     }
 }

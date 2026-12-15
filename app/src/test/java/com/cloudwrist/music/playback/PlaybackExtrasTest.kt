@@ -15,16 +15,15 @@ class PlaybackExtrasTest {
     }
 
     @Test
-    fun eqPresetsHaveValidFiveBandCurves() {
-        assertTrue(EqPreset.entries.contains(EqPreset.SAMSUNG_DYNAMIC))
+    fun eqPresetsHaveBalancedNonClippingFiveBandCurves() {
+        assertTrue(EqPreset.entries.contains(EqPreset.HARMAN_BALANCED))
         for (preset in EqPreset.entries) {
             assertEquals(5, preset.bandGainsDb.size)
             assertTrue(preset.label.isNotBlank())
-            assertTrue(preset.bassStrength in 0..1000)
-            if (preset == EqPreset.OFF) {
-                assertEquals(0, preset.makeupGainMb)
-            } else {
-                assertTrue(preset.makeupGainMb in 400..1000)
+            assertEquals("Zero BassBoost distortion expected for ${preset.name}", 0.toShort(), preset.bassStrength)
+            assertEquals("Zero forced makeup gain clipping expected for ${preset.name}", 0, preset.makeupGainMb)
+            for (gain in preset.bandGainsDb) {
+                assertTrue("Gain $gain out of clean [-6, +6] dB range for ${preset.name}", gain in -6f..6f)
             }
         }
     }
