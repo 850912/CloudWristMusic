@@ -168,12 +168,11 @@ private enum class BackdropMode(val title: String, val subtitle: String) {
 }
 private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER }
 private enum class SettingsSection(val title: String, val icon: ImageVector) {
-    APPEARANCE("外观与背景", Icons.Rounded.Palette),
+    APPEARANCE("外观与动效", Icons.Rounded.Palette),
+    LYRICS("歌词显示", Icons.Rounded.Lyrics),
     DOWNLOAD("下载音质", Icons.Rounded.Download),
-    LYRICS("歌词", Icons.Rounded.Lyrics),
-    MOTION("动效", Icons.Rounded.Animation),
-    POWER("省电", Icons.Rounded.BatterySaver),
-    DEVICE("设备与旋转", Icons.Rounded.Watch),
+    DEVICE("设备与同步", Icons.Rounded.Devices),
+    POWER("省电模式", Icons.Rounded.BatterySaver),
 }
 private val LocalAccent = staticCompositionLocalOf { Color(0xFFFA425A) }
 internal val LocalReducedMotion = staticCompositionLocalOf { false }
@@ -814,6 +813,7 @@ fun CloudMusicApp(
                                     val next = customization.copy(showTranslation = !customization.showTranslation)
                                     customization = next
                                     next.save(preferences)
+                                    Toast.makeText(context, "已恢复默认显示设置", Toast.LENGTH_SHORT).show()
                                 },
                                 localSourceBadge = localBadge,
                                 netEaseLoggedIn = netEaseAccount != null,
@@ -1227,6 +1227,7 @@ fun CloudMusicApp(
                             DestinationScreen(BackdropSurface.LIST) {
                             SettingsRootPage(
                                 lyricsRepository = lyricsRepository,
+                                customization = customization,
                                 openSection = { sec -> navController.navigate("settings/${sec.name}") },
                                 openSongInfo = { navController.navigate("song_info") },
                                 openStats = { navController.navigate("stats") },
@@ -2839,6 +2840,115 @@ private fun PhoneSeekBar(
     }
 }
 
+private data class QuickMenuAction(
+    val icon: ImageVector,
+    val label: String,
+    val active: Boolean = false,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun QuickActionGrid(
+    actions: List<QuickMenuAction>,
+    columns: Int = 3,
+) {
+    if (actions.isEmpty()) return
+    val isPhone = LocalIsPhone.current
+    val haptics = rememberWatchHaptics()
+    val rows = remember(actions, columns) { actions.chunked(columns.coerceAtLeast(1)) }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = if (isPhone) 4.dp else 2.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isPhone) 8.dp else 6.dp),
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (isPhone) 8.dp else 6.dp),
+            ) {
+                rowItems.forEach { item ->
+                    val fill = optionFill(item.active)
+                    val tint = if (item.active) Accent else Color.White.copy(alpha = if (item.enabled) 0.92f else 0.45f)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(if (isPhone) 18.dp else 20.dp))
+                            .background(fill)
+                            .clickable(enabled = item.enabled, role = Role.Button) {
+                                haptics.tap()
+                                item.onClick()
+                            }
+                            .padding(horizontal = if (isPhone) 8.dp else 4.dp, vertical = if (isPhone) 12.dp else 9.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (isPhone) 5.dp else 3.dp),
+                    ) {
+                        Icon(
+                            item.icon,
+                            contentDescription = item.label,
+                            modifier = Modifier.size(if (isPhone) 22.dp else 19.dp),
+                            tint = tint,
+                        )
+                        Text(
+                            item.label,
+                            fontSize = if (isPhone) 12.sp else 10.sp,
+                            lineHeight = if (isPhone) 15.sp else 12.sp,
+                            fontWeight = if (item.active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (item.active) Accent else Foreground.copy(alpha = if (item.enabled) 0.92f else 0.5f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                repeat((columns - rowItems.size).coerceAtLeast(0)) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleMoreHeader(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    transformation: SurfaceTransformation? = null,
+    onToggle: () -> Unit,
+) {
+    val isPhone = LocalIsPhone.current
+    SurfaceButton(modifier.fillMaxWidth(), selected = false, click = onToggle, transformation = transformation) {
+        Row(Modifier.heightIn(min = if (isPhone) 28.dp else 24.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(if (isPhone) 22.dp else 20.dp),
+                tint = Secondary,
+            )
+            Column(Modifier.weight(1f).padding(horizontal = if (isPhone) 12.dp else 10.dp)) {
+                Text(
+                    title,
+                    fontSize = if (isPhone) 14.sp else 12.sp,
+                    lineHeight = if (isPhone) 19.sp else 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Foreground.copy(alpha = 0.90f),
+                )
+                if (subtitle.isNotBlank() && !expanded) {
+                    Text(
+                        subtitle,
+                        fontSize = if (isPhone) 12.sp else 10.sp,
+                        lineHeight = if (isPhone) 16.sp else 13.sp,
+                        color = Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlaybackOptionsPage(
     title: String,
@@ -2876,109 +2986,98 @@ private fun PlaybackOptionsPage(
     onHandoffToPeer: ((HandoffPeer) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val (repeatIcon, repeatLabel) = when (repeatMode) {
+    val isPhone = LocalIsPhone.current
+    var showMoreOptions by rememberSaveable { mutableStateOf(false) }
+    val (repeatIcon, repeatShortLabel) = when (repeatMode) {
         Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to "单曲循环"
         Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to "列表循环"
         else -> Icons.Rounded.Repeat to "不循环"
     }
-    WatchList { spec ->
-        item { WatchPageHeader("播放选项", SurfaceTransformation(spec)) }
-        item { Text(title, fontSize = 13.sp, lineHeight = 18.sp, color = Secondary, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) }
-        if (onDownloadCurrent != null && downloadStatus != null) {
-            item {
-                val (dlIcon, dlTitle, dlSub, isDone) = when (downloadStatus) {
-                    is DownloadStatus.Downloaded -> Quad(Icons.Rounded.DownloadDone, "已离线保存", "可在本地直接播放", true)
-                    is DownloadStatus.Downloading -> Quad(Icons.Rounded.Downloading, "正在下载", "${(downloadStatus.progress * 100).toInt()}%", false)
-                    is DownloadStatus.Failed -> Quad(Icons.Rounded.Refresh, "重试下载", downloadStatus.reason, false)
-                    DownloadStatus.NotDownloaded -> Quad(Icons.Rounded.Download, if (LocalIsPhone.current) "离线下载" else "下载到手表", "保存后可离线播放", false)
-                }
-                MenuRow(
-                    icon = dlIcon,
-                    title = dlTitle,
-                    subtitle = dlSub,
-                    click = { if (!isDone && downloadStatus !is DownloadStatus.Downloading) onDownloadCurrent() },
-                    selected = isDone,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+    val quickActions = buildList {
+        if (onToggleLike != null) {
+            add(
+                QuickMenuAction(
+                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = if (isLiked) "已红心" else "红心",
+                    active = isLiked,
+                    onClick = onToggleLike,
+                ),
+            )
         }
         if (onToggleUnifiedFavorite != null) {
-            item {
-                MenuRow(
+            add(
+                QuickMenuAction(
                     icon = if (isUnifiedFavorite) Icons.Rounded.Bookmarks else Icons.Rounded.BookmarkBorder,
-                    title = if (isUnifiedFavorite) "已加入聚合收藏" else "加入聚合收藏",
-                    subtitle = if (isUnifiedFavorite) "跨平台歌单 · 点击移除" else "收藏到本地/跨平台聚合歌单",
-                    click = onToggleUnifiedFavorite,
-                    selected = isUnifiedFavorite,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+                    label = if (isUnifiedFavorite) "已收藏" else "收藏",
+                    active = isUnifiedFavorite,
+                    onClick = onToggleUnifiedFavorite,
+                ),
+            )
         }
-        if (onToggleLike != null) {
-            item {
-                MenuRow(
-                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    title = if (isLiked) "已红心收藏" else "红心喜欢",
-                    subtitle = if (isLiked) "点击取消收藏" else "同步到「我喜欢的音乐」",
-                    click = onToggleLike,
-                    selected = isLiked,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
+        if (onDownloadCurrent != null && downloadStatus != null) {
+            val (dlIcon, dlLabel, isDone, canTap) = when (downloadStatus) {
+                is DownloadStatus.Downloaded -> Quad(Icons.Rounded.DownloadDone, "已下载", true, false)
+                is DownloadStatus.Downloading -> Quad(Icons.Rounded.Downloading, "${(downloadStatus.progress * 100).toInt()}%", false, false)
+                is DownloadStatus.Failed -> Quad(Icons.Rounded.Refresh, "重试", false, true)
+                DownloadStatus.NotDownloaded -> Quad(Icons.Rounded.Download, "下载", false, true)
             }
+            add(
+                QuickMenuAction(
+                    icon = dlIcon,
+                    label = dlLabel,
+                    active = isDone,
+                    enabled = canTap || isDone,
+                    onClick = { if (canTap) onDownloadCurrent() },
+                ),
+            )
         }
-        if (onOpenComments != null) {
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.Forum,
-                    title = "歌曲热评",
-                    subtitle = "查看网易云官方热门评论",
-                    click = onOpenComments,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+        if (!remote) {
+            add(
+                QuickMenuAction(
+                    icon = Icons.Rounded.Shuffle,
+                    label = if (shuffle) "随机开" else "随机",
+                    active = shuffle,
+                    onClick = { setShuffle(!shuffle) },
+                ),
+            )
+            add(
+                QuickMenuAction(
+                    icon = repeatIcon,
+                    label = repeatShortLabel,
+                    active = repeatMode != Player.REPEAT_MODE_OFF,
+                    onClick = cycleRepeatMode,
+                ),
+            )
         }
-        if (onOpenLyricPoster != null) {
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.PhotoLibrary,
-                    title = "歌词海报与动态实况",
-                    subtitle = "静态图 / 逐字动态实况图 / MP4",
-                    click = onOpenLyricPoster,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+        if (onOpenQueue != null) {
+            add(
+                QuickMenuAction(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = "播放队列",
+                    onClick = onOpenQueue,
+                ),
+            )
         }
-        if (onOpenEarbudController != null) {
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.Headphones,
-                    title = "耳机控制器",
-                    subtitle = "三星/华为/索尼/苹果降噪电量与查找",
-                    click = onOpenEarbudController,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+    }
+    WatchList { spec ->
+        item { WatchPageHeader("播放选项", SurfaceTransformation(spec)) }
+        item {
+            Text(
+                title,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = Secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        if (onEnterAodMode != null) {
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.Brightness2,
-                    title = "息屏极简播放态",
-                    subtitle = "纯黑省电显示时间与当前歌词",
-                    click = onEnterAodMode,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+        if (quickActions.isNotEmpty()) {
+            item { QuickActionGrid(actions = quickActions, columns = 3) }
         }
         if (onHandoffToPeer != null && handoffPeers.isNotEmpty()) {
+            item { SectionTitle("接力流转") }
             items(handoffPeers, key = { "handoff-${it.deviceId}" }) { peer ->
                 MenuRow(
                     icon = if (peer.isPhone) Icons.Rounded.Smartphone else Icons.Rounded.Watch,
@@ -2990,17 +3089,10 @@ private fun PlaybackOptionsPage(
                 )
             }
         }
-        if (onOpenQueue != null) {
-            item {
-                MenuRow(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    title = "接下来播放",
-                    subtitle = "查看播放队列、跳播或移除曲目",
-                    click = onOpenQueue,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
-            }
+        val hasPrimaryTools = onOpenSleepTimer != null || onOpenAudioEffects != null ||
+            onOpenComments != null || onOpenLyricPoster != null || onEnterAodMode != null
+        if (hasPrimaryTools) {
+            item { SectionTitle("常用功能") }
         }
         if (onOpenSleepTimer != null) {
             item {
@@ -3028,70 +3120,134 @@ private fun PlaybackOptionsPage(
                 )
             }
         }
-        item {
-            MenuRow(Icons.Rounded.Tune, "播放进度", "", progress,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
-        item {
-            val effectiveWordSynced = wordSyncedEnabled && hasWordSynced
-            val wordSyncSubtitle = when {
-                lyricLoading -> "正在匹配逐字歌词…"
-                effectiveWordSynced -> "已替换为逐字歌词"
-                wordSyncedEnabled && !hasWordSynced -> "当前曲目暂无逐字歌词，未生效"
-                else -> "开启后自动替换为逐字歌词"
-            }
-            ToggleRow(
-                title = "逐字歌词",
-                subtitle = wordSyncSubtitle,
-                checked = effectiveWordSynced,
-                modifier = Modifier.transformedHeight(this, spec),
-                transformation = SurfaceTransformation(spec),
-                click = onToggleWordSynced,
-            )
-        }
-        if (onForceRefreshCover != null) {
+        if (onOpenComments != null) {
             item {
                 MenuRow(
-                    Icons.Rounded.HighQuality,
-                    "强行刷新高清封面",
-                    "清除旧低清缓存并重新拉取 1024px 高清封面",
-                    onForceRefreshCover,
+                    icon = Icons.Rounded.Forum,
+                    title = "歌曲热评",
+                    subtitle = "查看网易云热门评论",
+                    click = onOpenComments,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+        if (onOpenLyricPoster != null) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    title = "歌词海报与实况",
+                    subtitle = "静态图 / 动态实况图 / MP4",
+                    click = onOpenLyricPoster,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+        if (onEnterAodMode != null) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.Brightness2,
+                    title = "息屏极简播放",
+                    subtitle = "纯黑省电显示时间与歌词",
+                    click = onEnterAodMode,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+        item { SectionTitle("设备与音频") }
+        if (onOpenEarbudController != null) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.Headphones,
+                    title = "耳机控制器",
+                    subtitle = "降噪 · 电量 · 空间音频与查找",
+                    click = onOpenEarbudController,
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 )
             }
         }
         item {
-            val modeText = if (wordSyncedEnabled && hasWordSynced) "逐字歌词" else "逐行歌词"
-            val sourceSub = when {
-                lyricLoading -> "正在匹配歌词来源…"
-                !lyricSourceLabel.isNullOrBlank() -> "$lyricSourceLabel · $modeText"
-                else -> "暂无歌词 · 点击手动选择"
-            }
             MenuRow(
-                icon = Icons.Rounded.Lyrics,
-                title = "歌词来源",
-                subtitle = sourceSub,
-                click = onOpenLyricSource,
-                selected = !lyricSourceLabel.isNullOrBlank(),
+                icon = Icons.Rounded.BluetoothAudio,
+                title = "蓝牙音频输出",
+                subtitle = "切换耳机或扬声器",
+                click = { runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } },
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
         }
-        if (!remote) {
+        if (!isPhone) {
             item {
-                ToggleRow("随机播放", "", shuffle,
-                    modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { setShuffle(!shuffle) }
-            }
-            item {
-                MenuRow(repeatIcon, "循环模式", repeatLabel, cycleRepeatMode, selected = repeatMode != Player.REPEAT_MODE_OFF,
-                    modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+                MenuRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "播放进度",
+                    subtitle = "精调当前曲目进度",
+                    click = progress,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
             }
         }
         item {
-            MenuRow(Icons.Rounded.BluetoothAudio, "蓝牙音频输出", "切换耳机或扬声器", {
-                runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-            }, modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+            CollapsibleMoreHeader(
+                title = if (showMoreOptions) "收起更多选项" else "更多选项",
+                subtitle = if (onForceRefreshCover != null) "歌词来源 · 逐字歌词 · 刷新封面" else "歌词来源 · 逐字歌词",
+                expanded = showMoreOptions,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                onToggle = { showMoreOptions = !showMoreOptions },
+            )
+        }
+        if (showMoreOptions) {
+            item {
+                val modeText = if (wordSyncedEnabled && hasWordSynced) "逐字歌词" else "逐行歌词"
+                val sourceSub = when {
+                    lyricLoading -> "正在匹配歌词来源…"
+                    !lyricSourceLabel.isNullOrBlank() -> "$lyricSourceLabel · $modeText"
+                    else -> "暂无歌词 · 点击手动选择"
+                }
+                MenuRow(
+                    icon = Icons.Rounded.Lyrics,
+                    title = "歌词来源",
+                    subtitle = sourceSub,
+                    click = onOpenLyricSource,
+                    selected = !lyricSourceLabel.isNullOrBlank(),
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            item {
+                val effectiveWordSynced = wordSyncedEnabled && hasWordSynced
+                val wordSyncSubtitle = when {
+                    lyricLoading -> "正在匹配逐字歌词…"
+                    effectiveWordSynced -> "已替换为逐字歌词"
+                    wordSyncedEnabled && !hasWordSynced -> "当前曲目暂无逐字歌词"
+                    else -> "开启后自动替换为逐字歌词"
+                }
+                ToggleRow(
+                    title = "逐字歌词",
+                    subtitle = wordSyncSubtitle,
+                    checked = effectiveWordSynced,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = onToggleWordSynced,
+                )
+            }
+            if (onForceRefreshCover != null) {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.HighQuality,
+                        title = "刷新高清封面",
+                        subtitle = "清除低清缓存并拉取 1024px 封面",
+                        click = onForceRefreshCover,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
         }
     }
 }
@@ -5129,6 +5285,7 @@ private fun CloudConnectionPage(
 @Composable
 private fun SettingsRootPage(
     lyricsRepository: LyricsRepository,
+    customization: UiCustomization,
     openSection: (SettingsSection) -> Unit,
     openSongInfo: () -> Unit,
     openStats: () -> Unit,
@@ -5143,38 +5300,47 @@ private fun SettingsRootPage(
     val scope = rememberCoroutineScope()
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var cacheCleared by remember { mutableStateOf(false) }
+    var showMoreSettings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         cacheBytes = withContext(Dispatchers.IO) {
             ArtworkRepository.diskCacheBytes(context) + lyricsRepository.diskCacheBytes()
         }
     }
     val isPhone = LocalIsPhone.current
-    val visibleSections = remember(isPhone) {
-        if (isPhone) SettingsSection.entries.filter { it != SettingsSection.DEVICE }
-        else SettingsSection.entries
+    val quickEntries = remember(openFavorites, openStats, openExternalSearch) {
+        listOf(
+            QuickMenuAction(Icons.Rounded.Bookmarks, "聚合收藏", onClick = openFavorites),
+            QuickMenuAction(Icons.Rounded.BarChart, "听歌统计", onClick = openStats),
+            QuickMenuAction(Icons.Rounded.TravelExplore, "全网搜歌", onClick = openExternalSearch),
+        )
+    }
+    val motionLabel = when (customization.animationMode) {
+        AnimationMode.EXPRESSIVE -> "灵动"
+        AnimationMode.SOFT -> "柔和"
+        AnimationMode.OFF -> "关闭"
     }
     WatchList { spec ->
         item { WatchPageHeader("设置", SurfaceTransformation(spec)) }
-        item {
-            MenuRow(Icons.Rounded.Bookmarks, "聚合收藏", "本地 / 网易云 / QQ / 酷狗 / 酷我 / 咪咕", openFavorites,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+        item { QuickActionGrid(actions = quickEntries, columns = 3) }
+        item { SectionTitle("偏好设置") }
+        items(SettingsSection.entries) { entry ->
+            val sub = when (entry) {
+                SettingsSection.APPEARANCE -> "字体 · 背景 · 动效($motionLabel)"
+                SettingsSection.LYRICS -> "字号 · 模糊 · 离线缓存"
+                SettingsSection.DOWNLOAD -> customization.downloadQuality.label
+                SettingsSection.DEVICE -> if (isPhone) "手机手表数据同步" else "数据同步 · OLED息屏 · 旋钮"
+                SettingsSection.POWER -> customization.powerSavingMode.title
+            }
+            MenuRow(
+                icon = entry.icon,
+                title = entry.title,
+                subtitle = sub,
+                click = { openSection(entry) },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
         }
-        item {
-            MenuRow(Icons.Rounded.BarChart, "App 听歌统计", "时长排行 · 手机手表同步", openStats,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
-        item {
-            MenuRow(Icons.Rounded.TravelExplore, "全网聚合搜歌", "酷我 / JOOX / QQ 音乐", openExternalSearch,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
-        item {
-            MenuRow(Icons.Rounded.CloudDownload, "歌曲资料", "离线信息与封面", openSongInfo,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
-        items(visibleSections) { entry ->
-            MenuRow(entry.icon, entry.title, "", { openSection(entry) },
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
+        item { SectionTitle("存储与关于") }
         item {
             val cacheSubtitle = when {
                 cacheCleared -> "已清理封面与歌词缓存"
@@ -5182,35 +5348,88 @@ private fun SettingsRootPage(
                 cacheBytes > 0L -> "${(cacheBytes / 1024L).coerceAtLeast(1L)} KB · 封面与歌词"
                 else -> "暂无缓存"
             }
-            MenuRow(Icons.Rounded.CleaningServices, "清理缓存", cacheSubtitle, {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        ArtworkRepository.clearDiskCache(context)
-                        lyricsRepository.clearCache()
+            MenuRow(
+                icon = Icons.Rounded.CleaningServices,
+                title = "清理缓存",
+                subtitle = cacheSubtitle,
+                click = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            ArtworkRepository.clearDiskCache(context)
+                            lyricsRepository.clearCache()
+                        }
+                        cacheBytes = 0L
+                        cacheCleared = true
                     }
-                    cacheBytes = 0L
-                    cacheCleared = true
-                }
-            }, modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
-        item {
-            MenuRow(Icons.Rounded.VolunteerActivism, "特别鸣谢", "感谢参与测试与反馈的伙伴", openCredits,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-        }
-        item {
-            MenuRow(Icons.Rounded.Gavel, "免责说明", "版权、学习交流与使用须知", openDisclaimer,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+                },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
         }
         item {
             val appVersion = remember(context) {
                 runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "1.0.0.0" }
             }
-            MenuRow(Icons.Rounded.Info, "关于", "云腕音乐 v$appVersion", openAbout,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+            MenuRow(
+                icon = Icons.Rounded.Info,
+                title = "关于云腕音乐",
+                subtitle = "v$appVersion",
+                click = openAbout,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
         }
         item {
-            MenuRow(Icons.Rounded.RestartAlt, "恢复显示默认", "", resetDefaults,
-                modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+            CollapsibleMoreHeader(
+                title = if (showMoreSettings) "收起更多与维护" else "更多与维护",
+                subtitle = "歌曲资料 · 鸣谢 · 免责 · 恢复默认",
+                expanded = showMoreSettings,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                onToggle = { showMoreSettings = !showMoreSettings },
+            )
+        }
+        if (showMoreSettings) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.CloudDownload,
+                    title = "歌曲资料",
+                    subtitle = "离线信息与封面匹配",
+                    click = openSongInfo,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.VolunteerActivism,
+                    title = "特别鸣谢",
+                    subtitle = "感谢参与测试与反馈的伙伴",
+                    click = openCredits,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.Gavel,
+                    title = "免责说明",
+                    subtitle = "版权与使用须知",
+                    click = openDisclaimer,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.RestartAlt,
+                    title = "恢复显示默认",
+                    subtitle = "重置背景、歌词与动效参数",
+                    click = resetDefaults,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
         }
     }
 }
@@ -5246,16 +5465,7 @@ private fun SettingsSectionPage(
 ) {
     val isPhone = LocalIsPhone.current
     WatchList { spec ->
-        item {
-            WatchPageHeader(
-                when (section) {
-                    SettingsSection.APPEARANCE -> "外观"
-                    SettingsSection.DEVICE -> "设备"
-                    else -> section.title
-                },
-                SurfaceTransformation(spec),
-            )
-        }
+        item { WatchPageHeader(section.title, SurfaceTransformation(spec)) }
         when (section) {
             SettingsSection.DOWNLOAD -> {
                 item { SectionTitle("默认下载音质") }
@@ -5398,8 +5608,44 @@ private fun SettingsSectionPage(
                         )
                     }
                 }
+                item { SectionTitle("动效风格") }
+                if (reduced) item { Text("省电模式已暂停动效", fontSize = 11.sp, color = Secondary, textAlign = TextAlign.Center) }
+                item {
+                    MenuRow(
+                        Icons.Rounded.AutoAwesome,
+                        "灵动（推荐）",
+                        "Material 3 Expressive 弹性动效",
+                        { customize(customization.applyPreset(AnimationMode.EXPRESSIVE)) },
+                        customization.animationMode == AnimationMode.EXPRESSIVE,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
+                    MenuRow(
+                        Icons.Rounded.Animation,
+                        "柔和",
+                        "平顺克制，减少视觉跳跃",
+                        { customize(customization.applyPreset(AnimationMode.SOFT)) },
+                        customization.animationMode == AnimationMode.SOFT,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
+                    MenuRow(
+                        Icons.Rounded.Bolt,
+                        "关闭",
+                        "关闭过渡动画，最省电",
+                        { customize(customization.applyPreset(AnimationMode.OFF)) },
+                        customization.animationMode == AnimationMode.OFF,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
             }
             SettingsSection.LYRICS -> {
+                item { SectionTitle("排版与预览") }
                 item {
                     SliderAdjustmentRow(
                         title = "歌词字号",
@@ -5436,6 +5682,7 @@ private fun SettingsSectionPage(
                         }
                     }
                 }
+                item { SectionTitle("显示与特效") }
                 item {
                     ToggleRow(
                         "优先获取逐字歌词",
@@ -5500,6 +5747,7 @@ private fun SettingsSectionPage(
                         customize(customization.copy(edgeFade = !customization.edgeFade))
                     }
                 }
+                item { SectionTitle("时间校准") }
                 item {
                     SliderAdjustmentRow(
                         title = "歌词时间",
@@ -5732,53 +5980,19 @@ private fun SettingsSectionPage(
                         }
                     }
                 }
-                item { SectionTitle("手表旋钮与输入") }
-                items(WatchInputMode.entries) { mode ->
-                    MenuRow(Icons.Rounded.Watch, mode.title, if (mode == WatchInputMode.XIAOMI_WATCH5) "Wear OS 版" else "",
-                        { customize(customization.copy(watchInputMode = mode)) }, customization.watchInputMode == mode,
-                        modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-                }
-                item { SectionTitle("播放页旋转操作") }
-                items(RotaryAction.entries) { action ->
-                    MenuRow(if (action == RotaryAction.VOLUME) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Tune,
-                        action.title, "", { customize(customization.copy(rotaryAction = action)) }, customization.rotaryAction == action,
-                        modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-                }
-            }
-            SettingsSection.MOTION -> {
-                if (reduced) item { Text("省电模式已暂停动效", fontSize = 11.sp, color = Secondary, textAlign = TextAlign.Center) }
-                item {
-                    MenuRow(
-                        Icons.Rounded.AutoAwesome,
-                        "灵动（推荐）",
-                        "Material 3 Expressive 弹性动效",
-                        { customize(customization.applyPreset(AnimationMode.EXPRESSIVE)) },
-                        customization.animationMode == AnimationMode.EXPRESSIVE,
-                        modifier = Modifier.transformedHeight(this, spec),
-                        transformation = SurfaceTransformation(spec),
-                    )
-                }
-                item {
-                    MenuRow(
-                        Icons.Rounded.Animation,
-                        "柔和",
-                        "平顺克制，减少视觉跳跃",
-                        { customize(customization.applyPreset(AnimationMode.SOFT)) },
-                        customization.animationMode == AnimationMode.SOFT,
-                        modifier = Modifier.transformedHeight(this, spec),
-                        transformation = SurfaceTransformation(spec),
-                    )
-                }
-                item {
-                    MenuRow(
-                        Icons.Rounded.Bolt,
-                        "关闭",
-                        "关闭过渡动画，最省电",
-                        { customize(customization.applyPreset(AnimationMode.OFF)) },
-                        customization.animationMode == AnimationMode.OFF,
-                        modifier = Modifier.transformedHeight(this, spec),
-                        transformation = SurfaceTransformation(spec),
-                    )
+                if (!isPhone) {
+                    item { SectionTitle("手表旋钮与输入") }
+                    items(WatchInputMode.entries) { mode ->
+                        MenuRow(Icons.Rounded.Watch, mode.title, if (mode == WatchInputMode.XIAOMI_WATCH5) "Wear OS 版" else "",
+                            { customize(customization.copy(watchInputMode = mode)) }, customization.watchInputMode == mode,
+                            modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+                    }
+                    item { SectionTitle("播放页旋转操作") }
+                    items(RotaryAction.entries) { action ->
+                        MenuRow(if (action == RotaryAction.VOLUME) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Tune,
+                            action.title, "", { customize(customization.copy(rotaryAction = action)) }, customization.rotaryAction == action,
+                            modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+                    }
                 }
             }
         }
