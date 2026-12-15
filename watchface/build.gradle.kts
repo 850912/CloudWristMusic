@@ -50,5 +50,7 @@ android {
 }
 
 configurations.configureEach {
-    exclude(group = "org.jetbrains.kotlin")
+    if (name.endsWith("RuntimeClasspath") || name.endsWith("CompileClasspath") || name == "implementation") {
+        exclude(group = "org.jetbrains.kotlin")
+    }
 }
