@@ -617,6 +617,20 @@ class MusicService : MediaSessionService() {
             .ifBlank { "点击打开播放" }
         val isNetEase = item?.mediaId?.startsWith(PlayerUiState.NETEASE_MEDIA_PREFIX) == true || netEaseQueue.isNotEmpty()
         WidgetStateStore.saveAndNotify(this, title, artist, player.isPlaying, isNetEase)
+        val mediaId = item?.mediaId.orEmpty()
+        if (mediaId.isNotBlank() && title != "云腕音乐") {
+            val neTrack = NetEasePlaybackHost.currentTrack.value
+            PlaybackResumeStore.save(
+                context = this,
+                mediaId = mediaId,
+                title = title,
+                artist = artist,
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                isNetEase = isNetEase,
+                netEaseSongId = neTrack?.id ?: 0L,
+                coverUrl = neTrack?.coverUrl.orEmpty(),
+            )
+        }
     }
 
     internal fun playNetEaseQueue(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
@@ -1170,6 +1184,7 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        exoPlayer?.let { p -> runCatching { publishWidgetSnapshot(p) } }
         saveQueueSnapshot()
         btReceiver?.let { runCatching { unregisterReceiver(it) } }
         btReceiver = null

@@ -381,6 +381,32 @@ class PlayerConnection(context: Context) : Player.Listener {
         publishState()
     }
 
+    /**
+     * Unified 3-state playback mode cycle (List Loop -> Single Loop -> Shuffle -> List Loop).
+     */
+    fun cycleUnifiedPlaybackMode() {
+        val player = controller ?: return
+        when {
+            player.shuffleModeEnabled -> {
+                player.shuffleModeEnabled = false
+                player.repeatMode = Player.REPEAT_MODE_ALL
+            }
+            player.repeatMode == Player.REPEAT_MODE_ALL -> {
+                player.shuffleModeEnabled = false
+                player.repeatMode = Player.REPEAT_MODE_ONE
+            }
+            player.repeatMode == Player.REPEAT_MODE_ONE -> {
+                player.shuffleModeEnabled = true
+                player.repeatMode = Player.REPEAT_MODE_ALL
+            }
+            else -> {
+                player.shuffleModeEnabled = false
+                player.repeatMode = Player.REPEAT_MODE_ALL
+            }
+        }
+        publishState()
+    }
+
     fun refresh() {
         val player = controller ?: return
         val position = player.currentPosition.coerceAtLeast(0L)

@@ -650,41 +650,40 @@ fun CloudMusicApp(
         LocalUiCustomization provides customization,
         LocalIndication provides ripple(color = accent),
     ) {
-        val appTypography = remember(customization.useSystemFont) {
+        val appTypography = remember(customization.useSystemFont, customization.globalFontWeight) {
+            // Register ONLY Normal (400) for HarmonyOS Sans so Android Skia enables real FontSynthesis.Weight
+            // for Medium/SemiBold/Bold/ExtraBold instead of rendering every bold text in 400 Regular!
             val fontFamily = if (customization.useSystemFont) {
                 FontFamily.Default
             } else {
-                FontFamily(
-                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Light),
-                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Normal),
-                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Medium),
-                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.SemiBold),
-                    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Bold),
-                )
+                FontFamily(Font(R.font.harmonyos_sans_sc_regular, FontWeight.Normal))
             }
             val base = Typography()
+            val w = customization.globalFontWeight
+            fun androidx.compose.ui.text.TextStyle.applyGlobalFont() =
+                copy(fontFamily = fontFamily, fontWeight = w.shiftWeight(fontWeight))
             Typography(
-                arcLarge = base.arcLarge.copy(fontFamily = fontFamily),
-                arcMedium = base.arcMedium.copy(fontFamily = fontFamily),
-                arcSmall = base.arcSmall.copy(fontFamily = fontFamily),
-                displayLarge = base.displayLarge.copy(fontFamily = fontFamily),
-                displayMedium = base.displayMedium.copy(fontFamily = fontFamily),
-                displaySmall = base.displaySmall.copy(fontFamily = fontFamily),
-                titleLarge = base.titleLarge.copy(fontFamily = fontFamily),
-                titleMedium = base.titleMedium.copy(fontFamily = fontFamily),
-                titleSmall = base.titleSmall.copy(fontFamily = fontFamily),
-                labelLarge = base.labelLarge.copy(fontFamily = fontFamily),
-                labelMedium = base.labelMedium.copy(fontFamily = fontFamily),
-                labelSmall = base.labelSmall.copy(fontFamily = fontFamily),
-                bodyLarge = base.bodyLarge.copy(fontFamily = fontFamily),
-                bodyMedium = base.bodyMedium.copy(fontFamily = fontFamily),
-                bodySmall = base.bodySmall.copy(fontFamily = fontFamily),
-                bodyExtraSmall = base.bodyExtraSmall.copy(fontFamily = fontFamily),
-                numeralExtraLarge = base.numeralExtraLarge.copy(fontFamily = fontFamily),
-                numeralLarge = base.numeralLarge.copy(fontFamily = fontFamily),
-                numeralMedium = base.numeralMedium.copy(fontFamily = fontFamily),
-                numeralSmall = base.numeralSmall.copy(fontFamily = fontFamily),
-                numeralExtraSmall = base.numeralExtraSmall.copy(fontFamily = fontFamily),
+                arcLarge = base.arcLarge.copy(fontFamily = fontFamily, fontWeight = w.shiftWeight(base.arcLarge.fontWeight)),
+                arcMedium = base.arcMedium.copy(fontFamily = fontFamily, fontWeight = w.shiftWeight(base.arcMedium.fontWeight)),
+                arcSmall = base.arcSmall.copy(fontFamily = fontFamily, fontWeight = w.shiftWeight(base.arcSmall.fontWeight)),
+                displayLarge = base.displayLarge.applyGlobalFont(),
+                displayMedium = base.displayMedium.applyGlobalFont(),
+                displaySmall = base.displaySmall.applyGlobalFont(),
+                titleLarge = base.titleLarge.applyGlobalFont(),
+                titleMedium = base.titleMedium.applyGlobalFont(),
+                titleSmall = base.titleSmall.applyGlobalFont(),
+                labelLarge = base.labelLarge.applyGlobalFont(),
+                labelMedium = base.labelMedium.applyGlobalFont(),
+                labelSmall = base.labelSmall.applyGlobalFont(),
+                bodyLarge = base.bodyLarge.applyGlobalFont(),
+                bodyMedium = base.bodyMedium.applyGlobalFont(),
+                bodySmall = base.bodySmall.applyGlobalFont(),
+                bodyExtraSmall = base.bodyExtraSmall.applyGlobalFont(),
+                numeralExtraLarge = base.numeralExtraLarge.applyGlobalFont(),
+                numeralLarge = base.numeralLarge.applyGlobalFont(),
+                numeralMedium = base.numeralMedium.applyGlobalFont(),
+                numeralSmall = base.numeralSmall.applyGlobalFont(),
+                numeralExtraSmall = base.numeralExtraSmall.applyGlobalFont(),
             )
         }
         MaterialTheme(
@@ -874,7 +873,44 @@ fun CloudMusicApp(
                                     val next = customization.copy(showTranslation = !customization.showTranslation)
                                     customization = next
                                     next.save(preferences)
-                                    Toast.makeText(context, "已恢复默认显示设置", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, if (next.showTranslation) "已开启翻译" else "已关闭翻译", Toast.LENGTH_SHORT).show()
+                                },
+                                onToggleRomanization = {
+                                    val next = customization.copy(showRomanization = !customization.showRomanization)
+                                    customization = next
+                                    next.save(preferences)
+                                    Toast.makeText(context, if (next.showRomanization) "已开启音译" else "已关闭音译", Toast.LENGTH_SHORT).show()
+                                },
+                                onResumeLastPlayback = { resume ->
+                                    cloudActive = false
+                                    if (resume.isNetEase && resume.netEaseSongId > 0L) {
+                                        val track = NetEaseTrack(
+                                            id = resume.netEaseSongId,
+                                            title = resume.title,
+                                            artist = resume.artist,
+                                            album = "",
+                                            durationMs = 0L,
+                                            coverUrl = resume.coverUrl,
+                                        )
+                                        playerConnection.playNetEase(track, listOf(track))
+                                        scope.launch {
+                                            delay(900)
+                                            if (resume.positionMs > 1_000L) playerConnection.seekTo(resume.positionMs)
+                                        }
+                                        homePage = 1
+                                    } else {
+                                        val matched = songs.firstOrNull { it.id.toString() == resume.mediaId || it.title == resume.title }
+                                        if (matched != null) {
+                                            playerConnection.play(matched, songs)
+                                            scope.launch {
+                                                delay(500)
+                                                if (resume.positionMs > 1_000L) playerConnection.seekTo(resume.positionMs)
+                                            }
+                                            homePage = 1
+                                        } else {
+                                            Toast.makeText(context, "未找到上次曲目，可能已被移动", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 },
                                 localSourceBadge = localBadge,
                                 netEaseLoggedIn = netEaseAccount != null,
@@ -1170,6 +1206,10 @@ fun CloudMusicApp(
                                     Toast.makeText(context, "已添加到下一首播放：${track.title}", Toast.LENGTH_SHORT).show()
                                 },
                                 onDownloadsChanged = { scope.launch { reload() } },
+                                playlistId = playlistId,
+                                onOpenSimilar = { t ->
+                                    navController.navigate("netease/similar/${t.id}/${Uri.encode(t.title)}")
+                                },
                             )
                                                     }
                         }
@@ -1180,10 +1220,8 @@ fun CloudMusicApp(
                         ) { entry ->
                             DestinationScreen(BackdropSurface.LIST) {
                             val queryStr = Uri.decode(entry.arguments?.getString("query").orEmpty())
-                            NetEaseTrackListPage(
-                                title = "搜索 · $queryStr",
-                                loader = { netEaseDirect.searchTracks(queryStr, limit = 50, offset = 0) },
-                                emptyMessage = "未找到匹配歌曲",
+                            NetEaseSearchResultsPage(
+                                query = queryStr,
                                 repository = netEaseDirect,
                                 downloadRepository = netEaseDownloads,
                                 lyricsRepository = lyricsRepository,
@@ -1194,14 +1232,52 @@ fun CloudMusicApp(
                                     homePage = 1
                                     navController.popBackStack("home", false)
                                 },
+                                onOpenPlaylist = { pl ->
+                                    navController.navigate("netease/playlist/${pl.id}/${Uri.encode(pl.name)}")
+                                },
                                 onPlayNext = { track ->
                                     playerConnection.playNextNetEase(track)
                                     Toast.makeText(context, "已添加到下一首播放：${track.title}", Toast.LENGTH_SHORT).show()
                                 },
                                 onDownloadsChanged = { scope.launch { reload() } },
-                                loadMore = { offset -> netEaseDirect.searchTracks(queryStr, limit = 50, offset = offset) },
+                                onOpenSimilar = { t ->
+                                    navController.navigate("netease/similar/${t.id}/${Uri.encode(t.title)}")
+                                },
                             )
                                                     }
+                        }
+
+                        composable(
+                            route = "netease/similar/{id}/{name}",
+                            arguments = listOf(
+                                navArgument("id") { type = NavType.LongType },
+                                navArgument("name") { type = NavType.StringType },
+                            ),
+                        ) { entry ->
+                            DestinationScreen(BackdropSurface.LIST) {
+                                val songId = entry.arguments?.getLong("id") ?: 0L
+                                val songName = Uri.decode(entry.arguments?.getString("name").orEmpty()).ifBlank { "当前曲目" }
+                                NetEaseTrackListPage(
+                                    title = "相似推荐 · $songName",
+                                    loader = { netEaseDirect.fetchSimilarTracks(songId) },
+                                    emptyMessage = "暂无相似歌曲推荐",
+                                    repository = netEaseDirect,
+                                    downloadRepository = netEaseDownloads,
+                                    lyricsRepository = lyricsRepository,
+                                    activeNetEaseSongId = local.netEaseSongId,
+                                    onPlayTrack = { track, trackQueue ->
+                                        cloudActive = false
+                                        playerConnection.playNetEase(track, trackQueue)
+                                        homePage = 1
+                                        navController.popBackStack("home", false)
+                                    },
+                                    onPlayNext = { track ->
+                                        playerConnection.playNextNetEase(track)
+                                        Toast.makeText(context, "已添加到下一首播放：${track.title}", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onDownloadsChanged = { scope.launch { reload() } },
+                                )
+                            }
                         }
 
                         composable("external/search") {
@@ -1524,7 +1600,13 @@ fun CloudMusicApp(
                                                 repeatMode = local.repeatMode,
                                                 remote = isRemote,
                                                 setShuffle = playerConnection::setShuffle,
-                                                cycleRepeatMode = playerConnection::cycleRepeatMode,
+                                                cycleRepeatMode = playerConnection::cycleUnifiedPlaybackMode,
+                                                onOpenSimilarSongs = if (activeCloudId != null && activeCloudId > 0L) {
+                                                    {
+                                                        playerOverlay = PlayerOverlay.NONE
+                                                        navController.navigate("netease/similar/$activeCloudId/${Uri.encode(title)}")
+                                                    }
+                                                } else null,
                                                 progress = { progressFromOptions = true; playerOverlay = PlayerOverlay.PROGRESS },
                                                 wordSyncedEnabled = customization.preferWordSyncedLyrics,
                                                 hasWordSynced = currentHasWordSynced,
@@ -3085,14 +3167,16 @@ private fun PlaybackOptionsPage(
     onEnterAodMode: (() -> Unit)? = null,
     handoffPeers: List<HandoffPeer> = emptyList(),
     onHandoffToPeer: ((HandoffPeer) -> Unit)? = null,
+    onOpenSimilarSongs: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isPhone = LocalIsPhone.current
     var showMoreOptions by rememberSaveable { mutableStateOf(false) }
-    val (repeatIcon, repeatShortLabel) = when (repeatMode) {
-        Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to "单曲循环"
-        Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to "列表循环"
-        else -> Icons.Rounded.Repeat to "不循环"
+    val (playModeIcon, playModeLabel, playModeActive) = when {
+        shuffle -> Triple(Icons.Rounded.Shuffle, "随机播放", true)
+        repeatMode == Player.REPEAT_MODE_ONE -> Triple(Icons.Rounded.RepeatOne, "单曲循环", true)
+        repeatMode == Player.REPEAT_MODE_ALL -> Triple(Icons.Rounded.Repeat, "列表循环", true)
+        else -> Triple(Icons.Rounded.Repeat, "顺序播放", false)
     }
     val quickActions = buildList {
         if (onToggleLike != null) {
@@ -3135,18 +3219,19 @@ private fun PlaybackOptionsPage(
         if (!remote) {
             add(
                 QuickMenuAction(
-                    icon = Icons.Rounded.Shuffle,
-                    label = if (shuffle) "随机开" else "随机",
-                    active = shuffle,
-                    onClick = { setShuffle(!shuffle) },
+                    icon = playModeIcon,
+                    label = playModeLabel,
+                    active = playModeActive,
+                    onClick = cycleRepeatMode,
                 ),
             )
+        }
+        if (onOpenSimilarSongs != null) {
             add(
                 QuickMenuAction(
-                    icon = repeatIcon,
-                    label = repeatShortLabel,
-                    active = repeatMode != Player.REPEAT_MODE_OFF,
-                    onClick = cycleRepeatMode,
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "相似推荐",
+                    onClick = onOpenSimilarSongs,
                 ),
             )
         }
@@ -3514,6 +3599,8 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                      onRetryLyrics: () -> Unit = {},
                      onAdjustSongLyricOffset: ((Int) -> Unit)? = null,
                      onToggleTranslation: (() -> Unit)? = null,
+                     onToggleRomanization: (() -> Unit)? = null,
+                     onResumeLastPlayback: ((com.cloudwrist.music.playback.LastPlaybackResume) -> Unit)? = null,
                      localSourceBadge: String? = null,
                      netEaseLoggedIn: Boolean = false,
                      playbackError: String? = null,
@@ -3613,6 +3700,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                                         openStats = openStats,
                                         openFavorites = openFavorites,
                                         onDeleteSongs = onDeleteSongs,
+                                        onResumeLastPlayback = onResumeLastPlayback,
                                     )
                                 }
                             }
@@ -3651,6 +3739,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                             onImmersiveChange = { lyricsImmersive = it },
                             onAdjustLyricOffset = onAdjustSongLyricOffset,
                             onToggleTranslation = onToggleTranslation,
+                            onToggleRomanization = onToggleRomanization,
                         )
                     }
                 }
@@ -3778,6 +3867,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                                     openStats = openStats,
                                     openFavorites = openFavorites,
                                     onDeleteSongs = onDeleteSongs,
+                                    onResumeLastPlayback = onResumeLastPlayback,
                                 )
                             }
                         }
@@ -3810,6 +3900,9 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                         seek = seek,
                         visible = controlsActive && (pagerState.currentPage == 2 || pagerState.targetPage == 2),
                         onRetry = onRetryLyrics,
+                        onAdjustLyricOffset = onAdjustSongLyricOffset,
+                        onToggleTranslation = onToggleTranslation,
+                        onToggleRomanization = onToggleRomanization,
                     )
                 }
             }
@@ -4313,7 +4406,8 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                              openExternalSearch: () -> Unit = {},
                              openStats: () -> Unit = {},
                              openFavorites: () -> Unit = {},
-                             onDeleteSongs: (List<Song>) -> Unit = {}) {
+                             onDeleteSongs: (List<Song>) -> Unit = {},
+                             onResumeLastPlayback: ((com.cloudwrist.music.playback.LastPlaybackResume) -> Unit)? = null) {
     val cloud = remotePlayback
     val queue = remote.queue
     val androidContext = LocalContext.current
@@ -4370,6 +4464,9 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
         else -> null
     }
     val isPhone = LocalIsPhone.current
+    val savedResume = remember(active, cloud) {
+        if (!cloud && active == null) com.cloudwrist.music.playback.PlaybackResumeStore.load(androidContext) else null
+    }
     WatchList(compact = !isPhone, edgeButton = emptyEdgeButton, scrollToTopKey = searchFocusRequestNonce, scrollToItemIndex = if (isPhone) 0 else 4, rotaryActive = pageVisible && !searching) { spec ->
         if (isPhone) {
             item {
@@ -4497,60 +4594,92 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                     onClick = onToggleSource,
                 )
             }
-            // Clean, balanced 2-button Wear OS MD3E action row: [搜索] + [设置]
+            // Decluttered single-row Watch action bar: [搜索] + [更多] + [设置]
             item {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LibraryActionPill(
-                        icon = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
-                        label = if (searching) "关闭" else "搜索",
-                        active = searching,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val next = !searching
-                            searching = next
-                            if (next) {
-                                searchFocusRequestNonce++
-                            } else {
-                                query = ""
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                            }
-                        },
-                    )
-                    LibraryActionPill(
-                        icon = Icons.Rounded.Settings,
-                        label = "设置",
-                        active = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = openSettings,
-                    )
+                var showMoreLibTools by remember { mutableStateOf(false) }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LibraryActionPill(
+                            icon = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
+                            label = if (searching) "关闭" else "搜索",
+                            active = searching,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val next = !searching
+                                searching = next
+                                if (next) {
+                                    searchFocusRequestNonce++
+                                } else {
+                                    query = ""
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                }
+                            },
+                        )
+                        LibraryActionPill(
+                            icon = if (showMoreLibTools) Icons.Rounded.ExpandLess else Icons.Rounded.Apps,
+                            label = if (showMoreLibTools) "收起" else "更多",
+                            active = showMoreLibTools,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = { showMoreLibTools = !showMoreLibTools },
+                        )
+                        LibraryActionPill(
+                            icon = Icons.Rounded.Settings,
+                            label = "设置",
+                            active = false,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = openSettings,
+                        )
+                    }
+                    AnimatedVisibility(visible = showMoreLibTools) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LibraryActionPill(
+                                icon = Icons.Rounded.Bookmarks,
+                                label = "收藏",
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = openFavorites,
+                            )
+                            LibraryActionPill(
+                                icon = Icons.Rounded.TravelExplore,
+                                label = "全网搜",
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = openExternalSearch,
+                            )
+                            LibraryActionPill(
+                                icon = Icons.Rounded.BarChart,
+                                label = "统计",
+                                active = false,
+                                modifier = Modifier.weight(0.9f),
+                                onClick = openStats,
+                            )
+                        }
+                    }
                 }
             }
-            item {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LibraryActionPill(
-                        icon = Icons.Rounded.Bookmarks,
-                        label = "聚合收藏",
-                        active = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = openFavorites,
-                    )
-                    LibraryActionPill(
-                        icon = Icons.Rounded.TravelExplore,
-                        label = "全网搜歌",
-                        active = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = openExternalSearch,
-                    )
-                }
+        }
+        // Cross-restart breakpoint resume pill when nothing is actively playing
+        if (savedResume != null && onResumeLastPlayback != null) {
+            item(key = "resume-last-playback") {
+                val mins = (savedResume.positionMs / 60_000L).toInt()
+                val secs = ((savedResume.positionMs / 1_000L) % 60L).toInt()
+                val timeTag = if (savedResume.positionMs >= 1_000L) " (%02d:%02d)".format(mins, secs) else ""
+                LibraryActionPill(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = "继续：${savedResume.title}$timeTag",
+                    active = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onResumeLastPlayback(savedResume) },
+                )
             }
         }
         // Full-width expandable search bar right below when searching is active
@@ -5609,6 +5738,20 @@ private fun SettingsSectionPage(
                         customize(customization.copy(useSystemFont = !customization.useSystemFont))
                     }
                 }
+                item {
+                    val weights = UiFontWeight.entries
+                    val idx = weights.indexOf(customization.globalFontWeight).coerceAtLeast(0)
+                    SliderAdjustmentRow(
+                        title = "全局字体粗细",
+                        valueLabel = customization.globalFontWeight.title,
+                        value = idx,
+                        range = 0..weights.lastIndex,
+                        step = 1,
+                        onValueChange = { nextIdx ->
+                            customize(customization.copy(globalFontWeight = weights[nextIdx.coerceIn(0, weights.lastIndex)]))
+                        },
+                    )
+                }
                 if (onForceRefreshCovers != null) {
                     item {
                         MenuRow(
@@ -5797,9 +5940,29 @@ private fun SettingsSectionPage(
                     }
                 }
                 item {
+                    val weights = UiFontWeight.entries
+                    val idx = weights.indexOf(customization.lyricFontWeight).coerceAtLeast(0)
+                    SliderAdjustmentRow(
+                        title = "歌词字体粗细",
+                        valueLabel = "${customization.lyricFontWeight.title}${if (customization.lyricFontWeight == UiFontWeight.EXTRA_BOLD) " · AM" else ""}",
+                        value = idx,
+                        range = 0..weights.lastIndex,
+                        step = 1,
+                        onValueChange = { nextIdx ->
+                            customize(customization.copy(lyricFontWeight = weights[nextIdx.coerceIn(0, weights.lastIndex)]))
+                        },
+                    )
+                }
+                item {
                     ToggleRow("显示翻译", "", customization.showTranslation,
                         modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
                         customize(customization.copy(showTranslation = !customization.showTranslation))
+                    }
+                }
+                item {
+                    ToggleRow("显示音译歌词", "日韩/粤语歌曲罗马音与拼音", customization.showRomanization,
+                        modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) {
+                        customize(customization.copy(showRomanization = !customization.showRomanization))
                     }
                 }
                 item {

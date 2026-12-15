@@ -242,6 +242,7 @@ internal fun AppleLyricsPage(
     onImmersiveChange: (Boolean) -> Unit = {},
     onAdjustLyricOffset: ((Int) -> Unit)? = null,
     onToggleTranslation: (() -> Unit)? = null,
+    onToggleRomanization: (() -> Unit)? = null,
 ) {
     val haptics = rememberWatchHaptics()
     val isPhoneForBars = LocalIsPhone.current
@@ -931,7 +932,7 @@ internal fun AppleLyricsPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (onAdjustLyricOffset != null || onToggleTranslation != null) {
+                if (onAdjustLyricOffset != null || onToggleTranslation != null || onToggleRomanization != null) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -993,6 +994,23 @@ internal fun AppleLyricsPage(
                                     .clickable {
                                         haptics.tap()
                                         onToggleTranslation()
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                        if (onToggleRomanization != null) {
+                            val romanOn = LocalUiCustomization.current.showRomanization
+                            Text(
+                                if (romanOn) "音·开" else "音·关",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (romanOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .clickable {
+                                        haptics.tap()
+                                        onToggleRomanization()
                                     }
                                     .padding(horizontal = 7.dp, vertical = 3.dp),
                             )
@@ -1282,18 +1300,19 @@ internal fun AppleLyricRow(
                 clock = clock,
             )
             val isPhoneRow = LocalIsPhone.current
-            if (customization.showTranslation && line.romanization.isNotBlank() && !isBg) {
+            val subWeight = FontWeight((customization.lyricFontWeight.weightValue - 200).coerceIn(400, 700))
+            if (customization.showRomanization && line.romanization.isNotBlank() && !isBg) {
                 val romanSp = (rowFontSize * if (isPhoneRow) 0.42f else 0.48f).coerceAtLeast(if (isPhoneRow) 10f else 8.5f)
                 Text(
                     text = line.romanization,
                     fontSize = romanSp.sp,
                     lineHeight = (romanSp * 1.30f).sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = FontWeight((customization.lyricFontWeight.weightValue - 300).coerceIn(400, 600)),
                     color = duetTint,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = if (isPhoneRow) 3.dp else 2.dp)
-                        .graphicsLayer { alpha = translationAlpha.value * 0.62f },
+                        .graphicsLayer { alpha = translationAlpha.value * 0.68f },
                     textAlign = textAlign,
                 )
             }
@@ -1305,7 +1324,7 @@ internal fun AppleLyricRow(
                     text = line.translation,
                     fontSize = transSp.sp,
                     lineHeight = (transSp * 1.38f).sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = subWeight,
                     color = transTint,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1378,12 +1397,15 @@ private fun AppleLyricText(
     var layout by remember(line, fontSize, textAlign) { mutableStateOf<TextLayoutResult?>(null) }
     val textMeasurer = rememberTextMeasurer()
 
-    val customSpacing = LocalUiCustomization.current.lyricLetterSpacing
+    val customUi = LocalUiCustomization.current
+    val customSpacing = customUi.lyricLetterSpacing
     val letterSpacingSp = if (customSpacing == 0) (-0.15f).sp else (customSpacing / 10f).sp
+    val mainWeight = customUi.lyricFontWeight.toFontWeight()
+    val bgWeight = FontWeight((customUi.lyricFontWeight.weightValue - 100).coerceIn(400, 800))
     val baseStyle = MaterialTheme.typography.titleLarge.copy(
         fontSize = fontSize.sp,
         lineHeight = (fontSize * 1.24f).sp,
-        fontWeight = if (isBg) FontWeight.SemiBold else FontWeight.Bold,
+        fontWeight = if (isBg) bgWeight else mainWeight,
         letterSpacing = letterSpacingSp,
     )
 

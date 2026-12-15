@@ -517,17 +517,32 @@ object LyricTimeline {
         val base = annotateDuetSpeakers(stripLeadingMetadata(rawBase))
         if (base.isEmpty()) return emptyList()
         val translations = parseTranslations(result.translatedText)
-        if (translations.isEmpty()) return base
+        val romanizations = parseTranslations(result.romanizationText)
+        if (translations.isEmpty() && romanizations.isEmpty()) return base
         return base.map { line ->
-            if (line.translation.isNotBlank()) return@map line
-            val translated = translations
-                .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
-                ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
-                ?.text
-                ?.trim()
-                ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
-                .orEmpty()
-            line.copy(translation = translated)
+            val translated = if (line.translation.isNotBlank() || translations.isEmpty()) {
+                line.translation
+            } else {
+                translations
+                    .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
+                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
+                    ?.text
+                    ?.trim()
+                    ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
+                    .orEmpty()
+            }
+            val roman = if (line.romanization.isNotBlank() || romanizations.isEmpty()) {
+                line.romanization
+            } else {
+                romanizations
+                    .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
+                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
+                    ?.text
+                    ?.trim()
+                    ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
+                    .orEmpty()
+            }
+            line.copy(translation = translated, romanization = roman)
         }
     }
 

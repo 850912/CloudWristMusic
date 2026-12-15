@@ -48,6 +48,7 @@ data class LyricsResult(
     val translatedText: String = "",
     val wordSyncedText: String = "",
     val ttmlText: String = "",
+    val romanizationText: String = "",
 )
 
 internal object KrcDecoder {
@@ -1096,6 +1097,8 @@ class LyricsRepository(context: Context) {
         val words = json.optJSONObject("yrc")?.optString("lyric").orEmpty().takeUnless { it == "null" }.orEmpty()
         val yrcTranslated = json.optJSONObject("ytlrc")?.optString("lyric").orEmpty().takeUnless { it == "null" }.orEmpty()
         val lrcTranslated = json.optJSONObject("tlyric")?.optString("lyric").orEmpty().takeUnless { it == "null" }.orEmpty()
+        val yrcRoman = json.optJSONObject("yromalrc")?.optString("lyric").orEmpty().takeUnless { it == "null" }.orEmpty()
+        val lrcRoman = json.optJSONObject("romalrc")?.optString("lyric").orEmpty().takeUnless { it == "null" }.orEmpty()
         val hasValidYrc = words.isNotBlank() && LyricTimeline.parse(LyricsResult("", false, wordSyncedText = words)).any { it.words.isNotEmpty() }
         val cleanWords = if (hasValidYrc) words else ""
         val yrcTransCount = LyricTimeline.parseTranslations(yrcTranslated).size
@@ -1106,10 +1109,18 @@ class LyricsRepository(context: Context) {
             yrcTransCount > 0 -> yrcTranslated
             else -> ""
         }
+        val yrcRomanCount = LyricTimeline.parseTranslations(yrcRoman).size
+        val lrcRomanCount = LyricTimeline.parseTranslations(lrcRoman).size
+        val romanized = when {
+            hasValidYrc && yrcRomanCount > 0 && yrcRomanCount >= lrcRomanCount -> yrcRoman
+            lrcRomanCount > 0 -> lrcRoman
+            yrcRomanCount > 0 -> yrcRoman
+            else -> ""
+        }
         if (original.isBlank() && cleanWords.isBlank()) return null
         val display = original.ifBlank { cleanWords }
         val isSynced = hasValidYrc || LyricTimeline.parse(original).any { it.timeMs >= 0L }
-        return LyricsResult(display, isSynced, LyricsSource.CLOUD_ONLINE, translated, cleanWords)
+        return LyricsResult(display, isSynced, LyricsSource.CLOUD_ONLINE, translated, cleanWords, romanizationText = romanized)
     }
 
     private suspend fun postWeapiLyric(id: Long, versionFlag: Int): JSONObject? {

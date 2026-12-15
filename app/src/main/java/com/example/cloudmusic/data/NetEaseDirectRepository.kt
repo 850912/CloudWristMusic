@@ -999,6 +999,61 @@ class NetEaseDirectRepository(context: Context) {
         parseTracks(songs)
     }
 
+    suspend fun searchPlaylists(query: String, limit: Int = 30, offset: Int = 0): List<NetEasePlaylist> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val response = postWeapi(
+            path = "/weapi/cloudsearch/get/web",
+            payload = JSONObject()
+                .put("s", query.trim())
+                .put("type", 1000)
+                .put("limit", limit.coerceIn(1, 50))
+                .put("offset", offset.coerceAtLeast(0))
+                .put("total", true),
+        ) ?: return@withContext emptyList()
+        val arr = response.json.optJSONObject("result")?.optJSONArray("playlists") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optLong("id")
+            if (id <= 0L) return@mapNotNull null
+            NetEasePlaylist(
+                id = id,
+                name = obj.optString("name").ifBlank { "网易云歌单" },
+                coverUrl = normalizeCoverUrl(obj.optString("coverImgUrl")),
+                trackCount = obj.optInt("trackCount"),
+            )
+        }
+    }
+
+    suspend fun fetchHotSearchKeywords(): List<String> = withContext(Dispatchers.IO) {
+        val response = postWeapi(
+            path = "/weapi/search/hot",
+            payload = JSONObject().put("type", 1111),
+            useAuthCookie = false,
+        )
+        val arr = response?.json?.optJSONObject("result")?.optJSONArray("hots")
+        val parsed = if (arr != null) {
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.optString("first")?.trim()?.takeIf { it.isNotBlank() }
+            }.distinct().take(10)
+        } else emptyList()
+        parsed.ifEmpty {
+            listOf("周杰伦", "陈奕迅", "林俊杰", "邓紫棋", "薛之谦", "陶喆", "毛不易", "告五人")
+        }
+    }
+
+    suspend fun fetchSimilarTracks(songId: Long): List<NetEaseTrack> = withContext(Dispatchers.IO) {
+        if (songId <= 0L) return@withContext emptyList()
+        val response = postWeapi(
+            path = "/weapi/discovery/simiSong",
+            payload = JSONObject()
+                .put("songid", songId)
+                .put("limit", 30)
+                .put("offset", 0),
+        ) ?: return@withContext emptyList()
+        val songs = response.json.optJSONArray("songs") ?: return@withContext emptyList()
+        parseTracks(songs)
+    }
+
     suspend fun fetchToplists(): List<NetEaseToplist> = withContext(Dispatchers.IO) {
         val response = postWeapi(
             path = "/weapi/toplist",

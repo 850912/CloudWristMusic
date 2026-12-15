@@ -379,6 +379,62 @@ internal class AudioEffectsManager(context: Context) {
     }
 }
 
+internal data class LastPlaybackResume(
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+    val positionMs: Long,
+    val isNetEase: Boolean,
+    val netEaseSongId: Long = 0L,
+    val coverUrl: String = "",
+)
+
+internal object PlaybackResumeStore {
+    private const val PREFS = "cloudwrist_playback_resume"
+
+    fun save(
+        context: Context,
+        mediaId: String,
+        title: String,
+        artist: String,
+        positionMs: Long,
+        isNetEase: Boolean,
+        netEaseSongId: Long = 0L,
+        coverUrl: String = "",
+    ) {
+        if (mediaId.isBlank() || title.isBlank()) return
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("media_id", mediaId)
+            .putString("title", title)
+            .putString("artist", artist)
+            .putLong("position_ms", positionMs.coerceAtLeast(0L))
+            .putBoolean("is_netease", isNetEase)
+            .putLong("netease_song_id", netEaseSongId)
+            .putString("cover_url", coverUrl)
+            .putLong("saved_at", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun load(context: Context): LastPlaybackResume? {
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val mediaId = p.getString("media_id", null)?.takeIf { it.isNotBlank() } ?: return null
+        val title = p.getString("title", null)?.takeIf { it.isNotBlank() } ?: return null
+        return LastPlaybackResume(
+            mediaId = mediaId,
+            title = title,
+            artist = p.getString("artist", "").orEmpty(),
+            positionMs = p.getLong("position_ms", 0L).coerceAtLeast(0L),
+            isNetEase = p.getBoolean("is_netease", false),
+            netEaseSongId = p.getLong("netease_song_id", 0L),
+            coverUrl = p.getString("cover_url", "").orEmpty(),
+        )
+    }
+
+    fun clear(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+}
+
 internal data class WidgetPlaybackSnapshot(
     val title: String,
     val artist: String,

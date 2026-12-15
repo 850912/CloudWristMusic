@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.font.FontWeight
 import androidx.wear.compose.material3.MotionScheme
 import com.cloudwrist.music.data.NetEaseQuality
 
@@ -41,12 +42,29 @@ internal enum class WatchFaceStyle(val title: String, val subtitle: String) {
 
 internal enum class RotaryAction(val title: String) { VOLUME("调节音量"), PROGRESS("调节进度") }
 
+internal enum class UiFontWeight(val title: String, val weightValue: Int) {
+    LIGHT("纤细", 300),
+    NORMAL("标准", 400),
+    MEDIUM("适中", 500),
+    SEMI_BOLD("偏粗", 600),
+    BOLD("粗体", 700),
+    EXTRA_BOLD("特粗", 800);
+
+    fun toFontWeight(): FontWeight = FontWeight(weightValue)
+    fun shiftWeight(base: FontWeight?): FontWeight {
+        val b = base?.weight ?: 400
+        val delta = weightValue - 400
+        return FontWeight((b + delta).coerceIn(200, 900))
+    }
+}
+
 internal data class UiCustomization(
     val animationMode: AnimationMode = AnimationMode.EXPRESSIVE,
     val lyricSpacing: Int = 10,
     val lyricLetterSpacing: Int = 0,
     val backgroundStrength: Int = 60,
     val showTranslation: Boolean = true,
+    val showRomanization: Boolean = true,
     val wordHighlight: Boolean = true,
     val preferWordSyncedLyrics: Boolean = true,
     val edgeFade: Boolean = true,
@@ -65,6 +83,8 @@ internal data class UiCustomization(
     val dockStyle: DockStyle = DockStyle.LIQUID_GLASS,
     val dockOpacity: Int = 18,
     val useSystemFont: Boolean = false,
+    val globalFontWeight: UiFontWeight = UiFontWeight.MEDIUM,
+    val lyricFontWeight: UiFontWeight = UiFontWeight.EXTRA_BOLD,
     val downloadQuality: NetEaseQuality = NetEaseQuality.EXHIGH,
     val watchAodEnabled: Boolean = true,
     val watchAodBurnInProtection: Boolean = true,
@@ -102,6 +122,7 @@ internal data class UiCustomization(
             .putInt("lyric_letter_spacing", lyricLetterSpacing)
             .putInt("background_strength", backgroundStrength)
             .putBoolean("show_translation", showTranslation)
+            .putBoolean("show_romanization", showRomanization)
             .putBoolean("word_highlight", wordHighlight)
             .putBoolean("prefer_word_synced_lyrics", preferWordSyncedLyrics)
             .putBoolean("lyric_edge_fade", edgeFade)
@@ -120,6 +141,8 @@ internal data class UiCustomization(
             .putString("dock_style", dockStyle.name)
             .putInt("dock_opacity", dockOpacity)
             .putBoolean("use_system_font", useSystemFont)
+            .putString("global_font_weight", globalFontWeight.name)
+            .putString("lyric_font_weight", lyricFontWeight.name)
             .putString("download_quality", downloadQuality.name)
             .putBoolean("watch_aod_enabled", watchAodEnabled)
             .putBoolean("watch_aod_burn_in_protection", watchAodBurnInProtection)
@@ -137,6 +160,7 @@ internal data class UiCustomization(
             lyricLetterSpacing = preferences.getInt("lyric_letter_spacing", 0).coerceIn(-5, 20),
             backgroundStrength = preferences.getInt("background_strength", 60).coerceIn(0, 100),
             showTranslation = preferences.getBoolean("show_translation", true),
+            showRomanization = preferences.getBoolean("show_romanization", true),
             wordHighlight = preferences.getBoolean("word_highlight", true),
             preferWordSyncedLyrics = preferences.getBoolean("prefer_word_synced_lyrics", true),
             edgeFade = preferences.getBoolean("lyric_edge_fade", true),
@@ -163,6 +187,12 @@ internal data class UiCustomization(
             }.getOrDefault(DockStyle.LIQUID_GLASS),
             dockOpacity = preferences.getInt("dock_opacity", 18).coerceIn(0, 100),
             useSystemFont = preferences.getBoolean("use_system_font", false),
+            globalFontWeight = runCatching {
+                UiFontWeight.valueOf(preferences.getString("global_font_weight", UiFontWeight.MEDIUM.name)!!)
+            }.getOrDefault(UiFontWeight.MEDIUM),
+            lyricFontWeight = runCatching {
+                UiFontWeight.valueOf(preferences.getString("lyric_font_weight", UiFontWeight.EXTRA_BOLD.name)!!)
+            }.getOrDefault(UiFontWeight.EXTRA_BOLD),
             downloadQuality = runCatching {
                 NetEaseQuality.valueOf(preferences.getString("download_quality", NetEaseQuality.EXHIGH.name)!!)
             }.getOrDefault(NetEaseQuality.EXHIGH),
