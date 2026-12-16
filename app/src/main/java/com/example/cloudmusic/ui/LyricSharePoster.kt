@@ -87,6 +87,15 @@ data class PosterQuote(
     val attribution: String,
 )
 
+internal data class MeasuredPosterQuote(
+    val layout: StaticLayout,
+    val attribution: String,
+    val blockHeight: Float,
+    val gapBefore: Float,
+    val pad: Float,
+    val metaPaint: TextPaint,
+)
+
 internal fun sanitizePosterQuoteBody(raw: String): String =
     raw.trim().trim('“', '”', '"', '「', '」', '『', '』', '\'', '‘', '’').trim()
 
@@ -299,6 +308,70 @@ internal object LyricSharePosterRenderer {
      * Draws the exact static poster background, solid-only card shadow, header (cover + title + artist),
      * and footer (divider + brand + optional QR code) at any target scale (e.g. 720p video).
      */
+    internal fun measureQuoteBlock(
+        context: Context,
+        quote: PosterQuote?,
+        contentWidth: Int,
+        scale: Float,
+        isLight: Boolean,
+    ): MeasuredPosterQuote? {
+        val cleanBody = quote?.content?.let(::sanitizePosterQuoteBody).orEmpty()
+        if (cleanBody.isEmpty() || quote == null) return null
+        val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
+        val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
+        val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
+        val commentPaint = TextPaint(crispFlags).apply {
+            color = primaryText
+            textSize = 29f * scale
+            typeface = harmonyTypeface(context)
+            letterSpacing = 0.005f
+        }
+        val commentMetaPaint = TextPaint(crispFlags).apply {
+            color = secondaryText
+            textSize = 23f * scale
+            typeface = harmonyBoldTypeface(context)
+        }
+        val commentPad = 24f * scale
+        val wrapped = "“$cleanBody”"
+        val layout = StaticLayout.Builder
+            .obtain(wrapped, 0, wrapped.length, commentPaint, (contentWidth - (commentPad * 2).toInt()).coerceAtLeast(120))
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(8f * scale, 1.0f)
+            .setMaxLines(4)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        return MeasuredPosterQuote(
+            layout = layout,
+            attribution = quote.attribution,
+            blockHeight = commentPad * 2 + layout.height + 44f * scale,
+            gapBefore = 46f * scale,
+            pad = commentPad,
+            metaPaint = commentMetaPaint,
+        )
+    }
+
+    internal fun drawQuoteBlock(
+        canvas: Canvas,
+        measured: MeasuredPosterQuote,
+        padH: Float,
+        width: Int,
+        topY: Float,
+        scale: Float,
+        isLight: Boolean,
+    ) {
+        val cardRect = RectF(padH, topY, width - padH, topY + measured.blockHeight)
+        val quoteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isLight) AndroidColor.argb(18, 0, 0, 0) else AndroidColor.argb(26, 255, 255, 255)
+        }
+        canvas.drawRoundRect(cardRect, 22f * scale, 22f * scale, quoteBg)
+        canvas.save()
+        canvas.translate(padH + measured.pad, topY + measured.pad)
+        measured.layout.draw(canvas)
+        canvas.translate(0f, measured.layout.height + 16f * scale)
+        canvas.drawText(measured.attribution, 0f, 20f * scale, measured.metaPaint)
+        canvas.restore()
+    }
+
     internal fun drawStaticChrome(
         canvas: Canvas,
         context: Context,
@@ -978,6 +1051,7 @@ internal fun LyricSharePosterPage(
                                     includeTranslation = includeTranslation,
                                     includeQrCode = includeQr,
                                     qrFooterFeedbackHint = qrFooterFeedbackHint,
+                                    posterQuote = activeQuote,
                                     cardShadow = cardShadow,
                                     songShareUrl = songShareUrl,
                                     localTrackUri = localTrackUri,
@@ -1197,7 +1271,7 @@ internal fun LyricSharePosterPage(
         item {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "海报乐评引用（静态海报）",
+                    "海报乐评引用",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 6.dp, top = 4.dp),

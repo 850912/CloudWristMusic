@@ -189,6 +189,7 @@ internal object LyricMotionPosterEncoder {
         includeTranslation: Boolean,
         includeQrCode: Boolean,
         qrFooterFeedbackHint: Boolean = true,
+        posterQuote: PosterQuote? = null,
         cardShadow: Boolean,
         songShareUrl: String?,
         localTrackUri: String?,
@@ -229,7 +230,16 @@ internal object LyricMotionPosterEncoder {
         val harmonyBold = LyricSharePosterRenderer.harmonyBoldTypeface(context)
         val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
 
-        fun buildLayoutAtWidth(targetWidth: Int): Triple<Int, List<AnimatedLineBlock>, Pair<TextPaint, TextPaint>> {
+        data class WidthLayout(
+            val targetHeight: Int,
+            val blocks: List<AnimatedLineBlock>,
+            val lyricPaint: TextPaint,
+            val transPaint: TextPaint,
+            val quote: MeasuredPosterQuote?,
+            val quoteTopY: Float,
+        )
+
+        fun buildLayoutAtWidth(targetWidth: Int): WidthLayout {
             val scale = targetWidth.toFloat() / 1080f
             val padH = 92f * scale
             val contentWidth = (targetWidth - padH * 2).toInt()
@@ -305,22 +315,33 @@ internal object LyricMotionPosterEncoder {
                 )
             }
 
-            val rawStaticHeight = ((cursorY + lyricsToFooterGap + footerHeight) / scale).toInt()
+            val measuredQuote = LyricSharePosterRenderer.measureQuoteBlock(
+                context = context,
+                quote = posterQuote,
+                contentWidth = contentWidth,
+                scale = scale,
+                isLight = isLight,
+            )
+            val quoteTopY = if (measuredQuote != null) cursorY + measuredQuote.gapBefore else cursorY
+            val afterQuoteY = if (measuredQuote != null) quoteTopY + measuredQuote.blockHeight else cursorY
+            val rawStaticHeight = ((afterQuoteY + lyricsToFooterGap + footerHeight) / scale).toInt()
             val canonicalStaticHeight = (((rawStaticHeight + 12) / 24) * 24).coerceIn(672, 2592)
             val scaledH = ((canonicalStaticHeight * targetWidth) / 1080).coerceAtLeast(640)
             val targetHeight = (((scaledH + 8) / 16) * 16).coerceAtLeast(640)
-            return Triple(targetHeight, blocks, lyricPaint to transPaint)
+            return WidthLayout(targetHeight, blocks, lyricPaint, transPaint, measuredQuote, quoteTopY)
         }
 
         // 3. Query device H.264 encoder capabilities so tall posters NEVER silently plunge to 720p!
         val probe1080 = buildLayoutAtWidth(VIDEO_WIDTH_HD)
-        val canonicalH1080 = probe1080.first
+        val canonicalH1080 = probe1080.targetHeight
         val candidates = buildVideoCandidates(canonicalH1080)
 
-        fun tryEncode(w: Int, h: Int, sc: Float, pH: Float, blks: List<AnimatedLineBlock>, paints: Pair<TextPaint, TextPaint>, bitrate: Int): Boolean {
+        fun tryEncode(w: Int, layout: WidthLayout, sc: Float, pH: Float, bitrate: Int): Boolean {
+            val h = layout.targetHeight
             val baseBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val baseCanvas = Canvas(baseBitmap)
             LyricSharePosterRenderer.drawStaticChrome(
-                canvas = Canvas(baseBitmap),
+                canvas = baseCanvas,
                 context = context,
                 width = w,
                 height = h,
@@ -334,6 +355,17 @@ internal object LyricMotionPosterEncoder {
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
             )
+            if (layout.quote != null) {
+                LyricSharePosterRenderer.drawQuoteBlock(
+                    canvas = baseCanvas,
+                    measured = layout.quote,
+                    padH = pH,
+                    width = w,
+                    topY = layout.quoteTopY,
+                    scale = sc,
+                    isLight = isLight,
+                )
+            }
             val encoded = encodeVideoAndMux(
                 mp4File = mp4File,
                 width = w,
@@ -341,11 +373,11 @@ internal object LyricMotionPosterEncoder {
                 bitrate = bitrate,
                 scale = sc,
                 baseBitmap = baseBitmap,
-                blocks = blks,
+                blocks = layout.blocks,
                 window = window,
                 isLight = isLight,
-                lyricPaintBase = paints.first,
-                transPaintBase = paints.second,
+                lyricPaintBase = layout.lyricPaint,
+                transPaintBase = layout.transPaint,
                 padH = pH,
                 preparedAudio = preparedAudio,
                 onProgress = { frac ->
@@ -362,12 +394,12 @@ internal object LyricMotionPosterEncoder {
         var ok = false
         for ((candW, candBitrate) in candidates) {
             mp4File.delete()
-            val (h, blks, paints) = if (candW == VIDEO_WIDTH_HD) probe1080 else buildLayoutAtWidth(candW)
+            val layout = if (candW == VIDEO_WIDTH_HD) probe1080 else buildLayoutAtWidth(candW)
             val sc = candW.toFloat() / 1080f
             val pH = 92f * sc
-            if (tryEncode(candW, h, sc, pH, blks, paints, candBitrate)) {
+            if (tryEncode(candW, layout, sc, pH, candBitrate)) {
                 usedWidth = candW
-                usedHeight = h
+                usedHeight = layout.targetHeight
                 ok = true
                 break
             }
@@ -383,7 +415,9 @@ internal object LyricMotionPosterEncoder {
         val motionPhotoFile = if (packageAsMotionPhoto) {
             onProgress("正在封装 2K 实况动态图片…", 0.92f)
             val coverWidth = maxOf(MOTION_PHOTO_COVER_MIN_WIDTH, usedWidth)
-            val (coverHeight, coverBlocks, _) = buildLayoutAtWidth(coverWidth)
+            val coverLayout = buildLayoutAtWidth(coverWidth)
+            val coverHeight = coverLayout.targetHeight
+            val coverBlocks = coverLayout.blocks
             val coverScale = coverWidth.toFloat() / 1080f
             val coverPadH = 92f * coverScale
             val coverBitmap = Bitmap.createBitmap(coverWidth, coverHeight, Bitmap.Config.ARGB_8888)
@@ -403,6 +437,17 @@ internal object LyricMotionPosterEncoder {
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
             )
+            if (coverLayout.quote != null) {
+                LyricSharePosterRenderer.drawQuoteBlock(
+                    canvas = coverCanvas,
+                    measured = coverLayout.quote,
+                    padH = coverPadH,
+                    width = coverWidth,
+                    topY = coverLayout.quoteTopY,
+                    scale = coverScale,
+                    isLight = isLight,
+                )
+            }
             for (block in coverBlocks) {
                 block.mainLayout.paint.shader = null
                 block.mainLayout.paint.clearShadowLayer()
