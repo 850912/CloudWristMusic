@@ -1061,41 +1061,6 @@ internal fun NetEaseDirectRootPage(
                         primary = searchQuery.isNotBlank(),
                     )
                 }
-                // Hot Search chips (max 2 per row on Watch, 3 on Phone)
-                var hotWords by remember { mutableStateOf<List<String>>(emptyList()) }
-                LaunchedEffect(searching) {
-                    if (searching && hotWords.isEmpty()) {
-                        hotWords = runCatching { repository.fetchHotSearchKeywords() }.getOrDefault(emptyList())
-                    }
-                }
-                if (hotWords.isNotEmpty()) {
-                    val hotCols = if (isPhone) 3 else 2
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text("热门搜索", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        hotWords.take(6).chunked(hotCols).forEach { row ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                row.forEach { kw ->
-                                    Box(
-                                        Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                                            .clickable {
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
-                                                onOpenSearch(kw)
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(kw, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                repeat(hotCols - row.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                    }
-                }
             }
         }
         // Playlists front and center!

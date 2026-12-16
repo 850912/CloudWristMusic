@@ -1583,7 +1583,7 @@ internal object LyricMotionPosterEncoder {
         make: String = "Android",
         model: String = "Android",
         presentationTimestampUs: Long = 0L,
-        includeSamsungSef: Boolean = false,
+        includeSamsungSef: Boolean = true,
     ): ByteArray {
         require(jpegBytes.size >= 4 && jpegBytes[0] == 0xFF.toByte() && jpegBytes[1] == 0xD8.toByte()) {
             "Invalid JPEG input"
@@ -1594,9 +1594,7 @@ internal object LyricMotionPosterEncoder {
         val sefHeader = if (isSamsung) buildSamsungSefHeader() else null
         val sefTrailer = if (isSamsung) buildSamsungSefTrailer(mp4Size) else null
         val primaryPadding = sefHeader?.size ?: 0
-        // XMP MotionPhoto length & MicroVideoOffset count from MP4 start to EOF so BOTH forward-from-EOI
-        // (EOI + primaryPadding) and backward-from-EOF (fileSize - xmpVideoLength) land on exact MP4 'ftyp' byte 0!
-        val xmpVideoLength = mp4Size + (sefTrailer?.size ?: 0)
+        val trailerPadding = sefTrailer?.size ?: 0
         val dateStr = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date())
         val exifApp1 = buildExifApp1Segment(
             width = width,
@@ -1614,7 +1612,20 @@ internal object LyricMotionPosterEncoder {
                 "\n                  OpCamera:VideoLength=\"$mp4Size\""
         } else ""
 
-        // Strictly compliant with Android Motion Photo 1.0 (NO Item:Padding on secondary item) + legacy MicroVideo v1
+        // When Samsung SEF trailer is present, omit legacy MicroVideoOffset (which has no padding field and
+        // would include SEFH..SEFT trailing bytes inside the extracted MP4, causing Douyin to reject upload).
+        // Instead emit clean Motion Photo 1.0 Container:Item with exact Item:Length="$mp4Size" + Item:Padding="$trailerPadding"
+        // so BOTH Douyin (clean MP4 via XMP) AND WeChat/Samsung Gallery (SEF MotionPhoto_Data) succeed!
+        val legacyMicroVideoAttrs = if (trailerPadding == 0) {
+            "\n                  GCamera:MicroVideo=\"1\"" +
+                "\n                  GCamera:MicroVideoVersion=\"1\"" +
+                "\n                  GCamera:MicroVideoOffset=\"$mp4Size\"" +
+                "\n                  GCamera:MicroVideoPresentationTimestampUs=\"$presentationTimestampUs\""
+        } else ""
+        val secondaryPaddingAttr = if (trailerPadding > 0) {
+            "\n                          Item:Padding=\"$trailerPadding\""
+        } else ""
+
         val xmpXml = """
             <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 5.1.0-jc003">
               <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -1624,11 +1635,7 @@ internal object LyricMotionPosterEncoder {
                   xmlns:Item="http://ns.google.com/photos/1.0/container/item/"$oplusAttrs
                   GCamera:MotionPhoto="1"
                   GCamera:MotionPhotoVersion="1"
-                  GCamera:MotionPhotoPresentationTimestampUs="$presentationTimestampUs"
-                  GCamera:MicroVideo="1"
-                  GCamera:MicroVideoVersion="1"
-                  GCamera:MicroVideoOffset="$xmpVideoLength"
-                  GCamera:MicroVideoPresentationTimestampUs="$presentationTimestampUs">
+                  GCamera:MotionPhotoPresentationTimestampUs="$presentationTimestampUs"$legacyMicroVideoAttrs>
                   <Container:Directory>
                     <rdf:Seq>
                       <rdf:li rdf:parseType="Resource">
@@ -1642,7 +1649,7 @@ internal object LyricMotionPosterEncoder {
                         <Container:Item
                           Item:Mime="video/mp4"
                           Item:Semantic="MotionPhoto"
-                          Item:Length="$xmpVideoLength"/>
+                          Item:Length="$mp4Size"$secondaryPaddingAttr/>
                       </rdf:li>
                     </rdf:Seq>
                   </Container:Directory>

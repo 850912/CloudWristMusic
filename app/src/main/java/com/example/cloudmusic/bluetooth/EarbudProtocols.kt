@@ -333,10 +333,8 @@ internal object SamsungBudsCodec {
         )
     }
 
-    fun buildSetEqualizer(preset: SamsungEqPreset): ByteArray {
-        val code: Byte = if (preset == SamsungEqPreset.NORMAL) 0 else (preset.code + 1).toByte()
-        return encodeFrame(MSG_SET_EQUALIZER, byteArrayOf(code))
-    }
+    fun buildSetEqualizer(preset: SamsungEqPreset): ByteArray =
+        encodeFrame(MSG_SET_EQUALIZER, byteArrayOf(preset.code))
 
     fun buildSetCustomEqualizer(bands9: List<Int>): ByteArray {
         val payload = ByteArray(10)
