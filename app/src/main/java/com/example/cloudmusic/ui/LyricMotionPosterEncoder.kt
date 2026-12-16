@@ -188,6 +188,7 @@ internal object LyricMotionPosterEncoder {
         style: PosterBackgroundStyle,
         includeTranslation: Boolean,
         includeQrCode: Boolean,
+        qrFooterFeedbackHint: Boolean = true,
         cardShadow: Boolean,
         songShareUrl: String?,
         localTrackUri: String?,
@@ -329,6 +330,7 @@ internal object LyricMotionPosterEncoder {
                 artwork = artwork,
                 style = style,
                 includeQrCode = includeQrCode,
+                qrFooterFeedbackHint = qrFooterFeedbackHint,
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
             )
@@ -397,6 +399,7 @@ internal object LyricMotionPosterEncoder {
                 artwork = artwork,
                 style = style,
                 includeQrCode = includeQrCode,
+                qrFooterFeedbackHint = qrFooterFeedbackHint,
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
             )
@@ -1535,13 +1538,14 @@ internal object LyricMotionPosterEncoder {
         make: String = "Android",
         model: String = "Android",
         presentationTimestampUs: Long = 0L,
+        includeSamsungSef: Boolean = false,
     ): ByteArray {
         require(jpegBytes.size >= 4 && jpegBytes[0] == 0xFF.toByte() && jpegBytes[1] == 0xD8.toByte()) {
             "Invalid JPEG input"
         }
         val mp4Size = mp4Bytes.size
         val isOplus = isOplusManufacturer(make)
-        val isSamsung = isSamsungManufacturer(make)
+        val isSamsung = includeSamsungSef && isSamsungManufacturer(make)
         val sefHeader = if (isSamsung) buildSamsungSefHeader() else null
         val sefTrailer = if (isSamsung) buildSamsungSefTrailer(mp4Size) else null
         val primaryPadding = sefHeader?.size ?: 0

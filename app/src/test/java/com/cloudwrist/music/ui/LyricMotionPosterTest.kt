@@ -102,6 +102,20 @@ class LyricMotionPosterTest {
         val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xDB.toByte(), 0x00, 0x02, 0xFF.toByte(), 0xD9.toByte())
         val fakeMp4 = "ftypmp42_samsung_sef_payload_0123456789".toByteArray(Charsets.US_ASCII)
 
+        // Default on Samsung emits clean standard Motion Photo 1.0 (MP4 ends strictly at EOF for Douyin compatibility)
+        val cleanSamsung = LyricMotionPosterEncoder.buildMotionPhotoBytes(
+            jpegBytes = fakeJpeg,
+            mp4Bytes = fakeMp4,
+            width = 1440,
+            height = 2016,
+            make = "samsung",
+            model = "SM-S9280",
+        )
+        val cleanText = cleanSamsung.toString(Charsets.ISO_8859_1)
+        assertFalse(cleanText.endsWith("SEFT"))
+        assertTrue(cleanText.contains("Item:Length=\"${fakeMp4.size}\""))
+        assertArrayEquals(fakeMp4, cleanSamsung.copyOfRange(cleanSamsung.size - fakeMp4.size, cleanSamsung.size))
+
         val combined = LyricMotionPosterEncoder.buildMotionPhotoBytes(
             jpegBytes = fakeJpeg,
             mp4Bytes = fakeMp4,
@@ -109,6 +123,7 @@ class LyricMotionPosterTest {
             height = 2016,
             make = "samsung",
             model = "SM-S9280",
+            includeSamsungSef = true,
         )
         val asText = combined.toString(Charsets.ISO_8859_1)
 

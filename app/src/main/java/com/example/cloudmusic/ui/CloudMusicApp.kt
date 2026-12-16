@@ -1904,7 +1904,9 @@ fun CloudMusicApp(
                                                 localTrackUri = if (isRemote) null else localTrackUri,
                                                 repository = netEaseDirect,
                                                 simplifyTraditional = lyricSimplify,
-                                                lyricOffsetMs = lyricOffset.toLong(),
+                                                lyricOffsetMs = remember(title, artist, lyricOffset, songLyricOffsetNonce) {
+                                                    songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000).toLong()
+                                                },
                                             )
                                         }
                                         PlayerOverlay.COMMENTS -> {

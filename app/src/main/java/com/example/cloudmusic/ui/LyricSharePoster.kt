@@ -35,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -72,6 +75,20 @@ enum class PosterExportMode(val label: String) {
     MOTION_PHOTO("动态实况"),
     MOTION_VIDEO("动态视频"),
 }
+
+enum class PosterCommentMode(val label: String) {
+    NONE("不显示"),
+    HOT_COMMENT("云村热评"),
+    CUSTOM("自己写"),
+}
+
+data class PosterQuote(
+    val content: String,
+    val attribution: String,
+)
+
+internal fun sanitizePosterQuoteBody(raw: String): String =
+    raw.trim().trim('“', '”', '"', '「', '」', '『', '』', '\'', '‘', '’').trim()
 
 internal object LyricSharePosterRenderer {
 
@@ -128,6 +145,8 @@ internal object LyricSharePosterRenderer {
         songShareUrl: String?,
         targetWidth: Int = 2160,
         topComment: NetEaseComment? = null,
+        posterQuote: PosterQuote? = null,
+        qrFooterFeedbackHint: Boolean = true,
     ): Bitmap {
         // Default 2160px (2x 1080p Ultra-HD) static poster with true-bold vector FILL typography (zero fake-bold stroke smear)
         val width = targetWidth.coerceIn(720, 2160)
@@ -196,9 +215,14 @@ internal object LyricSharePosterRenderer {
             typeface = harmonyBold
         }
         val commentPad = 24f * scale
-        val commentLayout = topComment?.content?.trim()?.takeIf { it.isNotEmpty() }?.let { body ->
+        val resolvedQuote = posterQuote ?: topComment?.let {
+            PosterQuote(content = it.content, attribution = "—— 网易云热评 · @${it.userName}")
+        }
+        val cleanQuoteBody = resolvedQuote?.content?.let(::sanitizePosterQuoteBody).orEmpty()
+        val commentLayout = cleanQuoteBody.takeIf { it.isNotEmpty() }?.let { body ->
+            val wrapped = "“$body”"
             StaticLayout.Builder
-                .obtain("“$body”", 0, body.length + 2, commentPaint, (contentWidth - (commentPad * 2).toInt()).coerceAtLeast(120))
+                .obtain(wrapped, 0, wrapped.length, commentPaint, (contentWidth - (commentPad * 2).toInt()).coerceAtLeast(120))
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(8f * scale, 1.0f)
                 .setMaxLines(4)
@@ -230,6 +254,7 @@ internal object LyricSharePosterRenderer {
             artwork = artwork,
             style = style,
             includeQrCode = includeQrCode,
+            qrFooterFeedbackHint = qrFooterFeedbackHint,
             cardShadow = cardShadow,
             songShareUrl = songShareUrl,
         )
@@ -251,7 +276,7 @@ internal object LyricSharePosterRenderer {
             y += lyricsGap
         }
 
-        if (commentLayout != null && topComment != null) {
+        if (commentLayout != null && resolvedQuote != null) {
             y += (lyricsToCommentGap - lyricsGap).coerceAtLeast(18f * scale)
             val cardRect = RectF(padH, y, width - padH, y + commentBlockHeight)
             val quoteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -262,7 +287,7 @@ internal object LyricSharePosterRenderer {
             canvas.translate(padH + commentPad, y + commentPad)
             commentLayout.draw(canvas)
             canvas.translate(0f, commentLayout.height + 16f * scale)
-            val attrText = "—— 网易云热评 · @${topComment.userName}"
+            val attrText = resolvedQuote.attribution
             canvas.drawText(attrText, 0f, 20f * scale, commentMetaPaint)
             canvas.restore()
         }
@@ -287,6 +312,7 @@ internal object LyricSharePosterRenderer {
         includeQrCode: Boolean,
         cardShadow: Boolean,
         songShareUrl: String?,
+        qrFooterFeedbackHint: Boolean = true,
     ) {
         val padH = 92f * scale
         val isLight = style == PosterBackgroundStyle.CREAM_PAPER
@@ -380,7 +406,7 @@ internal object LyricSharePosterRenderer {
             typeface = harmonyBase
         }
         canvas.drawText("云腕音乐", padH, footerTop + 74f * scale, brandPaint)
-        val footerSub = if (includeQrCode) "扫码进入反馈页 · 酷安 / 抖音" else "CloudWrist Music · Lyrics Card"
+        val footerSub = if (includeQrCode && qrFooterFeedbackHint) "扫码进入反馈页 · 酷安 / 抖音" else "CloudWrist Music • Lyrics Card"
         canvas.drawText(footerSub, padH, footerTop + 112f * scale, subBrandPaint)
 
         if (includeQrCode) {
@@ -679,33 +705,82 @@ internal fun LyricSharePosterPage(
     }
     var includeTranslation by remember { mutableStateOf(posterPrefs.getBoolean("include_translation", true)) }
     var includeQr by remember { mutableStateOf(posterPrefs.getBoolean("include_qr", true)) }
+    var qrFooterFeedbackHint by remember { mutableStateOf(posterPrefs.getBoolean("qr_footer_feedback_hint", true)) }
     var cardShadow by remember { mutableStateOf(posterPrefs.getBoolean("card_shadow", true)) }
-    var includeTopComment by remember { mutableStateOf(posterPrefs.getBoolean("include_top_comment", false)) }
-    var topComment by remember(cloudSongId, title, artist) { mutableStateOf<NetEaseComment?>(null) }
+    var commentMode by remember {
+        val savedMode = posterPrefs.getString("comment_mode", null)
+        val initial = when {
+            savedMode != null -> PosterCommentMode.entries.firstOrNull { it.name == savedMode } ?: PosterCommentMode.NONE
+            posterPrefs.getBoolean("include_top_comment", false) -> PosterCommentMode.HOT_COMMENT
+            else -> PosterCommentMode.NONE
+        }
+        mutableStateOf(initial)
+    }
+    var hotComments by remember(cloudSongId, title, artist) { mutableStateOf<List<NetEaseComment>>(emptyList()) }
+    var selectedHotIndex by remember(cloudSongId, title, artist) { mutableIntStateOf(0) }
+    var hotCommentsLoading by remember(cloudSongId, title, artist) { mutableStateOf(false) }
+    var showHotCommentPicker by remember { mutableStateOf(false) }
+    var customCommentText by remember { mutableStateOf(posterPrefs.getString("custom_comment_text", "").orEmpty()) }
+    var customCommentAuthor by remember { mutableStateOf(posterPrefs.getString("custom_comment_author", "").orEmpty()) }
 
-    LaunchedEffect(exportMode, bgStyle, includeTranslation, includeQr, cardShadow, includeTopComment) {
+    LaunchedEffect(
+        exportMode, bgStyle, includeTranslation, includeQr, qrFooterFeedbackHint,
+        cardShadow, commentMode, customCommentText, customCommentAuthor,
+    ) {
         posterPrefs.edit()
             .putString("export_mode", exportMode.name)
             .putString("bg_style", bgStyle.name)
             .putBoolean("include_translation", includeTranslation)
             .putBoolean("include_qr", includeQr)
+            .putBoolean("qr_footer_feedback_hint", qrFooterFeedbackHint)
             .putBoolean("card_shadow", cardShadow)
-            .putBoolean("include_top_comment", includeTopComment)
+            .putString("comment_mode", commentMode.name)
+            .putBoolean("include_top_comment", commentMode == PosterCommentMode.HOT_COMMENT)
+            .putString("custom_comment_text", customCommentText)
+            .putString("custom_comment_author", customCommentAuthor)
             .apply()
     }
 
-    LaunchedEffect(includeTopComment, cloudSongId, title, artist) {
-        if (!includeTopComment) {
-            topComment = null
-            return@LaunchedEffect
-        }
+    LaunchedEffect(commentMode, cloudSongId, title, artist) {
+        if (commentMode != PosterCommentMode.HOT_COMMENT) return@LaunchedEffect
+        if (hotComments.isNotEmpty()) return@LaunchedEffect
+        hotCommentsLoading = true
         val resolvedId = cloudSongId?.takeIf { it > 0L } ?: withContext(Dispatchers.IO) {
             val q = listOf(title.trim(), artist.trim()).filter { it.isNotBlank() && it != "未知音乐人" }.joinToString(" ")
             if (q.isBlank()) 0L else repository?.searchTracks(q, limit = 3).orEmpty().firstOrNull()?.id ?: 0L
         }
         if (resolvedId > 0L) {
-            val list = runCatching { repository?.fetchSongComments(resolvedId, limit = 10).orEmpty() }.getOrDefault(emptyList())
-            topComment = list.firstOrNull { it.isHot } ?: list.firstOrNull()
+            val list = runCatching { repository?.fetchSongComments(resolvedId, limit = 15).orEmpty() }.getOrDefault(emptyList())
+            val sorted = list.sortedByDescending { it.isHot }
+            hotComments = sorted
+            selectedHotIndex = 0
+        }
+        hotCommentsLoading = false
+    }
+
+    val activeQuote: PosterQuote? = remember(commentMode, hotComments, selectedHotIndex, customCommentText, customCommentAuthor) {
+        when (commentMode) {
+            PosterCommentMode.NONE -> null
+            PosterCommentMode.HOT_COMMENT -> {
+                val chosen = hotComments.getOrNull(selectedHotIndex) ?: hotComments.firstOrNull()
+                chosen?.let {
+                    PosterQuote(
+                        content = it.content,
+                        attribution = "—— 网易云热评 · @${it.userName}",
+                    )
+                }
+            }
+            PosterCommentMode.CUSTOM -> {
+                val clean = sanitizePosterQuoteBody(customCommentText)
+                if (clean.isEmpty()) null
+                else {
+                    val author = customCommentAuthor.trim()
+                    PosterQuote(
+                        content = clean,
+                        attribution = if (author.isNotEmpty()) "—— @$author" else "—— 我的乐评",
+                    )
+                }
+            }
         }
     }
     var saving by remember { mutableStateOf(false) }
@@ -725,7 +800,7 @@ internal fun LyricSharePosterPage(
 
     val previewBitmap by produceState<Bitmap?>(
         initialValue = null,
-        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeQr, cardShadow, songShareUrl, topComment,
+        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeQr, qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote,
     ) {
         value = withContext(Dispatchers.Default) {
             LyricSharePosterRenderer.render(
@@ -740,7 +815,8 @@ internal fun LyricSharePosterPage(
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
                 targetWidth = 1080,
-                topComment = topComment,
+                posterQuote = activeQuote,
+                qrFooterFeedbackHint = qrFooterFeedbackHint,
             )
         }
     }
@@ -866,7 +942,8 @@ internal fun LyricSharePosterPage(
                                             cardShadow = cardShadow,
                                             songShareUrl = songShareUrl,
                                             targetWidth = 2160,
-                                            topComment = topComment,
+                                            posterQuote = activeQuote,
+                                            qrFooterFeedbackHint = qrFooterFeedbackHint,
                                         )
                                     }.getOrNull()
                                 } ?: previewBitmap
@@ -900,6 +977,7 @@ internal fun LyricSharePosterPage(
                                     style = bgStyle,
                                     includeTranslation = includeTranslation,
                                     includeQrCode = includeQr,
+                                    qrFooterFeedbackHint = qrFooterFeedbackHint,
                                     cardShadow = cardShadow,
                                     songShareUrl = songShareUrl,
                                     localTrackUri = localTrackUri,
@@ -1072,22 +1150,261 @@ internal fun LyricSharePosterPage(
         item {
             ToggleRow(
                 title = "显示反馈二维码",
-                subtitle = "扫码进入反馈页（酷安 / 抖音）",
+                subtitle = if (qrFooterFeedbackHint) "左下角：扫码进入反馈页" else "左下角：CloudWrist Music • Lyrics Card",
                 checked = includeQr,
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
                 click = { includeQr = !includeQr },
             )
         }
+        if (includeQr) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val options = listOf(
+                        false to "Lyrics Card",
+                        true to "扫码反馈提示",
+                    )
+                    options.forEach { (useFeedback, label) ->
+                        val active = qrFooterFeedbackHint == useFeedback
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer,
+                                )
+                                .clickable { qrFooterFeedbackHint = useFeedback },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
-            ToggleRow(
-                title = "引用高赞热评",
-                subtitle = "静态海报附带本曲云村高赞热评",
-                checked = includeTopComment,
-                modifier = Modifier.transformedHeight(this, spec),
-                transformation = SurfaceTransformation(spec),
-                click = { includeTopComment = !includeTopComment },
-            )
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "海报乐评引用（静态海报）",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                )
+                val modes = PosterCommentMode.entries
+                val rows = if (isPhone) listOf(modes) else modes.chunked(2)
+                rows.forEach { rowModes ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        rowModes.forEach { mode ->
+                            val active = commentMode == mode
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(17.dp))
+                                    .background(
+                                        if (active) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainer,
+                                    )
+                                    .clickable { commentMode = mode },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    mode.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (commentMode == PosterCommentMode.HOT_COMMENT) {
+            item {
+                when {
+                    hotCommentsLoading -> {
+                        Text(
+                            "正在获取云村热评…",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        )
+                    }
+                    hotComments.isEmpty() -> {
+                        Text(
+                            "暂未获取到本曲热评，可切换为「自己写」",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        )
+                    }
+                    else -> {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .clickable {
+                                            selectedHotIndex = (selectedHotIndex + 1) % hotComments.size
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "换一条 (${selectedHotIndex + 1}/${hotComments.size})",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            if (showHotCommentPicker) MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceContainer,
+                                        )
+                                        .clickable { showHotCommentPicker = !showHotCommentPicker },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (showHotCommentPicker) "收起列表" else "自选热评",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (showHotCommentPicker) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (showHotCommentPicker) {
+                                hotComments.forEachIndexed { idx, c ->
+                                    val chosen = idx == selectedHotIndex
+                                    val previewBody = sanitizePosterQuoteBody(c.content)
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(
+                                                if (chosen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                                else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
+                                            )
+                                            .clickable {
+                                                selectedHotIndex = idx
+                                                showHotCommentPicker = false
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            "“$previewBody”",
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "@${c.userName} · ${c.likedCount} 赞",
+                                            fontSize = 10.sp,
+                                            color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (commentMode == PosterCommentMode.CUSTOM) {
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.90f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("写下你的乐评", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        if (customCommentText.isEmpty()) {
+                            Text(
+                                "输入想展示在海报上的评论内容…",
+                                fontSize = 12.sp,
+                                color = Color.White.copy(alpha = 0.42f),
+                            )
+                        }
+                        BasicTextField(
+                            value = customCommentText,
+                            onValueChange = { if (it.length <= 160) customCommentText = it },
+                            textStyle = TextStyle(color = Color.White, fontSize = 12.sp, lineHeight = 17.sp),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        if (customCommentAuthor.isEmpty()) {
+                            Text(
+                                "署名（选填，留空显示「我的乐评」）",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.42f),
+                            )
+                        }
+                        BasicTextField(
+                            value = customCommentAuthor,
+                            onValueChange = { if (it.length <= 24) customCommentAuthor = it },
+                            textStyle = TextStyle(color = Color.White, fontSize = 11.sp),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
         if (bgStyle.supportsCardShadow) {
             item {
