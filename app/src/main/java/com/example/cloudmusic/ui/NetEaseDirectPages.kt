@@ -889,7 +889,7 @@ internal fun NetEaseDirectRootPage(
                 }
                 NetEaseQuickPill(
                     icon = if (showMoreTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    label = if (showMoreTools) "收起更多功能" else "更多功能（漫游 / 榜单 / 缓存）",
+                    label = if (showMoreTools) "收起功能" else "更多功能",
                     active = showMoreTools,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { showMoreTools = !showMoreTools },

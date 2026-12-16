@@ -315,3 +315,55 @@ internal fun DeveloperCodePage() {
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (isPhone) 24.dp else 16.dp))
     }
 }
+
+internal const val FEEDBACK_WEB_URL = "https://850912.github.io/CloudWristMusic/"
+
+@Composable
+internal fun FeedbackQrPage() {
+    val code = ImageBitmap.imageResource(R.drawable.feedback_qr_code)
+    val isPhone = LocalIsPhone.current
+    val phoneBack = LocalPhoneBack.current
+    BoxWithConstraints(
+        Modifier.fillMaxSize().then(if (isPhone) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isPhone && phoneBack != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = 10.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
+                    .clickable(onClick = phoneBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Color.White)
+            }
+        }
+        Text(
+            "问题反馈",
+            fontSize = if (isPhone) 18.sp else 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = if (isPhone) 18.dp else 14.dp),
+        )
+        Image(
+            code,
+            "云腕音乐反馈二维码",
+            Modifier
+                .size(minOf(minOf(maxWidth, maxHeight) * 0.56f, 240.dp))
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                .background(Color.White)
+                .padding(6.dp),
+            contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.None,
+        )
+        Text(
+            "手机扫码进入反馈页",
+            fontSize = if (isPhone) 13.sp else 11.sp,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (isPhone) 24.dp else 16.dp),
+        )
+    }
+}

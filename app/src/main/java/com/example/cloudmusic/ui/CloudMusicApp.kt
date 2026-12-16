@@ -1370,7 +1370,7 @@ fun CloudMusicApp(
                                 openSongInfo = { navController.navigate("song_info") },
                                 openStats = { navController.navigate("stats") },
                                 openFavorites = { navController.navigate("favorites") },
-                                openExternalSearch = { navController.navigate("external/search") },
+                                openFeedbackQr = { navController.navigate("settings/feedback") },
                                 openCredits = { navController.navigate("settings/credits") },
                                 openDisclaimer = { navController.navigate("settings/disclaimer") },
                                 openAbout = { navController.navigate("about") },
@@ -1481,6 +1481,7 @@ fun CloudMusicApp(
                         }
 
                         composable("about/dev_qr") { DestinationScreen { DeveloperCodePage() } }
+                        composable("settings/feedback") { DestinationScreen { FeedbackQrPage() } }
                         composable("about/licenses") {
                             DestinationScreen(BackdropSurface.LIST) {
                                 OpenSourceLicensesPage()
@@ -4637,7 +4638,7 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                     }
                     LibraryActionPill(
                         icon = if (showMoreLibTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        label = if (showMoreLibTools) "收起更多工具" else "更多工具（收藏 / 搜歌 / 统计）",
+                        label = if (showMoreLibTools) "收起工具" else "更多工具",
                         active = showMoreLibTools,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { showMoreLibTools = !showMoreLibTools },
@@ -5535,7 +5536,7 @@ private fun SettingsRootPage(
     openSongInfo: () -> Unit,
     openStats: () -> Unit,
     openFavorites: () -> Unit,
-    openExternalSearch: () -> Unit,
+    openFeedbackQr: () -> Unit,
     openCredits: () -> Unit,
     openDisclaimer: () -> Unit,
     openAbout: () -> Unit,
@@ -5552,11 +5553,10 @@ private fun SettingsRootPage(
         }
     }
     val isPhone = LocalIsPhone.current
-    val quickEntries = remember(openFavorites, openStats, openExternalSearch) {
+    val quickEntries = remember(openFavorites, openStats) {
         listOf(
             QuickMenuAction(Icons.Rounded.Bookmarks, "聚合收藏", onClick = openFavorites),
             QuickMenuAction(Icons.Rounded.BarChart, "听歌统计", onClick = openStats),
-            QuickMenuAction(Icons.Rounded.TravelExplore, "全网搜歌", onClick = openExternalSearch),
         )
     }
     val motionLabel = when (customization.animationMode) {
@@ -5566,7 +5566,7 @@ private fun SettingsRootPage(
     }
     WatchList { spec ->
         item { WatchPageHeader("设置", SurfaceTransformation(spec)) }
-        item { QuickActionGrid(actions = quickEntries, columns = if (LocalIsPhone.current) 3 else 2) }
+        item { QuickActionGrid(actions = quickEntries, columns = 2) }
         item { SectionTitle("偏好设置") }
         items(SettingsSection.entries) { entry ->
             val sub = when (entry) {
@@ -5620,6 +5620,29 @@ private fun SettingsRootPage(
                 title = "关于云腕音乐",
                 subtitle = "v$appVersion",
                 click = openAbout,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            MenuRow(
+                icon = if (isPhone) Icons.Rounded.Feedback else Icons.Rounded.QrCode,
+                title = "问题反馈",
+                subtitle = if (isPhone) "打开在线反馈网页" else "扫码进入反馈页",
+                click = {
+                    if (isPhone) {
+                        val opened = runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(FEEDBACK_WEB_URL))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                            true
+                        }.getOrDefault(false)
+                        if (!opened) openFeedbackQr()
+                    } else {
+                        openFeedbackQr()
+                    }
+                },
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
