@@ -2,6 +2,7 @@ package com.cloudwrist.music.data
 
 import com.cloudwrist.music.playback.ScrobbleSessionTracker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -15,7 +16,7 @@ class NetEaseScrobbleTest {
             sourceId = 3778678L,
         )
         assertEquals(
-            "[{\"action\":\"startplay\",\"json\":{\"id\":186016,\"type\":\"song\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
+            "[{\"action\":\"startplay\",\"json\":{\"id\":186016,\"type\":\"song\",\"source\":\"list\",\"sourceId\":\"3778678\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
             startRaw,
         )
         val raw = NetEaseDirectRepository.buildScrobbleLogsJson(
@@ -25,9 +26,61 @@ class NetEaseScrobbleTest {
             completed = true,
         )
         assertEquals(
-            "[{\"action\":\"play\",\"json\":{\"download\":0,\"end\":\"playend\",\"id\":186016,\"sourceId\":3778678,\"time\":215,\"type\":\"song\",\"wifi\":0,\"source\":\"list\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
+            "[{\"action\":\"play\",\"json\":{\"download\":0,\"end\":\"playend\",\"id\":186016,\"sourceId\":\"3778678\",\"time\":215,\"type\":\"song\",\"wifi\":0,\"source\":\"list\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
             raw,
         )
+        // Partial listens that already passed the 30s tracker gate must still send end="playend" and string sourceId
+        val partialRaw = NetEaseDirectRepository.buildScrobbleLogsJson(
+            songId = 186016L,
+            playedSeconds = 95L,
+            sourceId = 3778678L,
+            completed = false,
+        )
+        assertTrue(partialRaw.contains("\"end\":\"playend\""))
+        assertTrue(partialRaw.contains("\"sourceId\":\"3778678\""))
+    }
+
+    @Test
+    fun buildCookieHeaderPreservesMacOsClientLogProfileOverSessionCookies() {
+        val header = NetEaseDirectRepository.buildCookieHeader(
+            profileCookies = linkedMapOf(
+                "os" to "osx",
+                "appver" to "3.1.10.5100",
+                "versioncode" to "5100",
+                "osver" to "15.5",
+                "channel" to "netease",
+                "NMTID" to "fresh-nmtid",
+            ),
+            sessionCookies = linkedMapOf(
+                "os" to "android",
+                "appver" to "9.1.20",
+                "channel" to "xiaomi",
+                "osver" to "14",
+                "NMTID" to "old-nmtid",
+                "MUSIC_U" to "stale-token",
+                "MUSIC_A" to "anon-token",
+                "JSESSIONID-WYYY" to "sess-123",
+            ),
+            authCookies = linkedMapOf(
+                "MUSIC_U" to "active-token",
+                "__csrf" to "csrf-xyz",
+            ),
+            includeAnonymousCookie = true,
+        )
+        val pairs = header.split("; ").associate {
+            val idx = it.indexOf('=')
+            it.substring(0, idx) to it.substring(idx + 1)
+        }
+        assertEquals("osx", pairs["os"])
+        assertEquals("3.1.10.5100", pairs["appver"])
+        assertEquals("15.5", pairs["osver"])
+        assertEquals("netease", pairs["channel"])
+        assertEquals("fresh-nmtid", pairs["NMTID"])
+        assertEquals("active-token", pairs["MUSIC_U"])
+        assertEquals("csrf-xyz", pairs["__csrf"])
+        assertEquals("sess-123", pairs["JSESSIONID-WYYY"])
+        assertEquals(1, header.split("; ").count { it.startsWith("os=") })
+        assertFalse(header.contains("os=android"))
     }
 
     @Test

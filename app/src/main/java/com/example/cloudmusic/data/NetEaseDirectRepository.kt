@@ -230,7 +230,7 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     @Volatile
-    private var cachedLikedPlaylistId: Long? = null
+    private var cachedLikedPlaylistId: Long? = prefs.getLong("liked_playlist_id", 0L).takeIf { it > 0L }
 
     fun logout() {
         cachedLikedPlaylistId = null
@@ -241,6 +241,7 @@ class NetEaseDirectRepository(context: Context) {
             .remove("uid")
             .remove("nickname")
             .remove("avatar_url")
+            .remove("liked_playlist_id")
             .apply()
         _account.value = null
     }
@@ -643,7 +644,10 @@ class NetEaseDirectRepository(context: Context) {
             }
         }
         val resolved = specialId ?: nameMatchId ?: firstId
-        if (resolved != null) cachedLikedPlaylistId = resolved
+        if (resolved != null) {
+            cachedLikedPlaylistId = resolved
+            prefs.edit().putLong("liked_playlist_id", resolved).apply()
+        }
         resolved
     }
 
@@ -1177,6 +1181,12 @@ class NetEaseDirectRepository(context: Context) {
         return candidates.firstOrNull { it > 0L }
     }
 
+    private suspend fun resolveScrobbleSourceId(explicitSourceId: Long): Long {
+        if (explicitSourceId > 0L) return explicitSourceId
+        cachedLikedPlaylistId?.let { if (it > 0L) return it }
+        return runCatching { fetchLikedPlaylistId() }.getOrNull()?.takeIf { it > 0L } ?: 0L
+    }
+
     /**
      * Reports `startplay` to NetEase `clientlog.music.163.com` so the track is recorded
      * in official "Recent Plays" immediately when playback begins.
@@ -1186,7 +1196,8 @@ class NetEaseDirectRepository(context: Context) {
         sourceId: Long = 0L,
     ): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
-        val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = sourceId)
+        val effectiveSourceId = resolveScrobbleSourceId(sourceId)
+        val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
         val resp = postEapi(
             apiPath = "/api/feedback/weblog",
             payload = JSONObject().put("logs", startLogs),
@@ -1198,9 +1209,9 @@ class NetEaseDirectRepository(context: Context) {
 
     /**
      * Reports actual playback listening duration to NetEase Cloud Music via `clientlog.music.163.com`
-     * EAPI (`startplay` + `play` with macOS client profile), which is required by NetEase's current
-     * backend so listening duration and song count/ranking actually increment (legacy
-     * `interface.music.163.com` / `weapi` returns 200 but is silently dropped).
+     * EAPI (`play` with macOS `os=osx` client profile and string `sourceId`), which is required by
+     * NetEase's current backend so listening duration and song count/ranking actually increment.
+     * Only sends a companion `startplay` if [sendStartPlay] is true (i.e. not already sent at start).
      */
     suspend fun scrobbleTrack(
         songId: Long,
@@ -1208,19 +1219,23 @@ class NetEaseDirectRepository(context: Context) {
         sourceId: Long = 0L,
         completed: Boolean = true,
         source: String = "list",
+        sendStartPlay: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || playedSeconds < 1L || musicU().isNullOrBlank()) return@withContext false
-        val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = sourceId)
-        postEapi(
-            apiPath = "/api/feedback/weblog",
-            payload = JSONObject().put("logs", startLogs),
-            useAuthCookie = true,
-            clientLogProfile = true,
-        )
+        val effectiveSourceId = resolveScrobbleSourceId(sourceId)
+        if (sendStartPlay) {
+            val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
+            postEapi(
+                apiPath = "/api/feedback/weblog",
+                payload = JSONObject().put("logs", startLogs),
+                useAuthCookie = true,
+                clientLogProfile = true,
+            )
+        }
         val logsJson = buildScrobbleLogsJson(
             songId = songId,
             playedSeconds = playedSeconds,
-            sourceId = sourceId,
+            sourceId = effectiveSourceId,
             completed = completed,
             source = source,
         )
@@ -1367,7 +1382,7 @@ class NetEaseDirectRepository(context: Context) {
             sourceId: Long = 0L,
         ): String {
             val src = sourceId.coerceAtLeast(0L)
-            return """[{"action":"startplay","json":{"id":$songId,"type":"song","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+            return """[{"action":"startplay","json":{"id":$songId,"type":"song","source":"list","sourceId":"$src","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
         }
 
         internal fun buildScrobbleLogsJson(
@@ -1377,11 +1392,40 @@ class NetEaseDirectRepository(context: Context) {
             completed: Boolean = true,
             source: String = "list",
         ): String {
-            val end = if (completed) "playend" else "ui"
+            // NetEase clientlog.music.163.com requires end="playend" and string sourceId
+            // to credit listening duration and ranking; ScrobbleSessionTracker already gates <30s skips.
+            val end = if (completed) "playend" else "playend"
             val src = sourceId.coerceAtLeast(0L)
             val sec = playedSeconds.coerceAtLeast(1L)
             val safeSource = source.ifBlank { "list" }
-            return """[{"action":"play","json":{"download":0,"end":"$end","id":$songId,"sourceId":$src,"time":$sec,"type":"song","wifi":0,"source":"$safeSource","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+            return """[{"action":"play","json":{"download":0,"end":"$end","id":$songId,"sourceId":"$src","time":$sec,"type":"song","wifi":0,"source":"$safeSource","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+        }
+
+        /**
+         * Merges session, client-profile, and auth cookies into a deduplicated `Cookie` header.
+         * Profile and auth cookies always take precedence over `sessionCookies` so critical
+         * identity fields (especially `os=osx` / `appver` for `clientlog.music.163.com`) can
+         * never be overwritten or duplicated by cookies absorbed from prior server responses.
+         */
+        internal fun buildCookieHeader(
+            profileCookies: Map<String, String>,
+            sessionCookies: Map<String, String>,
+            authCookies: Map<String, String>,
+            includeAnonymousCookie: Boolean = true,
+        ): String {
+            val merged = LinkedHashMap<String, String>()
+            for ((k, v) in sessionCookies) {
+                if (v.isBlank()) continue
+                if (!includeAnonymousCookie && k.equals("MUSIC_A", ignoreCase = true)) continue
+                merged[k] = v
+            }
+            for ((k, v) in profileCookies) {
+                if (v.isNotBlank()) merged[k] = v
+            }
+            for ((k, v) in authCookies) {
+                if (v.isNotBlank()) merged[k] = v
+            }
+            return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
         }
     }
 
@@ -1684,32 +1728,36 @@ class NetEaseDirectRepository(context: Context) {
             )
             connection.setRequestProperty("Referer", "https://music.163.com/")
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            val cookieParts = mutableListOf(
-                "os=$osVal",
-                "appver=$appVerVal",
-                "versioncode=$verCodeVal",
-                "osver=$osVerVal",
-                "deviceId=$devId",
-                "channel=$channelVal",
-                "NMTID=${nmtid()}",
-                "_ntes_nuid=${nuid()}",
-                "WEVNSM=1.0.0",
-                "ntes_kaola_ad=1",
+            val profileCookies = linkedMapOf(
+                "os" to osVal,
+                "appver" to appVerVal,
+                "versioncode" to verCodeVal,
+                "osver" to osVerVal,
+                "deviceId" to devId,
+                "channel" to channelVal,
+                "NMTID" to nmtid(),
+                "_ntes_nuid" to nuid(),
+                "WEVNSM" to "1.0.0",
+                "ntes_kaola_ad" to "1",
             )
-            for ((k, v) in sessionCookies) {
-                if (k != "NMTID" && (includeAnonymousCookie || !k.equals("MUSIC_A", ignoreCase = true))) {
-                    cookieParts.add("$k=$v")
-                }
-            }
+            val authCookies = linkedMapOf<String, String>()
             if (useAuthCookie) {
-                musicU()?.let { cookieParts.add("MUSIC_U=$it") }
-                if (csrfToken.isNotBlank()) cookieParts.add("__csrf=$csrfToken")
+                musicU()?.let { authCookies["MUSIC_U"] = it }
+                if (csrfToken.isNotBlank()) authCookies["__csrf"] = csrfToken
             }
-            connection.setRequestProperty("Cookie", cookieParts.joinToString("; "))
+            connection.setRequestProperty(
+                "Cookie",
+                buildCookieHeader(
+                    profileCookies = profileCookies,
+                    sessionCookies = sessionCookies,
+                    authCookies = authCookies,
+                    includeAnonymousCookie = includeAnonymousCookie,
+                ),
+            )
             connection.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return null
             val text = connection.inputStream.use { input ->
-                String(input.readBounded(8_388_608), Charsets.UTF_8)
+                NetEaseCrypto.decryptEapiResponse(input.readBounded(8_388_608))
             }
             val cookies = connection.headerFields.entries
                 .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
@@ -1752,24 +1800,28 @@ class NetEaseDirectRepository(context: Context) {
             connection.setRequestProperty("Referer", "https://music.163.com/")
             connection.setRequestProperty("Origin", "https://music.163.com")
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            val cookieParts = mutableListOf(
-                "os=pc",
-                "appver=3.1.23.204814",
-                "deviceId=${deviceId()}",
-                "NMTID=${nmtid()}",
-                "_ntes_nuid=${nuid()}",
-                "WEVNSM=1.0.0",
+            val profileCookies = linkedMapOf(
+                "os" to "pc",
+                "appver" to "3.1.23.204814",
+                "deviceId" to deviceId(),
+                "NMTID" to nmtid(),
+                "_ntes_nuid" to nuid(),
+                "WEVNSM" to "1.0.0",
             )
-            for ((k, v) in sessionCookies) {
-                if (k != "NMTID" && (includeAnonymousCookie || !k.equals("MUSIC_A", ignoreCase = true))) {
-                    cookieParts.add("$k=$v")
-                }
-            }
+            val authCookies = linkedMapOf<String, String>()
             if (useAuthCookie) {
-                musicU()?.let { cookieParts.add("MUSIC_U=$it") }
-                if (csrfToken.isNotBlank()) cookieParts.add("__csrf=$csrfToken")
+                musicU()?.let { authCookies["MUSIC_U"] = it }
+                if (csrfToken.isNotBlank()) authCookies["__csrf"] = csrfToken
             }
-            connection.setRequestProperty("Cookie", cookieParts.joinToString("; "))
+            connection.setRequestProperty(
+                "Cookie",
+                buildCookieHeader(
+                    profileCookies = profileCookies,
+                    sessionCookies = sessionCookies,
+                    authCookies = authCookies,
+                    includeAnonymousCookie = includeAnonymousCookie,
+                ),
+            )
             connection.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return null
             val text = connection.inputStream.use { input ->

@@ -366,6 +366,8 @@ class MusicService : MediaSessionService() {
     private var sleepStopAtTrackEnd: Boolean = false
     private lateinit var audioEffects: AudioEffectsManager
     private val scrobbleTracker = ScrobbleSessionTracker()
+    @Volatile
+    private var startPlayReportedSongId: Long = 0L
     private val appStatsTracker = AppStatsSessionTracker()
     private val scrobbleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var errorRetryTrackKey: String = ""
@@ -530,6 +532,9 @@ class MusicService : MediaSessionService() {
                     if (netEaseQueue.isNotEmpty()) {
                         when {
                             repeatOne -> {
+                                startPlayReportedSongId = 0L
+                                val repeatSongId = extractCloudSongId(player.currentMediaItem)
+                                if (repeatSongId > 0L) dispatchStartPlay(repeatSongId)
                                 player.seekTo(0L)
                                 player.play()
                             }
@@ -663,6 +668,7 @@ class MusicService : MediaSessionService() {
     }
 
     internal fun playNetEaseQueue(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
+        dispatchScrobble(scrobbleTracker.flush(completed = false))
         clearExternalQueue()
         heartbeatAppendJob?.cancel()
         heartbeatModeActive = heartbeatMode
@@ -1228,24 +1234,37 @@ class MusicService : MediaSessionService() {
 
     private fun dispatchStartPlay(songId: Long) {
         if (songId <= 0L) return
+        startPlayReportedSongId = 0L
         scrobbleScope.launch {
             runCatching {
-                netEaseRepository.reportStartPlay(songId = songId)
+                val ok = netEaseRepository.reportStartPlay(songId = songId)
+                if (ok) startPlayReportedSongId = songId
             }
         }
     }
 
     private fun dispatchScrobble(payload: ScrobblePayload?) {
         if (payload == null) return
+        val needStartPlay = startPlayReportedSongId != payload.songId
+        if (!needStartPlay) startPlayReportedSongId = 0L
         scrobbleScope.launch {
             runCatching {
                 netEaseRepository.scrobbleTrack(
                     songId = payload.songId,
                     playedSeconds = payload.playedSeconds,
                     completed = payload.completed,
+                    sendStartPlay = needStartPlay,
                 )
             }
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (exoPlayer?.isPlaying != true) {
+            dispatchScrobble(scrobbleTracker.flush(completed = false))
+            dispatchAppStats(appStatsTracker.flush())
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
