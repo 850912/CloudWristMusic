@@ -26,7 +26,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.cloudwrist.music.playback.FloatingLyricsOverlay
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
@@ -225,6 +229,42 @@ internal fun rememberLyricBlurCache(enabled: Boolean, radius: Int, strength: Int
  * - Physics-based spring focal scrolling anchored at 42% viewport height (widest band on round watches).
  * - Draw-phase AMLL syllable float + sustained-note luminous halo with zero per-frame Compose recomposition.
  */
+
+internal data class LyricLoopRange(
+    val startIndex: Int,
+    val endIndex: Int,
+) {
+    val isSingleLine: Boolean get() = startIndex == endIndex
+    val lineCount: Int get() = (endIndex - startIndex + 1).coerceAtLeast(1)
+    operator fun contains(index: Int): Boolean = index in startIndex..endIndex
+}
+
+internal fun computeLyricLoopBoundsMs(
+    lines: List<LyricLine>,
+    startIndex: Int,
+    endIndex: Int,
+    trackDurationMs: Long,
+): Pair<Long, Long>? {
+    if (lines.isEmpty()) return null
+    val safeStart = startIndex.coerceIn(0, lines.lastIndex)
+    val safeEnd = endIndex.coerceIn(safeStart, lines.lastIndex)
+    val startLine = lines[safeStart]
+    val endLine = lines[safeEnd]
+    if (startLine.timeMs < 0L || endLine.timeMs < 0L) return null
+    val startMs = startLine.timeMs.coerceAtLeast(0L)
+    val nextLineMs = lines.getOrNull(safeEnd + 1)?.timeMs?.takeIf { it > endLine.timeMs }
+    val explicitEndMs = endLine.endTimeMs.takeIf { it > endLine.timeMs }
+        ?: endLine.words.lastOrNull()?.let { it.startMs + it.durationMs }?.takeIf { it > endLine.timeMs }
+    val fallbackEnd = if (trackDurationMs > endLine.timeMs + 600L) {
+        minOf(trackDurationMs - 200L, endLine.timeMs + 5_000L)
+    } else {
+        endLine.timeMs + 4_000L
+    }
+    val endMs = (nextLineMs ?: explicitEndMs ?: fallbackEnd).coerceAtLeast(startMs + 800L)
+    return startMs to endMs
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AppleLyricsPage(
     title: String,
@@ -469,6 +509,42 @@ internal fun AppleLyricsPage(
     val density = LocalDensity.current
     val isPhone = LocalIsPhone.current
     val focalFraction = if (isPhone) 0.27f else 0.42f
+    var loopRange by remember(trackKey) { mutableStateOf<LyricLoopRange?>(null) }
+    var lastLoopSeekUptimeMs by remember(trackKey) { mutableLongStateOf(0L) }
+
+    // Push active line to Phone floating desktop lyrics overlay
+    LaunchedEffect(isPhone, active, lines, title, customization.showTranslation, customization.showRomanization) {
+        if (!isPhone) return@LaunchedEffect
+        val cur = lines.getOrNull(active)
+        val mainText = cur?.text.orEmpty()
+        val subText = when {
+            cur == null -> ""
+            customization.showTranslation && cur.translation.isNotBlank() -> cur.translation
+            customization.showRomanization && cur.romanization.isNotBlank() -> cur.romanization
+            else -> ""
+        }
+        FloatingLyricsOverlay.updateLyric(mainText, subText, title)
+    }
+
+    // Monitor A-B / single-line repeat bounds and loop smoothly without extra timers
+    LaunchedEffect(loopRange, playing, trackKey, lines, duration) {
+        val activeLoop = loopRange ?: return@LaunchedEffect
+        val bounds = computeLyricLoopBoundsMs(lines, activeLoop.startIndex, activeLoop.endIndex, duration) ?: return@LaunchedEffect
+        val (loopStartMs, loopEndMs) = bounds
+        snapshotFlow { position.value }.collect { reported ->
+            if (playing && reported >= loopEndMs - 140L) {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastLoopSeekUptimeMs >= 450L) {
+                    lastLoopSeekUptimeMs = now
+                    val target = (loopStartMs + lyricOffset).coerceAtLeast(0L)
+                    anchor.reset(target)
+                    drawClockState.longValue = target
+                    lyricClockState.longValue = target
+                    seek(loopStartMs)
+                }
+            }
+        }
+    }
     val topPadding = with(density) { (viewportHeight * focalFraction).toDp() }
     val bottomPadding = with(density) { (viewportHeight * if (isPhone) 0.64f else 0.50f).toDp() }
 
@@ -725,6 +801,34 @@ internal fun AppleLyricsPage(
                         }
                     }
                     val hasInterludeAfter = index in interludeGaps
+                    val inLoop = loopRange?.contains(index) == true
+                    val onLongPressLine = remember(index, line.timeMs, synced, lines, lyricOffset) {
+                        {
+                            if (synced && line.timeMs >= 0L) {
+                                haptics.tap()
+                                val currentLoop = loopRange
+                                val nextLoop = when {
+                                    currentLoop == null -> LyricLoopRange(index, index)
+                                    currentLoop.isSingleLine && currentLoop.startIndex == index -> null
+                                    currentLoop.isSingleLine -> LyricLoopRange(
+                                        minOf(currentLoop.startIndex, index),
+                                        maxOf(currentLoop.startIndex, index),
+                                    )
+                                    else -> LyricLoopRange(index, index)
+                                }
+                                loopRange = nextLoop
+                                if (nextLoop != null) {
+                                    val startMs = lines.getOrNull(nextLoop.startIndex)?.timeMs ?: line.timeMs
+                                    val target = (startMs + lyricOffset).coerceAtLeast(0L)
+                                    anchor.reset(target)
+                                    drawClockState.longValue = target
+                                    lyricClockState.longValue = target
+                                    seek(startMs)
+                                    following = true
+                                }
+                            }
+                        }
+                    }
                     Column(Modifier.fillMaxWidth()) {
                         AppleLyricRow(
                             line = line,
@@ -739,7 +843,9 @@ internal fun AppleLyricsPage(
                             hasDuet = hasDuet,
                             blurCache = blurCache,
                             clock = clockProvider,
+                            inLoop = inLoop,
                             seek = onSeekLine,
+                            onLongPress = onLongPressLine,
                         )
                         if (hasInterludeAfter) {
                             val gapRange = interludeGaps[index]
@@ -927,10 +1033,52 @@ internal fun AppleLyricsPage(
             )
         }
 
-        // Floating M3E "回到当前" + lyric tuning entry when scrolled away
+        // Hidden lyric tuning panel state (accessible via long-press on "回到当前" or PlaybackOptions -> "歌词调校")
         var showLyricTools by remember { mutableStateOf(false) }
         val hasLyricTools = onAdjustLyricOffset != null || onToggleTranslation != null || onToggleRomanization != null
-        val currentCustomization = LocalUiCustomization.current
+
+        // Floating bottom bar: active A-B loop cancel pill OR clean single "回到当前" pill (long-press for hidden lyric tuning)
+        val activeLoop = loopRange
+        AnimatedVisibility(
+            visible = activeLoop != null && synced && !showLyricTools,
+            enter = fadeIn(tween(180)) +
+                scaleIn(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.86f),
+            exit = fadeOut(tween(160)) +
+                scaleOut(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.86f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (isPhone) (if (!following) 134.dp else 90.dp) else (if (!following) 54.dp else 12.dp)),
+        ) {
+            if (activeLoop != null) {
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f))
+                        .clickable(role = Role.Button) {
+                            haptics.tap()
+                            loopRange = null
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.RepeatOne,
+                        null,
+                        Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                    Text(
+                        if (activeLoop.isSingleLine) "单句循环 · 点此取消" else "A-B 复读 (${activeLoop.lineCount}句) · 取消",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
 
         AnimatedVisibility(
             visible = !following && synced && !showLyricTools,
@@ -941,254 +1089,260 @@ internal fun AppleLyricsPage(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (isPhone) 90.dp else 12.dp),
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (hasLyricTools) {
-                    FilledTonalButton(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f))
+                    .combinedClickable(
+                        role = Role.Button,
                         onClick = {
                             haptics.tap()
-                            showLyricTools = true
+                            following = true
                         },
-                        modifier = Modifier.height(36.dp),
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = Color.Black.copy(alpha = 0.72f),
-                            contentColor = Color.White,
-                        ),
-                    ) {
-                        Icon(Icons.Rounded.Tune, null, Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isPhone) "歌词调校" else "调校", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                FilledTonalButton(
-                    onClick = {
-                        haptics.tap()
-                        following = true
-                    },
-                    modifier = Modifier.height(36.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                ) {
-                    Icon(Icons.Rounded.MyLocation, null, Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("回到当前", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
+                        onLongClick = if (hasLyricTools) {
+                            {
+                                haptics.tap()
+                                showLyricTools = true
+                            }
+                        } else null,
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.MyLocation,
+                    null,
+                    Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    "回到当前",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
             }
         }
 
-        // Phone: modal popup card; Watch: full-screen secondary menu (WatchList + BackHandler + return button)
         if (showLyricTools && hasLyricTools) {
-            BackHandler { showLyricTools = false }
-            val offsetLabel = if (lyricOffset == 0) "原速" else "%+.1fs".format(lyricOffset / 1000f)
-            if (isPhone) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null,
-                            onClick = { showLyricTools = false },
-                        ),
-                    contentAlignment = Alignment.Center,
+            LyricTuningOverlay(
+                lyricOffset = lyricOffset,
+                onAdjustLyricOffset = onAdjustLyricOffset,
+                onToggleTranslation = onToggleTranslation,
+                onToggleRomanization = onToggleRomanization,
+                onDismiss = { showLyricTools = false },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LyricTuningOverlay(
+    lyricOffset: Int,
+    onAdjustLyricOffset: ((Int) -> Unit)?,
+    onToggleTranslation: (() -> Unit)?,
+    onToggleRomanization: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val isPhone = LocalIsPhone.current
+    val haptics = rememberWatchHaptics()
+    val currentCustomization = LocalUiCustomization.current
+    BackHandler { onDismiss() }
+    val offsetLabel = if (lyricOffset == 0) "原速" else "%+.1fs".format(lyricOffset / 1000f)
+    if (isPhone) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.58f))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.88f)
+                    .widthIn(max = 380.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(28.dp))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
+                    Text("歌词调校", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.88f)
-                            .widthIn(max = 380.dp)
-                            .clip(RoundedCornerShape(28.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(28.dp))
-                            .clickable(
-                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            )
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable {
+                                haptics.tap()
+                                onDismiss()
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
+                        Icon(Icons.Rounded.Close, "关闭", Modifier.size(18.dp), tint = Color.White)
+                    }
+                }
+
+                if (onAdjustLyricOffset != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("歌词调校", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.10f))
-                                    .clickable {
-                                        haptics.tap()
-                                        showLyricTools = false
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.Close, "关闭", Modifier.size(18.dp), tint = Color.White)
-                            }
-                        }
-
-                        if (onAdjustLyricOffset != null) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("歌词同步微调", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                                    Text(
-                                        offsetLabel,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset - 500) },
-                                        modifier = Modifier.weight(1f).height(40.dp),
-                                        shape = RoundedCornerShape(20.dp),
-                                        contentPadding = PaddingValues(horizontal = 6.dp),
-                                    ) {
-                                        Text("减慢 -0.5s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { haptics.tap(); onAdjustLyricOffset(0) },
-                                        modifier = Modifier.height(40.dp),
-                                        shape = RoundedCornerShape(20.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp),
-                                    ) {
-                                        Text("归零", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset + 500) },
-                                        modifier = Modifier.weight(1f).height(40.dp),
-                                        shape = RoundedCornerShape(20.dp),
-                                        contentPadding = PaddingValues(horizontal = 6.dp),
-                                    ) {
-                                        Text("加快 +0.5s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (onToggleTranslation != null) {
-                            ToggleRow(
-                                title = "显示双语翻译",
-                                subtitle = "外语歌词下方同步展示中文译文",
-                                checked = currentCustomization.showTranslation,
-                                click = { haptics.tap(); onToggleTranslation() },
+                            Text("歌词同步微调", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(
+                                offsetLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
-                        if (onToggleRomanization != null) {
-                            ToggleRow(
-                                title = "显示罗马音译",
-                                subtitle = "日韩等外语歌词显示拼音/罗马音",
-                                checked = currentCustomization.showRomanization,
-                                click = { haptics.tap(); onToggleRomanization() },
-                            )
-                        }
-
-                        FilledTonalButton(
-                            onClick = { haptics.tap(); showLyricTools = false },
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            shape = RoundedCornerShape(21.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("完成", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            FilledTonalButton(
+                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset - 500) },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                            ) {
+                                Text("减慢 -0.5s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = { haptics.tap(); onAdjustLyricOffset(0) },
+                                modifier = Modifier.height(40.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                            ) {
+                                Text("归零", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset + 500) },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                            ) {
+                                Text("加快 +0.5s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
-            } else {
-                // Watch secondary menu: strictly <= 2 columns per row, scrollable WatchList, BackHandler + return button
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF0A0A0E)),
-                ) {
-                    WatchList(compact = true) { spec ->
-                        item { WatchPageHeader("歌词调校", SurfaceTransformation(spec)) }
-                        if (onAdjustLyricOffset != null) {
-                            item {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset - 500) },
-                                        modifier = Modifier.weight(1f).height(40.dp),
-                                        shape = RoundedCornerShape(20.dp),
-                                        contentPadding = PaddingValues(horizontal = 6.dp),
-                                    ) {
-                                        Text("减慢 -0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset + 500) },
-                                        modifier = Modifier.weight(1f).height(40.dp),
-                                        shape = RoundedCornerShape(20.dp),
-                                        contentPadding = PaddingValues(horizontal = 6.dp),
-                                    ) {
-                                        Text("加快 +0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    }
-                                }
-                            }
-                            item {
-                                SurfaceButton(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    click = { haptics.tap(); onAdjustLyricOffset(0) },
-                                ) {
-                                    Icon(Icons.Rounded.RestartAlt, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        "当前 $offsetLabel · 点此归零",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                        if (onToggleTranslation != null) {
-                            item {
-                                ToggleRow(
-                                    title = "显示翻译",
-                                    subtitle = if (currentCustomization.showTranslation) "已开启双语译文" else "已关闭译文",
-                                    checked = currentCustomization.showTranslation,
-                                    click = { haptics.tap(); onToggleTranslation() },
-                                )
-                            }
-                        }
-                        if (onToggleRomanization != null) {
-                            item {
-                                ToggleRow(
-                                    title = "显示音译",
-                                    subtitle = if (currentCustomization.showRomanization) "已开启罗马音" else "已关闭罗马音",
-                                    checked = currentCustomization.showRomanization,
-                                    click = { haptics.tap(); onToggleRomanization() },
-                                )
-                            }
-                        }
-                        item {
-                            SurfaceButton(
-                                modifier = Modifier.fillMaxWidth(),
-                                click = { haptics.tap(); showLyricTools = false },
+
+                if (onToggleTranslation != null) {
+                    ToggleRow(
+                        title = "显示翻译",
+                        subtitle = if (currentCustomization.showTranslation) "已开启双语译文" else "已关闭译文",
+                        checked = currentCustomization.showTranslation,
+                        click = { haptics.tap(); onToggleTranslation() },
+                    )
+                }
+                if (onToggleRomanization != null) {
+                    ToggleRow(
+                        title = "显示音译",
+                        subtitle = if (currentCustomization.showRomanization) "已开启罗马音" else "已关闭罗马音",
+                        checked = currentCustomization.showRomanization,
+                        click = { haptics.tap(); onToggleRomanization() },
+                    )
+                }
+                Text(
+                    "提示：歌词页长按「回到当前」也可快速调出；长按任意歌词行可单句/A-B 区间复读",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 15.sp,
+                )
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f)),
+        ) {
+            WatchList(compact = true) { spec ->
+                item { WatchPageHeader("歌词调校", SurfaceTransformation(spec)) }
+                if (onAdjustLyricOffset != null) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset - 500) },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
                             ) {
-                                Text("返回歌词", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                Text("减慢 -0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset + 500) },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                            ) {
+                                Text("加快 +0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
+                    }
+                    item {
+                        SurfaceButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            click = { haptics.tap(); onAdjustLyricOffset(0) },
+                        ) {
+                            Icon(Icons.Rounded.RestartAlt, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "当前 $offsetLabel · 点此归零",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (onToggleTranslation != null) {
+                    item {
+                        ToggleRow(
+                            title = "显示翻译",
+                            subtitle = if (currentCustomization.showTranslation) "已开启双语译文" else "已关闭译文",
+                            checked = currentCustomization.showTranslation,
+                            click = { haptics.tap(); onToggleTranslation() },
+                        )
+                    }
+                }
+                if (onToggleRomanization != null) {
+                    item {
+                        ToggleRow(
+                            title = "显示音译",
+                            subtitle = if (currentCustomization.showRomanization) "已开启罗马音" else "已关闭罗马音",
+                            checked = currentCustomization.showRomanization,
+                            click = { haptics.tap(); onToggleRomanization() },
+                        )
+                    }
+                }
+                item {
+                    SurfaceButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        click = { haptics.tap(); onDismiss() },
+                    ) {
+                        Text("返回", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -1283,6 +1437,7 @@ private fun AppleInterludeDotsSlot(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AppleLyricRow(
     line: LyricLine,
@@ -1297,6 +1452,8 @@ internal fun AppleLyricRow(
     playing: Boolean = true,
     activeWaveKey: Int = 0,
     hasDuet: Boolean = false,
+    inLoop: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     seek: () -> Unit,
 ) {
     val customization = LocalUiCustomization.current
@@ -1420,8 +1577,23 @@ internal fun AppleLyricRow(
         Modifier
             .fillMaxWidth()
             .padding(start = duetStartPad, end = duetEndPad)
+            .then(
+                if (inLoop) {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                } else Modifier
+            )
             .heightIn(min = if (isBg) 32.dp else 44.dp)
-            .then(if (synced) Modifier.clickable(role = Role.Button, onClick = seek) else Modifier)
+            .then(
+                if (synced) {
+                    Modifier.combinedClickable(
+                        role = Role.Button,
+                        onClick = seek,
+                        onLongClick = onLongPress,
+                    )
+                } else Modifier
+            )
             .padding(
                 horizontal = if (isBg) 6.dp else if (isPhoneBlur && !centered) 2.dp else 4.dp,
                 vertical = if (isBg) 2.dp else 6.dp,

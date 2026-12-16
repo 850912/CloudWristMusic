@@ -230,6 +230,8 @@ internal fun AudioEffectsPage(
     onToggleLoudnessNorm: ((Boolean) -> Unit)? = null,
     smoothFade: Boolean = true,
     onToggleSmoothFade: ((Boolean) -> Unit)? = null,
+    crossfadeSeconds: Int = 0,
+    onSelectCrossfadeSeconds: ((Int) -> Unit)? = null,
     carLyricBroadcast: Boolean = false,
     onToggleCarLyricBroadcast: ((Boolean) -> Unit)? = null,
 ) {
@@ -397,6 +399,70 @@ internal fun AudioEffectsPage(
                     transformation = SurfaceTransformation(spec),
                     click = { onToggleSmoothFade(!smoothFade) },
                 )
+            }
+        }
+        if (onSelectCrossfadeSeconds != null) {
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("切歌淡入淡出", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(
+                                if (crossfadeSeconds <= 0) "已关闭 · 曲目衔接原样播放" else "尾声渐弱 + 新歌渐入（${crossfadeSeconds} 秒）",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            if (crossfadeSeconds <= 0) "关闭" else "${crossfadeSeconds}s",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = if (crossfadeSeconds > 0) 0.14f else 0.06f))
+                                .clickable(enabled = crossfadeSeconds > 0) {
+                                    onSelectCrossfadeSeconds((crossfadeSeconds - 1).coerceAtLeast(0))
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("-1s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = if (crossfadeSeconds < 5) 0.14f else 0.06f))
+                                .clickable(enabled = crossfadeSeconds < 5) {
+                                    onSelectCrossfadeSeconds((crossfadeSeconds + 1).coerceAtMost(5))
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("+1s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                    }
+                }
             }
         }
         if (onToggleCarLyricBroadcast != null) {

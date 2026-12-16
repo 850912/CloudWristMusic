@@ -1,5 +1,7 @@
 package com.cloudwrist.music.data
 
+import android.content.Context
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -285,6 +287,86 @@ object ListeningStatsSync {
                 val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
                 if (code in 200..299) {
                     true to "已无线传输「${track.title}」到手表"
+                } else {
+                    false to "手表接收失败（HTTP $code）"
+                }
+            }
+        } catch (e: Exception) {
+            false to "传输失败：${e.message?.take(40) ?: "请确认同 Wi-Fi 且手表已打开云腕音乐"}"
+        }
+    }
+
+    /**
+     * Transfers any local Song (via filePath or ContentResolver Uri) from Phone to Watch over Wi-Fi LAN TCP.
+     */
+    internal suspend fun sendLocalSongToHost(
+        context: Context,
+        hostInput: String,
+        song: Song,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val (host, port) = parseHostPort(hostInput) ?: return@withContext (false to "未找到手表 IP，请先在同步页输入或等待发现")
+        val bytes: ByteArray?
+        val ext: String
+        val directFile = song.filePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        if (directFile != null) {
+            if (directFile.length() > MAX_AUDIO_BYTES) return@withContext (false to "「${song.title}」超过 64MB 限制")
+            bytes = runCatching { directFile.readBytes() }.getOrNull()
+            ext = directFile.extension.ifBlank { "mp3" }
+        } else {
+            val loaded: ByteArray? = runCatching {
+                context.contentResolver.openInputStream(android.net.Uri.parse(song.contentUri))?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_AUDIO_BYTES) return@use null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull()
+            bytes = loaded
+            val mime = runCatching { context.contentResolver.getType(android.net.Uri.parse(song.contentUri)) }.getOrNull().orEmpty()
+            ext = when {
+                mime.contains("flac", true) -> "flac"
+                mime.contains("mp4", true) || mime.contains("m4a", true) -> "m4a"
+                mime.contains("ogg", true) -> "ogg"
+                mime.contains("wav", true) -> "wav"
+                else -> "mp3"
+            }
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            return@withContext (false to "无法读取「${song.title}」音频文件")
+        }
+        try {
+            val numericId = song.cloudId?.takeIf { it > 0L } ?: kotlin.math.abs(song.id.hashCode().toLong()).coerceAtLeast(1L)
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), 5_000)
+                sock.soTimeout = 25_000
+                val out = BufferedOutputStream(sock.getOutputStream())
+                val reqHeader = "POST /upload-track HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: ${bytes.size}\r\n" +
+                    "X-Track-Id: $numericId\r\n" +
+                    "X-Track-Title: ${encodeHeader(song.title)}\r\n" +
+                    "X-Track-Artist: ${encodeHeader(song.artist)}\r\n" +
+                    "X-Track-Album: ${encodeHeader(song.album)}\r\n" +
+                    "X-Track-Duration: ${song.durationMs}\r\n" +
+                    "X-Track-Ext: $ext\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                out.write(bytes)
+                out.flush()
+
+                val input = BufferedInputStream(sock.getInputStream())
+                val statusLine = readAsciiLine(input).orEmpty()
+                val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                if (code in 200..299) {
+                    true to "已传输「${song.title}」到手表"
                 } else {
                     false to "手表接收失败（HTTP $code）"
                 }

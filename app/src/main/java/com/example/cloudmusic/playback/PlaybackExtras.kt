@@ -95,6 +95,11 @@ internal object PlaybackExtrasHost {
     private val _spatialAudio = MutableStateFlow(false)
     val spatialAudio: StateFlow<Boolean> = _spatialAudio.asStateFlow()
 
+    private val _crossfadeSeconds = MutableStateFlow(0)
+    val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
+
+    fun clampCrossfadeSeconds(seconds: Int): Int = seconds.coerceIn(0, 5)
+
     fun attach(target: MusicService) {
         service = target
     }
@@ -160,6 +165,12 @@ internal object PlaybackExtrasHost {
         service?.applySpatialAudio(enabled)
     }
 
+    fun setCrossfadeSeconds(seconds: Int) {
+        val clamped = clampCrossfadeSeconds(seconds)
+        _crossfadeSeconds.value = clamped
+        service?.applyCrossfadeSeconds(clamped)
+    }
+
     fun updateAvrcpLyric(lyricLine: String) {
         if (_carLyricBroadcast.value) {
             service?.pushAvrcpLyricMetadata(lyricLine)
@@ -185,6 +196,7 @@ internal object PlaybackExtrasHost {
         smoothFade: Boolean = true,
         carLyricBroadcast: Boolean = false,
         spatialAudio: Boolean = false,
+        crossfadeSeconds: Int = 0,
     ) {
         _eqPreset.value = preset
         _playbackSpeed.value = speed
@@ -194,6 +206,7 @@ internal object PlaybackExtrasHost {
         _smoothFade.value = smoothFade
         _carLyricBroadcast.value = carLyricBroadcast
         _spatialAudio.value = spatialAudio
+        _crossfadeSeconds.value = clampCrossfadeSeconds(crossfadeSeconds)
     }
 }
 
@@ -226,6 +239,9 @@ internal class AudioEffectsManager(context: Context) {
     var spatialAudio: Boolean = prefs.getBoolean("spatial_audio", false)
         private set
 
+    var crossfadeSeconds: Int = prefs.getInt("crossfade_seconds", 0).coerceIn(0, 5)
+        private set
+
     fun setBtAutoResume(enabled: Boolean) {
         btAutoResume = enabled
         prefs.edit().putBoolean("bt_auto_resume", enabled).apply()
@@ -251,6 +267,11 @@ internal class AudioEffectsManager(context: Context) {
         spatialAudio = enabled
         prefs.edit().putBoolean("spatial_audio", enabled).apply()
         applySpatialAudioInternal()
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        crossfadeSeconds = seconds.coerceIn(0, 5)
+        prefs.edit().putInt("crossfade_seconds", crossfadeSeconds).apply()
     }
 
     var customBands: List<Float> = (0..4).map { idx ->

@@ -82,6 +82,20 @@ enum class PosterCommentMode(val label: String) {
     CUSTOM("自己写"),
 }
 
+enum class PosterAspectRatio(val label: String, val minCanonical1080Height: Int) {
+    AUTO("自适应", 672),
+    PORTRAIT_3_4("3:4 竖版", 1440),
+    STORY_9_16("9:16 竖屏", 1920),
+}
+
+internal fun resolvePosterCanonical1080Height(
+    contentHeight1080: Int,
+    aspectRatio: PosterAspectRatio,
+): Int {
+    val aligned = (((contentHeight1080 + 12) / 24) * 24).coerceIn(672, 2592)
+    return maxOf(aligned, aspectRatio.minCanonical1080Height).coerceIn(672, 2592)
+}
+
 data class PosterQuote(
     val content: String,
     val attribution: String,
@@ -149,6 +163,8 @@ internal object LyricSharePosterRenderer {
         lines: List<LyricLine>,
         style: PosterBackgroundStyle,
         includeTranslation: Boolean,
+        includeRomanization: Boolean = false,
+        aspectRatio: PosterAspectRatio = PosterAspectRatio.AUTO,
         includeQrCode: Boolean,
         cardShadow: Boolean,
         songShareUrl: String?,
@@ -182,6 +198,13 @@ internal object LyricSharePosterRenderer {
             this.style = Paint.Style.FILL
             letterSpacing = 0.005f
         }
+        val romanPaint = TextPaint(crispFlags).apply {
+            color = if (isLight) AndroidColor.argb(145, 24, 24, 28) else AndroidColor.argb(165, 255, 255, 255)
+            textSize = 27f * scale
+            typeface = harmonyTypeface(context)
+            this.style = Paint.Style.FILL
+            letterSpacing = 0.008f
+        }
 
         val safeLines = lines.ifEmpty {
             listOf(LyricLine(0L, title.ifBlank { "云腕音乐" }))
@@ -193,6 +216,14 @@ internal object LyricSharePosterRenderer {
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(12f * scale, 1.0f)
                 .build()
+            val romanText = if (includeRomanization) line.romanization.trim() else ""
+            val romanLayout = if (romanText.isNotEmpty()) {
+                StaticLayout.Builder
+                    .obtain(romanText, 0, romanText.length, romanPaint, contentWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(4f * scale, 1.0f)
+                    .build()
+            } else null
             val transText = if (includeTranslation) line.translation.trim() else ""
             val transLayout = if (transText.isNotEmpty()) {
                 StaticLayout.Builder
@@ -201,16 +232,19 @@ internal object LyricSharePosterRenderer {
                     .setLineSpacing(6f * scale, 1.0f)
                     .build()
             } else null
-            mainLayout to transLayout
+            Triple(mainLayout, romanLayout, transLayout)
         }
 
         val topGap = 96f * scale
         val coverSize = 148f * scale
         val headerToLyricsGap = 72f * scale
         val lyricsGap = 40f * scale
+        val romanGap = 10f * scale
         val transGap = 14f * scale
-        val lyricsHeight = layouts.sumOf { (main, trans) ->
-            main.height + (trans?.let { it.height + transGap.toInt() } ?: 0)
+        val lyricsHeight = layouts.sumOf { (main, roman, trans) ->
+            main.height +
+                (roman?.let { it.height + romanGap.toInt() } ?: 0) +
+                (trans?.let { it.height + transGap.toInt() } ?: 0)
         }.toFloat() + (layouts.size - 1).coerceAtLeast(0) * lyricsGap
         val commentPaint = TextPaint(crispFlags).apply {
             color = primaryText
@@ -244,9 +278,11 @@ internal object LyricSharePosterRenderer {
         val lyricsToCommentGap = if (commentLayout != null) 46f * scale else 0f
         val lyricsToFooterGap = 80f * scale
         val footerHeight = 168f * scale
-        val rawCanonical1080 = ((topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight) / scale).toInt()
-        val canonical1080 = (((rawCanonical1080 + 12) / 24) * 24).coerceIn(672, 2592)
+        val rawContentPx = topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight
+        val rawCanonical1080 = (rawContentPx / scale).toInt()
+        val canonical1080 = resolvePosterCanonical1080Height(rawCanonical1080, aspectRatio)
         val height = ((canonical1080 * width) / 1080).coerceAtLeast(672)
+        val extraVerticalSpace = (height.toFloat() - rawContentPx).coerceAtLeast(0f)
 
         val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -269,17 +305,23 @@ internal object LyricSharePosterRenderer {
         )
 
         // 4. Lyrics Block (razor-sharp 2K typography)
-        var y = topGap + coverSize + headerToLyricsGap
-        for ((mainLayout, transLayout) in layouts) {
+        var y = topGap + coverSize + headerToLyricsGap + extraVerticalSpace * 0.36f
+        for ((mainLayout, romanLayout, transLayout) in layouts) {
             canvas.save()
             canvas.translate(padH, y)
             mainLayout.draw(canvas)
+            var localDy = mainLayout.height.toFloat()
             y += mainLayout.height
+            if (romanLayout != null) {
+                canvas.translate(0f, localDy + romanGap)
+                romanLayout.draw(canvas)
+                y += romanGap + romanLayout.height
+                localDy = romanLayout.height.toFloat()
+            }
             if (transLayout != null) {
-                y += transGap
-                canvas.translate(0f, mainLayout.height + transGap)
+                canvas.translate(0f, localDy + transGap)
                 transLayout.draw(canvas)
-                y += transLayout.height
+                y += transGap + transLayout.height
             }
             canvas.restore()
             y += lyricsGap
@@ -777,6 +819,11 @@ internal fun LyricSharePosterPage(
         mutableStateOf(PosterBackgroundStyle.entries.firstOrNull { it.name == saved } ?: PosterBackgroundStyle.BLUR_COVER)
     }
     var includeTranslation by remember { mutableStateOf(posterPrefs.getBoolean("include_translation", true)) }
+    var includeRomanization by remember { mutableStateOf(posterPrefs.getBoolean("include_romanization", false)) }
+    var aspectRatio by remember {
+        val saved = posterPrefs.getString("aspect_ratio", PosterAspectRatio.AUTO.name)
+        mutableStateOf(PosterAspectRatio.entries.firstOrNull { it.name == saved } ?: PosterAspectRatio.AUTO)
+    }
     var includeQr by remember { mutableStateOf(posterPrefs.getBoolean("include_qr", true)) }
     var qrFooterFeedbackHint by remember { mutableStateOf(posterPrefs.getBoolean("qr_footer_feedback_hint", true)) }
     var cardShadow by remember { mutableStateOf(posterPrefs.getBoolean("card_shadow", true)) }
@@ -797,13 +844,15 @@ internal fun LyricSharePosterPage(
     var customCommentAuthor by remember { mutableStateOf(posterPrefs.getString("custom_comment_author", "").orEmpty()) }
 
     LaunchedEffect(
-        exportMode, bgStyle, includeTranslation, includeQr, qrFooterFeedbackHint,
+        exportMode, bgStyle, includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint,
         cardShadow, commentMode, customCommentText, customCommentAuthor,
     ) {
         posterPrefs.edit()
             .putString("export_mode", exportMode.name)
             .putString("bg_style", bgStyle.name)
             .putBoolean("include_translation", includeTranslation)
+            .putBoolean("include_romanization", includeRomanization)
+            .putString("aspect_ratio", aspectRatio.name)
             .putBoolean("include_qr", includeQr)
             .putBoolean("qr_footer_feedback_hint", qrFooterFeedbackHint)
             .putBoolean("card_shadow", cardShadow)
@@ -873,7 +922,7 @@ internal fun LyricSharePosterPage(
 
     val previewBitmap by produceState<Bitmap?>(
         initialValue = null,
-        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeQr, qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote,
+        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote,
     ) {
         value = withContext(Dispatchers.Default) {
             LyricSharePosterRenderer.render(
@@ -884,6 +933,8 @@ internal fun LyricSharePosterPage(
                 lines = selectedLines,
                 style = bgStyle,
                 includeTranslation = includeTranslation,
+                includeRomanization = includeRomanization,
+                aspectRatio = aspectRatio,
                 includeQrCode = includeQr,
                 cardShadow = cardShadow,
                 songShareUrl = songShareUrl,
@@ -1011,6 +1062,8 @@ internal fun LyricSharePosterPage(
                                             lines = selectedLines,
                                             style = bgStyle,
                                             includeTranslation = includeTranslation,
+                                            includeRomanization = includeRomanization,
+                                            aspectRatio = aspectRatio,
                                             includeQrCode = includeQr,
                                             cardShadow = cardShadow,
                                             songShareUrl = songShareUrl,
@@ -1049,6 +1102,8 @@ internal fun LyricSharePosterPage(
                                     selectedIndices = selectedIndices,
                                     style = bgStyle,
                                     includeTranslation = includeTranslation,
+                                    includeRomanization = includeRomanization,
+                                    aspectRatio = aspectRatio,
                                     includeQrCode = includeQr,
                                     qrFooterFeedbackHint = qrFooterFeedbackHint,
                                     posterQuote = activeQuote,
@@ -1210,7 +1265,39 @@ internal fun LyricSharePosterPage(
             }
         }
 
-        // Optional toggles (translation, QR code, solid-bg shadow)
+        // Aspect ratio preset selector (Auto / 3:4 / 9:16)
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PosterAspectRatio.entries.forEach { ratio ->
+                    val active = ratio == aspectRatio
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                            )
+                            .clickable { aspectRatio = ratio },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            ratio.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Optional toggles (translation, romanization, QR code, solid-bg shadow)
         item {
             ToggleRow(
                 title = "包含歌词翻译",
@@ -1219,6 +1306,16 @@ internal fun LyricSharePosterPage(
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
                 click = { includeTranslation = !includeTranslation },
+            )
+        }
+        item {
+            ToggleRow(
+                title = "包含歌词音译",
+                subtitle = "有罗马音/音译时同步显示",
+                checked = includeRomanization,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+                click = { includeRomanization = !includeRomanization },
             )
         }
         item {

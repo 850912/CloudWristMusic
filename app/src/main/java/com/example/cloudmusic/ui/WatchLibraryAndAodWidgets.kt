@@ -89,6 +89,15 @@ internal data class LocalSongGroup(
     val songs: List<Song>,
 )
 
+internal fun filterShortLocalSongs(
+    songs: List<Song>,
+    hideShortAudio: Boolean,
+    minDurationMs: Long = 30_000L,
+): List<Song> {
+    if (!hideShortAudio) return songs
+    return songs.filter { it.durationMs <= 0L || it.durationMs >= minDurationMs }
+}
+
 internal fun buildLocalSongGroups(
     songs: List<Song>,
     tab: LocalLibraryGroupTab,
@@ -113,40 +122,107 @@ internal fun LocalLibraryGroupTabRow(
     selectedGroupName: String?,
     onSelectTab: (LocalLibraryGroupTab) -> Unit,
     onClearGroup: () -> Unit,
+    hideShortAudio: Boolean = false,
+    onToggleHideShortAudio: (() -> Unit)? = null,
 ) {
+    val isPhone = LocalIsPhone.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            LocalLibraryGroupTab.entries.forEach { tab ->
-                val active = tab == selectedTab
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (active) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+        if (isPhone) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                LocalLibraryGroupTab.entries.forEach { tab ->
+                    val active = tab == selectedTab
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f),
+                            )
+                            .clickable { onSelectTab(tab) }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tab.label,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            maxLines = 1,
                         )
-                        .clickable { onSelectTab(tab) }
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                        maxLines = 1,
-                    )
+                    }
                 }
+            }
+        } else {
+            // Watch: strict 2x2 grid (<= 2 pills per row) so labels never clip
+            LocalLibraryGroupTab.entries.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    pair.forEach { tab ->
+                        val active = tab == selectedTab
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f),
+                                )
+                                .clickable { onSelectTab(tab) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tab.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (onToggleHideShortAudio != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (hideShortAudio) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f)
+                        else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
+                    )
+                    .clickable(onClick = onToggleHideShortAudio)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (hideShortAudio) "已过滤 30 秒以下短音频" else "过滤 30 秒以下短音频（铃声/语音）",
+                    fontSize = if (isPhone) 12.sp else 10.sp,
+                    fontWeight = if (hideShortAudio) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (hideShortAudio) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (hideShortAudio) "已开" else "关闭",
+                    fontSize = if (isPhone) 11.sp else 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (hideShortAudio) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.55f),
+                )
             }
         }
         if (selectedGroupName != null) {

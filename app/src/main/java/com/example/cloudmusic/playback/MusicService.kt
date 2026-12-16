@@ -361,6 +361,8 @@ class MusicService : MediaSessionService() {
     private var resolveJob: Job? = null
     private var prefetchNextJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var crossfadeMonitorJob: Job? = null
+    private var crossfadeRampJob: Job? = null
     private var sleepStopAtTrackEnd: Boolean = false
     private lateinit var audioEffects: AudioEffectsManager
     private val scrobbleTracker = ScrobbleSessionTracker()
@@ -377,10 +379,15 @@ class MusicService : MediaSessionService() {
         statsRepository = ListeningStatsRepository(this)
         audioEffects = AudioEffectsManager(this)
         PlaybackExtrasHost.syncInitial(
-            audioEffects.currentPreset,
-            audioEffects.currentSpeed,
-            audioEffects.customBands,
-            audioEffects.btAutoResume,
+            preset = audioEffects.currentPreset,
+            speed = audioEffects.currentSpeed,
+            customBands = audioEffects.customBands,
+            btAutoResume = audioEffects.btAutoResume,
+            loudnessNorm = audioEffects.loudnessNorm,
+            smoothFade = audioEffects.smoothFade,
+            carLyricBroadcast = audioEffects.carLyricBroadcast,
+            spatialAudio = audioEffects.spatialAudio,
+            crossfadeSeconds = audioEffects.crossfadeSeconds,
         )
         restoreQueueSnapshotIfNeeded()
         registerBtAutoResumeReceiver()
@@ -407,17 +414,23 @@ class MusicService : MediaSessionService() {
                 scrobbleTracker.onIsPlayingChanged(isPlaying)
                 appStatsTracker.onIsPlayingChanged(isPlaying)
                 publishWidgetSnapshot(player)
-                if (isPlaying && audioEffects.smoothFade && sleepTimerJob?.isActive != true) {
-                    serviceScope.launch {
-                        val steps = 8
-                        for (i in 1..steps) {
-                            if (!player.isPlaying) break
-                            player.volume = (i.toFloat() / steps.toFloat()).coerceIn(0.12f, 1f)
-                            delay(30L)
+                if (isPlaying) {
+                    startCrossfadeMonitorIfNeeded(player)
+                    if (audioEffects.smoothFade && sleepTimerJob?.isActive != true && crossfadeRampJob?.isActive != true) {
+                        crossfadeRampJob?.cancel()
+                        crossfadeRampJob = serviceScope.launch {
+                            val steps = 8
+                            for (i in 1..steps) {
+                                if (!player.isPlaying) break
+                                player.volume = (i.toFloat() / steps.toFloat()).coerceIn(0.12f, 1f)
+                                delay(30L)
+                            }
+                            if (sleepTimerJob?.isActive != true) player.volume = 1f
                         }
-                        if (sleepTimerJob?.isActive != true) player.volume = 1f
                     }
-                } else if (!isPlaying) {
+                } else {
+                    crossfadeMonitorJob?.cancel()
+                    crossfadeRampJob?.cancel()
                     saveQueueSnapshot()
                 }
             }
@@ -462,6 +475,22 @@ class MusicService : MediaSessionService() {
                     sleepStopAtTrackEnd = false
                     PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
                     player.pause()
+                }
+                val cfSec = audioEffects.crossfadeSeconds
+                if (cfSec > 0 && player.isPlaying && sleepTimerJob?.isActive != true) {
+                    crossfadeRampJob?.cancel()
+                    crossfadeRampJob = serviceScope.launch {
+                        val totalMs = (cfSec * 1000L).coerceIn(500L, 4_000L)
+                        val steps = 16
+                        val stepDelay = (totalMs / steps).coerceAtLeast(30L)
+                        for (i in 1..steps) {
+                            if (!player.isPlaying) break
+                            val frac = i.toFloat() / steps.toFloat()
+                            player.volume = (0.08f + 0.92f * frac).coerceIn(0.08f, 1f)
+                            delay(stepDelay)
+                        }
+                        if (sleepTimerJob?.isActive != true) player.volume = 1f
+                    }
                 }
                 val songId = extractCloudSongId(mediaItem)
                 val dur = player.duration.coerceAtLeast(0L)
@@ -816,6 +845,42 @@ class MusicService : MediaSessionService() {
 
     internal fun applySmoothFade(enabled: Boolean) {
         audioEffects.setSmoothFade(enabled)
+    }
+
+    internal fun applyCrossfadeSeconds(seconds: Int) {
+        audioEffects.setCrossfadeSeconds(seconds)
+        val player = exoPlayer ?: return
+        if (seconds <= 0) {
+            crossfadeMonitorJob?.cancel()
+            crossfadeRampJob?.cancel()
+            if (sleepTimerJob?.isActive != true) player.volume = 1f
+        } else if (player.isPlaying) {
+            startCrossfadeMonitorIfNeeded(player)
+        }
+    }
+
+    private fun startCrossfadeMonitorIfNeeded(player: ExoPlayer) {
+        crossfadeMonitorJob?.cancel()
+        if (audioEffects.crossfadeSeconds <= 0) return
+        crossfadeMonitorJob = serviceScope.launch {
+            while (player.isPlaying && audioEffects.crossfadeSeconds > 0) {
+                val dur = player.duration
+                val pos = player.currentPosition
+                val cfMs = audioEffects.crossfadeSeconds * 1000L
+                if (dur > cfMs + 4_000L && pos > 0L && sleepTimerJob?.isActive != true && crossfadeRampJob?.isActive != true) {
+                    val remaining = dur - pos
+                    if (remaining in 120L..cfMs) {
+                        val frac = (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+                        player.volume = (0.08f + 0.92f * frac).coerceIn(0.08f, 1f)
+                        delay(120L)
+                        continue
+                    } else if (player.volume < 0.99f && remaining > cfMs) {
+                        player.volume = 1f
+                    }
+                }
+                delay(450L)
+            }
+        }
     }
 
     internal fun applyCarLyricBroadcast(enabled: Boolean) {
@@ -1194,6 +1259,8 @@ class MusicService : MediaSessionService() {
         ExternalPlaybackHost.detach(this)
         PlaybackExtrasHost.detach(this)
         sleepTimerJob?.cancel()
+        crossfadeMonitorJob?.cancel()
+        crossfadeRampJob?.cancel()
         heartbeatAppendJob?.cancel()
         resolveJob?.cancel()
         prefetchNextJob?.cancel()

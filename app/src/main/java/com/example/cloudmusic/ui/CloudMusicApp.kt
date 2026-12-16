@@ -166,7 +166,7 @@ import kotlin.math.sin
 private enum class BackdropMode(val title: String, val subtitle: String) {
     PLAIN("纯色", "最低功耗"), BLUR("封面模糊", "柔和沉浸"), FLUID("流体背景", "动态色场")
 }
-private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER }
+private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, LYRIC_TUNING, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER }
 private enum class SettingsSection(val title: String, val icon: ImageVector) {
     APPEARANCE("外观与动效", Icons.Rounded.Palette),
     LYRICS("歌词显示", Icons.Rounded.Lyrics),
@@ -416,6 +416,11 @@ fun CloudMusicApp(
     val btAutoResume by PlaybackExtrasHost.btAutoResume.collectAsStateWithLifecycle()
     val loudnessNorm by PlaybackExtrasHost.loudnessNorm.collectAsStateWithLifecycle()
     val smoothFade by PlaybackExtrasHost.smoothFade.collectAsStateWithLifecycle()
+    val crossfadeSeconds by PlaybackExtrasHost.crossfadeSeconds.collectAsStateWithLifecycle()
+    val isPhoneInit = LocalIsPhone.current
+    LaunchedEffect(isPhoneInit) {
+        if (isPhoneInit) com.cloudwrist.music.playback.FloatingLyricsOverlay.init(context)
+    }
     val carLyricBroadcast by PlaybackExtrasHost.carLyricBroadcast.collectAsStateWithLifecycle()
     val customEqBands by playerConnection.customEqBands.collectAsStateWithLifecycle()
     val playbackSpeed by playerConnection.playbackSpeed.collectAsStateWithLifecycle()
@@ -1301,7 +1306,7 @@ fun CloudMusicApp(
 
                         composable("stats") {
                             DestinationScreen(BackdropSurface.LIST) {
-                                ListeningStatsPage(repository = listeningStats, favoritesRepository = unifiedFavorites)
+                                ListeningStatsPage(repository = listeningStats, favoritesRepository = unifiedFavorites, localSongs = songs)
                             }
                         }
 
@@ -1515,6 +1520,7 @@ fun CloudMusicApp(
                             }
                             playerOverlay in setOf(
                                 PlayerOverlay.LYRIC_SOURCE,
+                                PlayerOverlay.LYRIC_TUNING,
                                 PlayerOverlay.SLEEP_TIMER,
                                 PlayerOverlay.QUEUE,
                                 PlayerOverlay.AUDIO_EFFECTS,
@@ -1536,6 +1542,7 @@ fun CloudMusicApp(
                         val isSubOverlay = (playerOverlay == PlayerOverlay.PROGRESS && progressFromOptions) ||
                             playerOverlay in setOf(
                                 PlayerOverlay.LYRIC_SOURCE,
+                                PlayerOverlay.LYRIC_TUNING,
                                 PlayerOverlay.SLEEP_TIMER,
                                 PlayerOverlay.QUEUE,
                                 PlayerOverlay.AUDIO_EFFECTS,
@@ -1613,7 +1620,9 @@ fun CloudMusicApp(
                                                 hasWordSynced = currentHasWordSynced,
                                                 lyricLoading = lyric.second,
                                                 lyricSourceLabel = effectiveLyric?.source?.label,
+                                                lyricOffsetMs = songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000),
                                                 onOpenLyricSource = { playerOverlay = PlayerOverlay.LYRIC_SOURCE },
+                                                onOpenLyricTuning = { playerOverlay = PlayerOverlay.LYRIC_TUNING },
                                                 onForceRefreshCover = if (isPhone) forceRefreshPhoneCovers else null,
                                                 isUnifiedFavorite = isCurrentUnifiedFavorite,
                                                 onToggleUnifiedFavorite = if (currentFavCandidate != null) {
@@ -1859,6 +1868,31 @@ fun CloudMusicApp(
                                                 },
                                             )
                                         }
+                                        PlayerOverlay.LYRIC_TUNING -> {
+                                            val songKey = "${title}_${artist}"
+                                            val activeOffset = remember(songKey, songLyricOffsetNonce, lyricOffset) {
+                                                songLyricOffsetPrefs.getInt(songKey, lyricOffset).coerceIn(-10_000, 10_000)
+                                            }
+                                            LyricTuningOverlay(
+                                                lyricOffset = activeOffset,
+                                                onAdjustLyricOffset = { nextOffset ->
+                                                    val clamped = nextOffset.coerceIn(-10_000, 10_000)
+                                                    songLyricOffsetPrefs.edit().putInt(songKey, clamped).apply()
+                                                    songLyricOffsetNonce++
+                                                },
+                                                onToggleTranslation = {
+                                                    val next = customization.copy(showTranslation = !customization.showTranslation)
+                                                    customization = next
+                                                    next.save(preferences)
+                                                },
+                                                onToggleRomanization = {
+                                                    val next = customization.copy(showRomanization = !customization.showRomanization)
+                                                    customization = next
+                                                    next.save(preferences)
+                                                },
+                                                onDismiss = { playerOverlay = PlayerOverlay.PLAYBACK_OPTIONS },
+                                            )
+                                        }
                                         PlayerOverlay.AUDIO_EFFECTS -> {
                                             AudioEffectsPage(
                                                 currentPreset = eqPreset,
@@ -1884,6 +1918,10 @@ fun CloudMusicApp(
                                                 smoothFade = smoothFade,
                                                 onToggleSmoothFade = { enabled ->
                                                     PlaybackExtrasHost.setSmoothFade(enabled)
+                                                },
+                                                crossfadeSeconds = crossfadeSeconds,
+                                                onSelectCrossfadeSeconds = { sec ->
+                                                    PlaybackExtrasHost.setCrossfadeSeconds(sec)
                                                 },
                                                 carLyricBroadcast = carLyricBroadcast,
                                                 onToggleCarLyricBroadcast = { enabled ->
@@ -3154,7 +3192,9 @@ private fun PlaybackOptionsPage(
     hasWordSynced: Boolean = false,
     lyricLoading: Boolean = false,
     lyricSourceLabel: String? = null,
+    lyricOffsetMs: Int = 0,
     onOpenLyricSource: () -> Unit = {},
+    onOpenLyricTuning: (() -> Unit)? = null,
     onForceRefreshCover: (() -> Unit)? = null,
     onToggleWordSynced: () -> Unit = {},
     downloadStatus: DownloadStatus? = null,
@@ -3322,6 +3362,19 @@ private fun PlaybackOptionsPage(
                     title = "歌曲热评",
                     subtitle = "查看网易云热门评论",
                     click = onOpenComments,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        }
+        if (onOpenLyricTuning != null) {
+            item {
+                val offsetTag = if (lyricOffsetMs == 0) "原速" else "%+.1fs".format(lyricOffsetMs / 1000f)
+                MenuRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "歌词调校",
+                    subtitle = "当前 $offsetTag · 同步快慢 / 翻译 / 音译",
+                    click = onOpenLyricTuning,
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 )
@@ -4444,10 +4497,14 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
         }
     }
     LaunchedEffect(cloud, remote.source) { if (cloud) CloudSessionBridge.refresh(androidContext) }
-    val filtered = remember(songs, query) { songs.filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) } }
+    val libPrefs = remember(androidContext) { androidContext.getSharedPreferences("local_library_prefs", Context.MODE_PRIVATE) }
+    var hideShortAudio by remember { mutableStateOf(libPrefs.getBoolean("hide_short_audio", false)) }
+    val visibleLocalSongs = remember(songs, hideShortAudio) { filterShortLocalSongs(songs, hideShortAudio) }
+    val filtered = remember(visibleLocalSongs, query) { visibleLocalSongs.filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) } }
     var groupTab by rememberSaveable { mutableStateOf(LocalLibraryGroupTab.ALL) }
     var selectedGroupName by rememberSaveable { mutableStateOf<String?>(null) }
-    val localGroups = remember(songs, groupTab) { buildLocalSongGroups(songs, groupTab) }
+    BackHandler(enabled = !cloud && selectedGroupName != null) { selectedGroupName = null }
+    val localGroups = remember(visibleLocalSongs, groupTab) { buildLocalSongGroups(visibleLocalSongs, groupTab) }
     val groupedFiltered = remember(filtered, groupTab, selectedGroupName, localGroups) {
         if (groupTab == LocalLibraryGroupTab.ALL || selectedGroupName == null) filtered
         else localGroups.firstOrNull { it.title == selectedGroupName }?.songs ?: filtered
@@ -4901,6 +4958,12 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                                 selectedGroupName = null
                             },
                             onClearGroup = { selectedGroupName = null },
+                            hideShortAudio = hideShortAudio,
+                            onToggleHideShortAudio = {
+                                val nextVal = !hideShortAudio
+                                hideShortAudio = nextVal
+                                libPrefs.edit().putBoolean("hide_short_audio", nextVal).apply()
+                            },
                         )
                     }
                 }
@@ -6003,6 +6066,40 @@ private fun SettingsSectionPage(
                 item {
                     ToggleRow("繁体转简体", "繁体歌词默认显示为简体中文", lyricSimplify,
                         modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { setLyricSimplify(!lyricSimplify) }
+                }
+                if (isPhone) {
+                    item {
+                        val ctx = LocalContext.current
+                        val floatingOn by com.cloudwrist.music.playback.FloatingLyricsOverlay.enabled.collectAsStateWithLifecycle()
+                        ToggleRow(
+                            title = "桌面悬浮歌词",
+                            subtitle = if (floatingOn) "已开启 · 可拖动位置，切换后台持续显示" else "在其他应用上方悬浮显示单句/双语歌词",
+                            checked = floatingOn,
+                            modifier = Modifier.transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            val ok = com.cloudwrist.music.playback.FloatingLyricsOverlay.setEnabled(ctx, !floatingOn)
+                            if (!ok) {
+                                Toast.makeText(ctx, "请先授予「悬浮窗」权限后再次开启", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                    item {
+                        val ctx = LocalContext.current
+                        val floatingOn by com.cloudwrist.music.playback.FloatingLyricsOverlay.enabled.collectAsStateWithLifecycle()
+                        val floatingLocked by com.cloudwrist.music.playback.FloatingLyricsOverlay.locked.collectAsStateWithLifecycle()
+                        if (floatingOn) {
+                            ToggleRow(
+                                title = "锁定悬浮歌词（点击穿透）",
+                                subtitle = if (floatingLocked) "已锁定 · 防止误触，点此解锁可拖动" else "未锁定 · 可拖动悬浮条或点右侧「锁」锁定",
+                                checked = floatingLocked,
+                                modifier = Modifier.transformedHeight(this, spec),
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                com.cloudwrist.music.playback.FloatingLyricsOverlay.setLocked(ctx, !floatingLocked)
+                            }
+                        }
+                    }
                 }
                 item {
                     ToggleRow("歌词模糊", "柔化非当前句，可在下方自主调节深浅", lyricBlur,

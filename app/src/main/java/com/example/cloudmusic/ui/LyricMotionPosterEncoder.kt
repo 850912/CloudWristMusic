@@ -187,6 +187,8 @@ internal object LyricMotionPosterEncoder {
         selectedIndices: Set<Int>,
         style: PosterBackgroundStyle,
         includeTranslation: Boolean,
+        includeRomanization: Boolean = false,
+        aspectRatio: PosterAspectRatio = PosterAspectRatio.AUTO,
         includeQrCode: Boolean,
         qrFooterFeedbackHint: Boolean = true,
         posterQuote: PosterQuote? = null,
@@ -291,7 +293,17 @@ internal object LyricMotionPosterEncoder {
                 } else emptyList()
                 val mainH = mainLayout.height.toFloat()
 
-                val transText = if (includeTranslation) line.translation.trim() else ""
+                val subLines = buildList {
+                    if (includeRomanization) {
+                        val r = line.romanization.trim()
+                        if (r.isNotEmpty()) add(r)
+                    }
+                    if (includeTranslation) {
+                        val t = line.translation.trim()
+                        if (t.isNotEmpty()) add(t)
+                    }
+                }
+                val transText = subLines.joinToString("\n")
                 val transLayout = if (transText.isNotEmpty()) {
                     StaticLayout.Builder
                         .obtain(transText, 0, transText.length, transPaint, contentWidth)
@@ -324,11 +336,16 @@ internal object LyricMotionPosterEncoder {
             )
             val quoteTopY = if (measuredQuote != null) cursorY + measuredQuote.gapBefore else cursorY
             val afterQuoteY = if (measuredQuote != null) quoteTopY + measuredQuote.blockHeight else cursorY
-            val rawStaticHeight = ((afterQuoteY + lyricsToFooterGap + footerHeight) / scale).toInt()
-            val canonicalStaticHeight = (((rawStaticHeight + 12) / 24) * 24).coerceIn(672, 2592)
+            val rawContentPx = afterQuoteY + lyricsToFooterGap + footerHeight
+            val rawStaticHeight = (rawContentPx / scale).toInt()
+            val canonicalStaticHeight = resolvePosterCanonical1080Height(rawStaticHeight, aspectRatio)
             val scaledH = ((canonicalStaticHeight * targetWidth) / 1080).coerceAtLeast(640)
             val targetHeight = (((scaledH + 8) / 16) * 16).coerceAtLeast(640)
-            return WidthLayout(targetHeight, blocks, lyricPaint, transPaint, measuredQuote, quoteTopY)
+            val extraShiftY = (targetHeight.toFloat() - rawContentPx).coerceAtLeast(0f) * 0.36f
+            val shiftedBlocks = if (extraShiftY > 1f) {
+                blocks.map { it.copy(yTop = it.yTop + extraShiftY) }
+            } else blocks
+            return WidthLayout(targetHeight, shiftedBlocks, lyricPaint, transPaint, measuredQuote, quoteTopY + extraShiftY)
         }
 
         // 3. Query device H.264 encoder capabilities so tall posters NEVER silently plunge to 720p!
