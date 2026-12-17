@@ -369,6 +369,9 @@ internal object ExternalPlaybackHost {
     }
 
     fun clearError() { _error.value = null }
+    fun switchQuality(quality: NetEaseQuality) {
+        service?.switchCurrentTrackQuality(quality)
+    }
     internal fun updateLoading(track: ExternalTrack?) { _loadingTrack.value = track }
     internal fun updateCurrent(track: ExternalTrack?) { _currentTrack.value = track }
     internal fun updateError(message: String?) { _error.value = message }
@@ -1276,6 +1279,21 @@ class MusicService : MediaSessionService() {
         }
         resolveAndPlayCurrentExternal()
         return true
+    }
+
+    internal fun switchCurrentTrackQuality(quality: NetEaseQuality) {
+        netEaseRepository.setQuality(quality)
+        val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val currentNe = netEaseQueue.getOrNull(netEaseIndex)
+        if (currentNe != null) {
+            netEaseRepository.invalidateTrackUrl(currentNe.id)
+            resolveAndPlayCurrent(seekToMs = resumePos)
+            return
+        }
+        val currentExt = externalQueue.getOrNull(externalIndex)
+        if (currentExt != null) {
+            resolveAndPlayCurrentExternal(seekToMs = resumePos)
+        }
     }
 
     private fun resolveAndPlayCurrentExternal(seekToMs: Long = 0L) {

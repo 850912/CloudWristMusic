@@ -170,7 +170,7 @@ import kotlin.math.sin
 private enum class BackdropMode(val title: String, val subtitle: String) {
     PLAIN("纯色", "最低功耗"), BLUR("封面模糊", "柔和沉浸"), FLUID("流体背景", "动态色场")
 }
-private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, LYRIC_TUNING, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER }
+private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, LYRIC_TUNING, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER, QUALITY_PICKER }
 private enum class SettingsSection(val title: String, val icon: ImageVector) {
     APPEARANCE("外观与动效", Icons.Rounded.Palette),
     LYRICS("歌词显示", Icons.Rounded.Lyrics),
@@ -871,6 +871,7 @@ fun CloudMusicApp(
                                 musicVolume, currentRoute == "home" && playerOverlay == PlayerOverlay.NONE,
                                 local.connected && local.mediaId != null && local.durationMs > 0,
                                 { playerOverlay = PlayerOverlay.PLAYBACK_OPTIONS },
+                                openQualityPicker = if (!isRemote && (currentNetEaseTrack != null || currentExternalTrack != null)) ({ playerOverlay = PlayerOverlay.QUALITY_PICKER }) else null,
                                 onToggleSource = { libraryNetEaseMode = !libraryNetEaseMode },
                                 onRetryLyrics = { lyricRetryNonce++ },
                                 onAdjustSongLyricOffset = { nextOffset ->
@@ -1531,6 +1532,7 @@ fun CloudMusicApp(
                                 PlayerOverlay.COMMENTS,
                                 PlayerOverlay.LYRIC_POSTER,
                                 PlayerOverlay.EARBUD_CONTROLLER,
+                                PlayerOverlay.QUALITY_PICKER,
                             ) -> PlayerOverlay.PLAYBACK_OPTIONS
                             else -> PlayerOverlay.NONE
                         }
@@ -1553,6 +1555,7 @@ fun CloudMusicApp(
                                 PlayerOverlay.COMMENTS,
                                 PlayerOverlay.LYRIC_POSTER,
                                 PlayerOverlay.EARBUD_CONTROLLER,
+                                PlayerOverlay.QUALITY_PICKER,
                             )
                         val overlaySwipe = rememberSwipeToDismissBoxState()
                         LaunchedEffect(overlaySwipe.currentValue) {
@@ -1657,6 +1660,16 @@ fun CloudMusicApp(
                                                             ).show()
                                                         }
                                                     }
+                                                } else null,
+                                                qualityLabel = when (NetEasePlaybackHost.audioBadge.value) {
+                                                    AudioQualityBadge.DOLBY_ATMOS -> "杜比全景声"
+                                                    AudioQualityBadge.LOSSLESS -> "无损"
+                                                    AudioQualityBadge.EXHIGH -> "极高"
+                                                    AudioQualityBadge.STANDARD -> "标准"
+                                                    else -> netEaseDirect.quality.value.label
+                                                },
+                                                onOpenQualityPicker = if (!isRemote && (activeDirect != null || currentExternalTrack != null)) {
+                                                    { playerOverlay = PlayerOverlay.QUALITY_PICKER }
                                                 } else null,
                                                 sleepTimerLabel = sleepTimerState.summaryLabel(),
                                                 sleepTimerActive = sleepTimerState.active,
@@ -1823,7 +1836,24 @@ fun CloudMusicApp(
                                                 },
                                             )
                                         }
-                                        PlayerOverlay.SLEEP_TIMER -> {
+                                        PlayerOverlay.QUALITY_PICKER -> {
+                                            val activeDirect = if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack else null
+                                            val activeExt = if (!isRemote) currentExternalTrack else null
+                                            TrackQualityPickerPage(
+                                                trackTitle = title,
+                                                netEaseTrack = activeDirect,
+                                                externalTrack = activeExt,
+                                                netEaseRepository = netEaseDirect,
+                                                externalRepository = externalMusic,
+                                                includeDolby = isPhone,
+                                                onSelectQuality = { opt ->
+                                                    playerConnection.switchTrackQuality(opt.quality)
+                                                    Toast.makeText(context, "正在切换至 ${opt.label}…", Toast.LENGTH_SHORT).show()
+                                                    playerOverlay = PlayerOverlay.NONE
+                                                },
+                                            )
+                                        }
+                                                                                PlayerOverlay.SLEEP_TIMER -> {
                                             SleepTimerPage(
                                                 state = sleepTimerState,
                                                 onSetMinutes = { mins ->
@@ -2506,7 +2536,7 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
                        toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
                        openVolume: () -> Unit, openProgress: () -> Unit, openOptions: () -> Unit, inputActive: Boolean,
                        sourceBadge: String? = null, playbackError: String? = null, onDismissError: () -> Unit = {},
-                       seek: (Long) -> Unit = {}, canSeek: Boolean = false, artworkKey: String = "") {
+                       seek: (Long) -> Unit = {}, canSeek: Boolean = false, artworkKey: String = "", openQualityPicker: (() -> Unit)? = null) {
     LaunchedEffect(playbackError) {
         if (!playbackError.isNullOrBlank()) {
             delay(4_000)
@@ -2560,6 +2590,7 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
             trackDirection = trackDirection,
             lastDirActionMs = lastDirActionMs,
             artworkKey = artworkKey,
+            openQualityPicker = openQualityPicker,
         )
         return
     }
@@ -2734,6 +2765,7 @@ private fun PhonePlayerPage(
     trackDirection: Int,
     lastDirActionMs: Long,
     artworkKey: String,
+    openQualityPicker: (() -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
     val customization = LocalUiCustomization.current
@@ -2885,6 +2917,7 @@ private fun PhonePlayerPage(
                 canSeek = canSeek,
                 onSeek = seek,
                 audioBadge = audioBadge,
+                onClickQualityBadge = openQualityPicker,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             )
 
@@ -2965,6 +2998,7 @@ private fun PhoneSeekBar(
     canSeek: Boolean,
     onSeek: (Long) -> Unit,
     audioBadge: AudioQualityBadge = AudioQualityBadge.NONE,
+    onClickQualityBadge: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberWatchHaptics()
@@ -3056,33 +3090,47 @@ private fun PhoneSeekBar(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 5.dp),
         ) {
-            Text(clock(displayMs), fontSize = 11.sp, fontWeight = if (isInteracting) FontWeight.SemiBold else FontWeight.Medium, color = timeColor)
-            when (audioBadge) {
-                AudioQualityBadge.DOLBY_ATMOS -> AppleMusicDolbyAtmosBadge()
-                AudioQualityBadge.LOSSLESS -> AppleMusicLosslessBadge()
-                else -> Unit
+            Text(
+                clock(displayMs),
+                fontSize = 11.sp,
+                fontWeight = if (isInteracting) FontWeight.SemiBold else FontWeight.Medium,
+                color = timeColor,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Box(modifier = Modifier.align(Alignment.Center)) {
+                when (audioBadge) {
+                    AudioQualityBadge.DOLBY_ATMOS -> AppleMusicDolbyAtmosBadge(onClick = onClickQualityBadge)
+                    AudioQualityBadge.LOSSLESS -> AppleMusicLosslessBadge(onClick = onClickQualityBadge)
+                    AudioQualityBadge.EXHIGH -> if (onClickQualityBadge != null) AppleMusicQualityPill("极高", onClick = onClickQualityBadge)
+                    AudioQualityBadge.STANDARD -> if (onClickQualityBadge != null) AppleMusicQualityPill("标准", onClick = onClickQualityBadge)
+                    else -> Unit
+                }
             }
             Text(
                 if (safeDuration > 0L) "-${clock(remainingMs)}" else "--:--",
                 fontSize = 11.sp,
                 fontWeight = if (isInteracting) FontWeight.SemiBold else FontWeight.Medium,
                 color = timeColor,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
     }
 }
 
 @Composable
-private fun AppleMusicDolbyAtmosBadge() {
+private fun AppleMusicDolbyAtmosBadge(onClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Color.White.copy(alpha = 0.10f))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 7.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -3125,11 +3173,12 @@ private fun AppleMusicDolbyAtmosBadge() {
 }
 
 @Composable
-private fun AppleMusicLosslessBadge() {
+private fun AppleMusicLosslessBadge(onClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Color.White.copy(alpha = 0.10f))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 7.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -3145,6 +3194,26 @@ private fun AppleMusicLosslessBadge() {
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color.White.copy(alpha = 0.84f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AppleMusicQualityPill(label: String, onClick: (() -> Unit)? = null) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.72f),
             maxLines = 1,
         )
     }
@@ -3289,6 +3358,8 @@ private fun PlaybackOptionsPage(
     onToggleUnifiedFavorite: (() -> Unit)? = null,
     isLiked: Boolean = false,
     onToggleLike: (() -> Unit)? = null,
+    qualityLabel: String? = null,
+    onOpenQualityPicker: (() -> Unit)? = null,
     sleepTimerLabel: String = "未开启",
     sleepTimerActive: Boolean = false,
     onOpenSleepTimer: (() -> Unit)? = null,
@@ -3410,10 +3481,22 @@ private fun PlaybackOptionsPage(
                 )
             }
         }
-        val hasPrimaryTools = onOpenSleepTimer != null || onOpenAudioEffects != null ||
+        val hasPrimaryTools = onOpenQualityPicker != null || onOpenSleepTimer != null || onOpenAudioEffects != null ||
             onOpenComments != null || onOpenLyricPoster != null || onEnterAodMode != null
         if (hasPrimaryTools) {
             item { SectionTitle("常用功能") }
+        }
+        if (onOpenQualityPicker != null) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.HighQuality,
+                    title = "切换音质",
+                    subtitle = qualityLabel ?: "探测当前歌曲可用音质",
+                    click = onOpenQualityPicker,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
         }
         if (onOpenSleepTimer != null) {
             item {
@@ -3743,6 +3826,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                      openCloud: () -> Unit, openSettings: () -> Unit, selectedPage: Int,
                      onSelectedPageChange: (Int) -> Unit, openVolume: () -> Unit, openProgress: () -> Unit,
                      volume: MusicVolume, controlsActive: Boolean, canSeek: Boolean, openOptions: () -> Unit,
+                     openQualityPicker: (() -> Unit)? = null,
                      onToggleSource: () -> Unit,
                      onRetryLyrics: () -> Unit = {},
                      onAdjustSongLyricOffset: ((Int) -> Unit)? = null,
@@ -3862,6 +3946,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                             seek = seek,
                             canSeek = canSeek,
                             artworkKey = artworkKey,
+                            openQualityPicker = openQualityPicker,
                         )
                         else -> AppleLyricsPage(
                             title = title,
@@ -6889,6 +6974,134 @@ private fun DownloadQualityPickerPage(
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
+        }
+    }
+}
+
+
+@Composable
+private fun TrackQualityPickerPage(
+    trackTitle: String,
+    netEaseTrack: NetEaseTrack?,
+    externalTrack: ExternalTrack?,
+    netEaseRepository: NetEaseDirectRepository,
+    externalRepository: ExternalMusicRepository,
+    includeDolby: Boolean,
+    onSelectQuality: (com.cloudwrist.music.data.TrackQualityOption) -> Unit,
+) {
+    val activeQuality by netEaseRepository.quality.collectAsStateWithLifecycle()
+    val audioBadge by NetEasePlaybackHost.audioBadge.collectAsStateWithLifecycle()
+    var loading by remember(netEaseTrack?.id, externalTrack?.mediaId) { mutableStateOf(true) }
+    var options by remember(netEaseTrack?.id, externalTrack?.mediaId) {
+        mutableStateOf<List<com.cloudwrist.music.data.TrackQualityOption>>(emptyList())
+    }
+
+    LaunchedEffect(netEaseTrack?.id, externalTrack?.mediaId, includeDolby) {
+        loading = true
+        options = runCatching {
+            when {
+                netEaseTrack != null -> netEaseRepository.fetchAvailableQualities(
+                    songId = netEaseTrack.id,
+                    includeDolby = includeDolby,
+                )
+                externalTrack != null -> externalRepository.fetchAvailableQualities(
+                    track = externalTrack,
+                    includeDolby = includeDolby,
+                    netEaseRepo = netEaseRepository,
+                )
+                else -> emptyList()
+            }
+        }.getOrDefault(emptyList())
+        loading = false
+    }
+
+    val currentEffective = when (audioBadge) {
+        AudioQualityBadge.DOLBY_ATMOS -> com.cloudwrist.music.data.NetEaseQuality.DOLBY
+        AudioQualityBadge.LOSSLESS -> com.cloudwrist.music.data.NetEaseQuality.LOSSLESS
+        AudioQualityBadge.EXHIGH -> com.cloudwrist.music.data.NetEaseQuality.EXHIGH
+        AudioQualityBadge.STANDARD -> com.cloudwrist.music.data.NetEaseQuality.STANDARD
+        else -> activeQuality
+    }
+
+    WatchList { spec ->
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    "选择音质",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                )
+                if (trackTitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        trackTitle,
+                        fontSize = 11.sp,
+                        color = Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (loading) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        strokeWidth = 2.5.dp,
+                    )
+                    Text(
+                        "正在获取当前歌曲可用音质…",
+                        fontSize = 12.sp,
+                        color = Secondary,
+                    )
+                }
+            }
+        } else if (options.isEmpty()) {
+            item {
+                MenuRow(
+                    icon = Icons.Rounded.HighQuality,
+                    title = "暂无可切换音质",
+                    subtitle = "当前音源未返回可选音质列表",
+                    click = {},
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+        } else {
+            item { SectionTitle("当前歌曲可用音质 (${options.size})") }
+            items(options, key = { it.quality.name }) { opt ->
+                val isSelected = opt.quality == currentEffective
+                MenuRow(
+                    icon = when (opt.quality) {
+                        com.cloudwrist.music.data.NetEaseQuality.DOLBY -> Icons.Rounded.SurroundSound
+                        com.cloudwrist.music.data.NetEaseQuality.LOSSLESS -> Icons.Rounded.GraphicEq
+                        else -> Icons.Rounded.HighQuality
+                    },
+                    title = opt.label,
+                    subtitle = buildString {
+                        append(opt.detail.ifBlank { opt.quality.label })
+                        if (isSelected) append(" · 当前播放")
+                    },
+                    click = { onSelectQuality(opt) },
+                    selected = isSelected,
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
         }
     }
 }

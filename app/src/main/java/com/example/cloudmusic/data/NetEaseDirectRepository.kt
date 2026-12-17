@@ -44,6 +44,12 @@ data class ResolvedTrackAudio(
     val isDolbyAtmos: Boolean = false,
 )
 
+data class TrackQualityOption(
+    val quality: NetEaseQuality,
+    val label: String,
+    val detail: String = "",
+)
+
 data class NetEaseAccount(
     val uid: Long,
     val nickname: String,
@@ -1440,6 +1446,67 @@ class NetEaseDirectRepository(context: Context) {
         private val _lastScrobbleStatus = MutableStateFlow("")
         val lastScrobbleStatus: StateFlow<String> = _lastScrobbleStatus.asStateFlow()
 
+        internal fun formatQualityDetail(br: Int, sizeBytes: Long, sampleRate: Int, fallback: String): String {
+            val parts = mutableListOf<String>()
+            if (sampleRate >= 44_100) {
+                val khz = sampleRate / 1000.0
+                val khzStr = if (sampleRate % 1000 == 0) "${sampleRate / 1000} kHz" else String.format(java.util.Locale.US, "%.1f kHz", khz)
+                parts.add(khzStr)
+            } else if (br >= 64_000) {
+                parts.add("${br / 1000} kbps")
+            }
+            if (sizeBytes >= 100_000L) {
+                val mb = sizeBytes / (1024.0 * 1024.0)
+                parts.add(String.format(java.util.Locale.US, "%.1f MB", mb))
+            }
+            return if (parts.isEmpty()) fallback else parts.joinToString(" · ")
+        }
+
+        internal fun buildAvailableQualityOptions(
+            dolby: Triple<Int, Long, Int>?,
+            lossless: Triple<Int, Long, Int>?,
+            exhigh: Triple<Int, Long, Int>?,
+            standard: Triple<Int, Long, Int>?,
+            includeDolby: Boolean = true,
+        ): List<TrackQualityOption> = buildList {
+            if (includeDolby && dolby != null) {
+                add(
+                    TrackQualityOption(
+                        quality = NetEaseQuality.DOLBY,
+                        label = "杜比全景声",
+                        detail = formatQualityDetail(dolby.first, dolby.second, dolby.third, "Dolby Atmos"),
+                    ),
+                )
+            }
+            if (lossless != null) {
+                add(
+                    TrackQualityOption(
+                        quality = NetEaseQuality.LOSSLESS,
+                        label = "无损音质",
+                        detail = formatQualityDetail(lossless.first, lossless.second, lossless.third, "FLAC"),
+                    ),
+                )
+            }
+            if (exhigh != null) {
+                add(
+                    TrackQualityOption(
+                        quality = NetEaseQuality.EXHIGH,
+                        label = "极高音质",
+                        detail = formatQualityDetail(exhigh.first, exhigh.second, exhigh.third, "320 kbps"),
+                    ),
+                )
+            }
+            if (standard != null) {
+                add(
+                    TrackQualityOption(
+                        quality = NetEaseQuality.STANDARD,
+                        label = "标准音质",
+                        detail = formatQualityDetail(standard.first, standard.second, standard.third, "128 kbps"),
+                    ),
+                )
+            }
+        }
+
         internal fun isDolbyAudio(level: String, encodeType: String, url: String = ""): Boolean {
             val l = level.lowercase()
             val e = encodeType.lowercase()
@@ -1668,6 +1735,75 @@ class NetEaseDirectRepository(context: Context) {
     ) {
         if (songId <= 0L) return
         resolveTrackUrl(songId = songId, preferred = preferred)
+    }
+
+    /**
+     * Queries NetEase's official `/api/song/music/detail/get` (with `/weapi/v3/song/detail` fallback)
+     * to discover which audio quality tiers actually exist for [songId], returning ONLY available options.
+     */
+    suspend fun fetchAvailableQualities(
+        songId: Long,
+        includeDolby: Boolean = true,
+    ): List<TrackQualityOption> = withContext(Dispatchers.IO) {
+        if (songId <= 0L) return@withContext emptyList()
+        val detailPayload = JSONObject().put("songId", songId)
+        val detailResp = postEapi(
+            apiPath = "/api/song/music/detail/get",
+            payload = detailPayload,
+            useAuthCookie = !musicU().isNullOrBlank(),
+            mobileProfile = true,
+        )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONObject("data") != null }
+            ?: postEapi(
+                apiPath = "/api/song/music/detail/get",
+                payload = detailPayload,
+                useAuthCookie = !musicU().isNullOrBlank(),
+                mobileProfile = false,
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONObject("data") != null }
+            ?: postWeapi(
+                path = "/weapi/song/music/detail/get",
+                payload = detailPayload,
+                useAuthCookie = !musicU().isNullOrBlank(),
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONObject("data") != null }
+
+        val dataObj = detailResp?.json?.optJSONObject("data")
+        if (dataObj != null) {
+            val parsed = parseAvailableQualitiesFromObj(dataObj, includeDolby)
+            if (parsed.isNotEmpty()) return@withContext parsed
+        }
+
+        // Fallback: `/weapi/v3/song/detail` also includes l / m / h / sq / hr quality descriptors
+        val cArray = JSONArray().put(JSONObject().put("id", songId))
+        val v3Resp = postWeapi(
+            path = "/weapi/v3/song/detail",
+            payload = JSONObject().put("c", cArray.toString()),
+            useAuthCookie = !musicU().isNullOrBlank(),
+        )
+        val songObj = v3Resp?.json?.optJSONArray("songs")?.optJSONObject(0)
+        if (songObj != null) {
+            val parsed = parseAvailableQualitiesFromObj(songObj, includeDolby)
+            if (parsed.isNotEmpty()) return@withContext parsed
+        }
+        emptyList()
+    }
+
+    private fun parseAvailableQualitiesFromObj(
+        obj: JSONObject,
+        includeDolby: Boolean,
+    ): List<TrackQualityOption> {
+        fun readTier(key: String): Triple<Int, Long, Int>? {
+            val t = obj.optJSONObject(key) ?: return null
+            val br = t.optInt("br", 0)
+            val size = t.optLong("size", 0L)
+            val sr = t.optInt("sr", 0)
+            return if (br > 0 || size > 0L) Triple(br, size, sr) else null
+        }
+        return buildAvailableQualityOptions(
+            dolby = readTier("db"),
+            lossless = readTier("hr") ?: readTier("sq") ?: readTier("jm"),
+            exhigh = readTier("h"),
+            standard = readTier("l") ?: readTier("m"),
+            includeDolby = includeDolby,
+        )
     }
 
     suspend fun resolveTrackUrl(

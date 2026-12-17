@@ -330,6 +330,7 @@ class PlayerConnection(context: Context) : Player.Listener {
     fun setEqPreset(preset: EqPreset) = PlaybackExtrasHost.setEqPreset(preset)
     fun setCustomEqBand(bandIndex: Int, gainDb: Float) = PlaybackExtrasHost.setCustomEqBand(bandIndex, gainDb)
     fun setPlaybackSpeed(speed: Float) = PlaybackExtrasHost.setPlaybackSpeed(speed)
+    fun switchTrackQuality(quality: com.cloudwrist.music.data.NetEaseQuality) = ExternalPlaybackHost.switchQuality(quality)
 
     fun playExternal(track: ExternalTrack, queue: List<ExternalTrack>) {
         if (released) return

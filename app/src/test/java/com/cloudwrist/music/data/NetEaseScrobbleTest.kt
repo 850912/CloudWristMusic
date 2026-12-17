@@ -128,6 +128,32 @@ class NetEaseScrobbleTest {
     }
 
     @Test
+    fun buildAvailableQualityOptionsReturnsOnlyPresentTiersAndRespectsDeviceFlag() {
+        val phoneOpts = NetEaseDirectRepository.buildAvailableQualityOptions(
+            dolby = Triple(768_000, 38_000_000L, 48_000),
+            lossless = Triple(999_000, 31_000_000L, 44_100),
+            exhigh = Triple(320_000, 9_500_000L, 0),
+            standard = null,
+            includeDolby = true,
+        )
+        assertEquals(3, phoneOpts.size)
+        assertEquals(NetEaseQuality.DOLBY, phoneOpts[0].quality)
+        assertTrue(phoneOpts[0].detail.contains("48 kHz"))
+        assertEquals(NetEaseQuality.LOSSLESS, phoneOpts[1].quality)
+        assertEquals(NetEaseQuality.EXHIGH, phoneOpts[2].quality)
+
+        val watchOpts = NetEaseDirectRepository.buildAvailableQualityOptions(
+            dolby = Triple(768_000, 38_000_000L, 48_000),
+            lossless = Triple(999_000, 31_000_000L, 44_100),
+            exhigh = Triple(320_000, 9_500_000L, 0),
+            standard = Triple(128_000, 3_800_000L, 0),
+            includeDolby = false,
+        )
+        assertEquals(3, watchOpts.size)
+        assertFalse(watchOpts.any { it.quality == NetEaseQuality.DOLBY })
+    }
+
+    @Test
     fun trackerCountsOnlyPlayingTimeIgnoresShortSkipsAndPreventsDuplicates() {
         var now = 1_000L
         val tracker = ScrobbleSessionTracker { now }

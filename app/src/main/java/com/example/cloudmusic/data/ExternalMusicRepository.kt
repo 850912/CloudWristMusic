@@ -93,6 +93,118 @@ class ExternalMusicRepository {
         }
     }
 
+    /**
+     * Probes available audio qualities for an external track and returns ONLY genuinely
+     * available tiers (filtering out server-side silent downgrades).
+     */
+    suspend fun fetchAvailableQualities(
+        track: ExternalTrack,
+        includeDolby: Boolean = true,
+        netEaseRepo: NetEaseDirectRepository? = null,
+    ): List<TrackQualityOption> = withContext(Dispatchers.IO) {
+        if (track.source == ExternalMusicSource.NETEASE) {
+            val sid = track.id.toLongOrNull() ?: 0L
+            if (sid > 0L && netEaseRepo != null) {
+                val official = runCatching { netEaseRepo.fetchAvailableQualities(sid, includeDolby) }
+                    .getOrDefault(emptyList())
+                if (official.isNotEmpty()) return@withContext official
+            }
+        }
+
+        coroutineScope {
+            val dolbyJob = if (includeDolby) {
+                async {
+                    runCatching {
+                        when (track.source) {
+                            ExternalMusicSource.QQ -> if (!track.urlId.startsWith("joox:")) {
+                                resolveVkeysQqStreamAudio(track.id, NetEaseQuality.DOLBY, dolbyOnly = true)
+                            } else {
+                                resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)
+                            }
+                            ExternalMusicSource.NETEASE -> resolveVkeysNetEaseStreamAudio(track.id, NetEaseQuality.DOLBY, dolbyOnly = true)
+                                ?: resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)
+                            else -> resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)
+                                ?: resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)
+                        }
+                    }.getOrNull()?.takeIf { it.isDolbyAtmos }
+                }
+            } else null
+
+            val losslessJob = async {
+                runCatching {
+                    when (track.source) {
+                        ExternalMusicSource.QQ -> if (track.urlId.startsWith("joox:")) {
+                            resolveGdStudioStreamUrl("joox", track.urlId.removePrefix("joox:"), NetEaseQuality.LOSSLESS)?.let { wrapResolved(it) }
+                        } else {
+                            resolveVkeysQqStreamAudio(track.id, NetEaseQuality.LOSSLESS)
+                        }
+                        ExternalMusicSource.NETEASE -> resolveVkeysNetEaseStreamAudio(track.id, NetEaseQuality.LOSSLESS)
+                        ExternalMusicSource.KUWO -> resolveKuwoStreamUrl(track.id, NetEaseQuality.LOSSLESS)?.let { wrapResolved(it) }
+                        ExternalMusicSource.MIGU -> resolveMiguStreamUrl(track, NetEaseQuality.LOSSLESS)?.let { wrapResolved(it) }
+                        ExternalMusicSource.KUGOU -> resolveKugouStreamUrl(track.id, track.copyrightId, NetEaseQuality.LOSSLESS)?.let { wrapResolved(it) }
+                        ExternalMusicSource.AUTO -> resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, NetEaseQuality.LOSSLESS)
+                    }
+                }.getOrNull()?.takeIf { it.isLossless }
+            }
+
+            val exhighJob = async {
+                runCatching {
+                    resolveStreamAudio(track, NetEaseQuality.EXHIGH)
+                }.getOrNull()
+            }
+
+            val standardJob = async {
+                runCatching {
+                    resolveStreamAudio(track, NetEaseQuality.STANDARD)
+                }.getOrNull()
+            }
+
+            val dolby = dolbyJob?.await()
+            val lossless = losslessJob.await()
+            val exhigh = exhighJob.await()
+            val standard = standardJob.await()
+
+            buildList {
+                if (dolby != null) {
+                    add(
+                        TrackQualityOption(
+                            quality = NetEaseQuality.DOLBY,
+                            label = "杜比全景声",
+                            detail = dolby.qualityLabel.ifBlank { "Dolby Atmos" },
+                        ),
+                    )
+                }
+                if (lossless != null) {
+                    add(
+                        TrackQualityOption(
+                            quality = NetEaseQuality.LOSSLESS,
+                            label = "无损音质",
+                            detail = lossless.qualityLabel.ifBlank { "FLAC 无损" },
+                        ),
+                    )
+                }
+                if (exhigh != null) {
+                    add(
+                        TrackQualityOption(
+                            quality = NetEaseQuality.EXHIGH,
+                            label = "极高音质",
+                            detail = exhigh.qualityLabel.ifBlank { "320 kbps" },
+                        ),
+                    )
+                }
+                if (standard != null) {
+                    add(
+                        TrackQualityOption(
+                            quality = NetEaseQuality.STANDARD,
+                            label = "标准音质",
+                            detail = standard.qualityLabel.ifBlank { "128 kbps" },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun resolveStreamUrl(
         track: ExternalTrack,
         quality: NetEaseQuality = NetEaseQuality.EXHIGH,
