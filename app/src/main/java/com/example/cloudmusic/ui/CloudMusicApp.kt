@@ -124,6 +124,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.Player
 import androidx.navigation.NavType
+import androidx.wear.compose.foundation.LocalSwipeToDismissBackgroundScrimColor
+import androidx.wear.compose.foundation.LocalSwipeToDismissContentScrimColor
 import androidx.wear.compose.foundation.SwipeToDismissValue
 import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
 import androidx.wear.compose.navigation.currentBackStackEntryAsState
@@ -786,6 +788,11 @@ fun CloudMusicApp(
             }
         }
     }
+            val activeBackdropSurface = if (currentRoute == "home" || currentRoute == "cloud_home") {
+                if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST
+            } else {
+                BackdropSurface.LIST
+            }
             @Composable
             fun DestinationScreen(
                 surface: BackdropSurface = BackdropSurface.LIST,
@@ -798,26 +805,22 @@ fun CloudMusicApp(
                     null
                 }
                 CompositionLocalProvider(LocalPhoneBack provides backAction) {
-                    Box(
-                        Modifier.fillMaxSize().drawBehind {
-                            val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
-                            drawRect(base)
-                        },
-                    ) {
-                        Backdrop(backdropImage, surface, sharedAuroraPhase)
+                    Box(Modifier.fillMaxSize()) {
                         content()
                     }
                 }
             }
 
-            // Zero-cost Monet ambient canvas underneath SwipeDismissableNavHost (eliminates pure-black flash
-            // during swipe-to-dismiss transitions while keeping Backdrop inside each destination container!)
+            // Single shared live AGSL/Blur Backdrop behind SwipeDismissableNavHost:
+            // Combined with transparent SwipeToDismiss scrims, the live Backdrop stays 100% visible
+            // at rest AND during every forward/back navigation transition (zero unrendered gaps, zero double shader!)
             Box(
                 Modifier.fillMaxSize().drawBehind {
-                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.18f)
+                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.16f)
                     drawRect(base)
                 },
             ) {
+                Backdrop(backdropImage, activeBackdropSurface, sharedAuroraPhase)
                 val overlayOpen = playerOverlay != PlayerOverlay.NONE
                 val hostScale = animateFloatAsState(
                     targetValue = if (overlayOpen && !reduced) 0.90f else 1f,
@@ -840,6 +843,10 @@ fun CloudMusicApp(
                             scaleY = hostScale.value
                             alpha = hostAlpha.value
                         },
+                    ) {
+                    CompositionLocalProvider(
+                        LocalSwipeToDismissBackgroundScrimColor provides Color.Transparent,
+                        LocalSwipeToDismissContentScrimColor provides Color.Transparent,
                     ) {
                     SwipeDismissableNavHost(
                         navController = navController,
@@ -1517,6 +1524,7 @@ fun CloudMusicApp(
                             }
                         }
 
+                    }
                     }
                     }
                     // Contextual Pop-Up modal overlay for Player controls (Volume / Progress / Playback Options)

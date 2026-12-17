@@ -10,8 +10,8 @@ android {
         applicationId = "com.cloudwrist.music.watchface"
         minSdk = 34
         targetSdk = 36
-        versionCode = 165
-        versionName = "1.1.0.0-beta40"
+        versionCode = 166
+        versionName = "1.1.0.0-beta41"
     }
 
     signingConfigs {
