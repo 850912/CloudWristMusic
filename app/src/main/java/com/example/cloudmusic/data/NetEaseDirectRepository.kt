@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import java.io.IOException
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -22,14 +26,23 @@ import kotlin.coroutines.coroutineContext
 enum class NetEaseQuality(val level: String, val label: String) {
     STANDARD("standard", "标准音质"),
     EXHIGH("exhigh", "极高音质"),
-    LOSSLESS("lossless", "无损 FLAC");
+    LOSSLESS("lossless", "无损 FLAC"),
+    DOLBY("dolby", "杜比全景声");
 
     fun next(): NetEaseQuality = when (this) {
         STANDARD -> EXHIGH
         EXHIGH -> LOSSLESS
-        LOSSLESS -> STANDARD
+        LOSSLESS -> DOLBY
+        DOLBY -> STANDARD
     }
 }
+
+data class ResolvedTrackAudio(
+    val url: String,
+    val level: String = "",
+    val encodeType: String = "",
+    val isDolbyAtmos: Boolean = false,
+)
 
 data class NetEaseAccount(
     val uid: Long,
@@ -115,7 +128,8 @@ data class NetEaseComment(
 )
 
 class NetEaseDirectRepository(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("netease_direct", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("netease_direct", Context.MODE_PRIVATE)
     private val _account = MutableStateFlow(loadSavedAccount())
     val account: StateFlow<NetEaseAccount?> = _account.asStateFlow()
 
@@ -223,6 +237,30 @@ class NetEaseDirectRepository(context: Context) {
     private fun loadSavedQuality(): NetEaseQuality = runCatching {
         NetEaseQuality.valueOf(prefs.getString("quality", NetEaseQuality.EXHIGH.name)!!)
     }.getOrDefault(NetEaseQuality.EXHIGH)
+
+    private val _autoDowngradeOnCellular = MutableStateFlow(prefs.getBoolean("auto_downgrade_cellular", true))
+    val autoDowngradeOnCellular: StateFlow<Boolean> = _autoDowngradeOnCellular.asStateFlow()
+
+    fun setAutoDowngradeOnCellular(enabled: Boolean) {
+        _autoDowngradeOnCellular.value = enabled
+        prefs.edit().putBoolean("auto_downgrade_cellular", enabled).apply()
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun effectiveQuality(preferred: NetEaseQuality = _quality.value): NetEaseQuality {
+        if (_autoDowngradeOnCellular.value && !isOnWifi() &&
+            (preferred == NetEaseQuality.DOLBY || preferred == NetEaseQuality.LOSSLESS)
+        ) {
+            return NetEaseQuality.EXHIGH
+        }
+        return preferred
+    }
 
     fun setQuality(next: NetEaseQuality) {
         _quality.value = next
@@ -1221,7 +1259,11 @@ class NetEaseDirectRepository(context: Context) {
         source: String = "list",
         sendStartPlay: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (songId <= 0L || playedSeconds < 1L || musicU().isNullOrBlank()) return@withContext false
+        if (songId <= 0L || playedSeconds < 1L) return@withContext false
+        if (musicU().isNullOrBlank()) {
+            _lastScrobbleStatus.value = "未登录网易云，跳过上报"
+            return@withContext false
+        }
         val effectiveSourceId = resolveScrobbleSourceId(sourceId)
         if (sendStartPlay) {
             val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
@@ -1245,18 +1287,40 @@ class NetEaseDirectRepository(context: Context) {
             useAuthCookie = true,
             clientLogProfile = true,
         )
-        if (clientLogResp?.json?.optInt("code", -1) == 200) return@withContext true
+        val clCode = clientLogResp?.json?.optInt("code", -1) ?: -1
+        if (clCode == 200) {
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · clientlog 200 (歌单 $effectiveSourceId)"
+            return@withContext true
+        }
         val fallbackEapi = postEapi(
             apiPath = "/api/feedback/weblog",
             payload = JSONObject().put("logs", logsJson),
             useAuthCookie = true,
         )
-        if (fallbackEapi?.json?.optInt("code", -1) == 200) return@withContext true
+        if (fallbackEapi?.json?.optInt("code", -1) == 200) {
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · 回退 EAPI (clientlog=$clCode)"
+            return@withContext true
+        }
         val weapiResp = postWeapi("/weapi/feedback/weblog", JSONObject().put("logs", logsJson), useAuthCookie = true)
-        weapiResp?.json?.optInt("code", -1) == 200
+        val ok = weapiResp?.json?.optInt("code", -1) == 200
+        _lastScrobbleStatus.value = if (ok) "已上报 ${playedSeconds}s · 回退 WEAPI" else "上报失败 (code=$clCode)"
+        ok
     }
 
     companion object {
+        private val _lastScrobbleStatus = MutableStateFlow("")
+        val lastScrobbleStatus: StateFlow<String> = _lastScrobbleStatus.asStateFlow()
+
+        internal fun isDolbyAudio(level: String, encodeType: String, url: String = ""): Boolean {
+            val l = level.lowercase()
+            val e = encodeType.lowercase()
+            val u = url.lowercase()
+            return l == "dolby" || l.contains("atmos") ||
+                e.contains("eac3") || e.contains("ec-3") || e.contains("ec3") ||
+                e.contains("dolby") || e.contains("joc") || e.contains("ac4") || e.contains("ac-4") ||
+                u.contains("dolby") || u.contains("eac3")
+        }
+
         private const val WATCH_USER_AGENT =
             "NeteaseMusic/2.9.105.1776866597(29105);Dalvik/2.1.0 (Linux; U; Android 13; Z9 Build/OPM1.171019.026)"
         private const val WATCH_MCONFIG =
@@ -1382,7 +1446,7 @@ class NetEaseDirectRepository(context: Context) {
             sourceId: Long = 0L,
         ): String {
             val src = sourceId.coerceAtLeast(0L)
-            return """[{"action":"startplay","json":{"id":$songId,"type":"song","source":"list","sourceId":"$src","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+            return """[{"action":"startplay","json":{"id":$songId,"type":"song","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
         }
 
         internal fun buildScrobbleLogsJson(
@@ -1398,7 +1462,7 @@ class NetEaseDirectRepository(context: Context) {
             val src = sourceId.coerceAtLeast(0L)
             val sec = playedSeconds.coerceAtLeast(1L)
             val safeSource = source.ifBlank { "list" }
-            return """[{"action":"play","json":{"download":0,"end":"$end","id":$songId,"sourceId":"$src","time":$sec,"type":"song","wifi":0,"source":"$safeSource","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+            return """[{"action":"play","json":{"type":"song","wifi":0,"download":0,"id":$songId,"time":$sec,"end":"$end","source":"$safeSource","sourceId":"$src","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
         }
 
         /**
@@ -1429,7 +1493,21 @@ class NetEaseDirectRepository(context: Context) {
         }
     }
 
-    private val resolvedUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val resolvedUrlCache = ConcurrentHashMap<String, Pair<ResolvedTrackAudio, Long>>()
+
+    private fun pruneResolvedUrlCache(now: Long) {
+        if (resolvedUrlCache.size < 200) return
+        val iter = resolvedUrlCache.entries.iterator()
+        while (iter.hasNext()) {
+            if (now >= iter.next().value.second) iter.remove()
+        }
+        if (resolvedUrlCache.size >= 200) {
+            resolvedUrlCache.entries
+                .sortedBy { it.value.second }
+                .take(resolvedUrlCache.size - 150)
+                .forEach { resolvedUrlCache.remove(it.key) }
+        }
+    }
 
     fun invalidateTrackUrl(songId: Long) {
         val prefix = "$songId:"
@@ -1472,26 +1550,47 @@ class NetEaseDirectRepository(context: Context) {
         preferred: NetEaseQuality = _quality.value,
         rejectTrial: Boolean = false,
         expectedDurationMs: Long = 0L,
-    ): String? = withContext(Dispatchers.IO) {
-        val cacheKey = "$songId:${preferred.level}:$rejectTrial"
+    ): String? = resolveTrackAudio(
+        songId = songId,
+        preferred = preferred,
+        rejectTrial = rejectTrial,
+        expectedDurationMs = expectedDurationMs,
+    )?.url
+
+    suspend fun resolveTrackAudio(
+        songId: Long,
+        preferred: NetEaseQuality = _quality.value,
+        rejectTrial: Boolean = false,
+        expectedDurationMs: Long = 0L,
+    ): ResolvedTrackAudio? = withContext(Dispatchers.IO) {
+        val targetQuality = effectiveQuality(preferred)
+        val cacheKey = "$songId:${targetQuality.level}:$rejectTrial"
         val now = System.currentTimeMillis()
-        resolvedUrlCache[cacheKey]?.let { (cachedUrl, expiresAt) ->
-            if (now < expiresAt) return@withContext cachedUrl
+        resolvedUrlCache[cacheKey]?.let { (cachedAudio, expiresAt) ->
+            if (now < expiresAt) return@withContext cachedAudio
             resolvedUrlCache.remove(cacheKey)
         }
         val levels = buildList {
-            add(preferred.level)
-            if (preferred != NetEaseQuality.EXHIGH) add(NetEaseQuality.EXHIGH.level)
-            if (preferred != NetEaseQuality.STANDARD) add(NetEaseQuality.STANDARD.level)
+            add(targetQuality.level)
+            if (targetQuality == NetEaseQuality.DOLBY) add(NetEaseQuality.LOSSLESS.level)
+            if (targetQuality != NetEaseQuality.EXHIGH) add(NetEaseQuality.EXHIGH.level)
+            if (targetQuality != NetEaseQuality.STANDARD) add(NetEaseQuality.STANDARD.level)
         }
         for (level in levels) {
-            val response = postWeapi(
-                path = "/weapi/song/enhance/player/url/v1",
-                payload = JSONObject()
-                    .put("ids", "[$songId]")
-                    .put("level", level)
-                    .put("encodeType", "aac"),
-            ) ?: continue
+            val payload = JSONObject()
+                .put("ids", "[$songId]")
+                .put("level", level)
+                .put("encodeType", if (level == NetEaseQuality.DOLBY.level) "mp4" else "aac")
+            val response = if (level == NetEaseQuality.DOLBY.level) {
+                postEapi(
+                    apiPath = "/api/song/enhance/player/url/v1",
+                    payload = payload,
+                    useAuthCookie = true,
+                    mobileProfile = true,
+                ) ?: postWeapi("/weapi/song/enhance/player/url/v1", payload)
+            } else {
+                postWeapi("/weapi/song/enhance/player/url/v1", payload)
+            } ?: continue
             val item = response.json.optJSONArray("data")?.optJSONObject(0) ?: continue
             val rawUrl = item.optString("url").takeUnless { it.isBlank() || it == "null" } ?: continue
             if (rejectTrial) {
@@ -1501,8 +1600,17 @@ class NetEaseDirectRepository(context: Context) {
                 if (hasTrial || looksShortTrial) continue
             }
             val finalUrl = if (rawUrl.startsWith("http://")) "https://${rawUrl.removePrefix("http://")}" else rawUrl
-            resolvedUrlCache[cacheKey] = finalUrl to (now + 10 * 60_000L)
-            return@withContext finalUrl
+            val actualLevel = item.optString("level").ifBlank { level }
+            val actualEncode = item.optString("encodeType").ifBlank { item.optString("type") }
+            val resolved = ResolvedTrackAudio(
+                url = finalUrl,
+                level = actualLevel,
+                encodeType = actualEncode,
+                isDolbyAtmos = isDolbyAudio(actualLevel, actualEncode, finalUrl),
+            )
+            pruneResolvedUrlCache(now)
+            resolvedUrlCache[cacheKey] = resolved to (now + 10 * 60_000L)
+            return@withContext resolved
         }
         null
     }
@@ -1527,6 +1635,15 @@ class NetEaseDirectRepository(context: Context) {
      * NetEase applies strict `-462` / `8821` risk-control on PC WEAPI login & SMS endpoints,
      * whereas the wearable EAPI gateway handles SMS captcha, phone login, and QR login cleanly.
      */
+    private fun openDecodedStream(connection: HttpURLConnection): InputStream {
+        val raw = connection.inputStream
+        return if (connection.contentEncoding.equals("gzip", ignoreCase = true)) {
+            GZIPInputStream(raw)
+        } else {
+            raw
+        }
+    }
+
     private suspend fun postWatchEapi(
         apiPath: String,
         payload: JSONObject,
@@ -1569,6 +1686,8 @@ class NetEaseDirectRepository(context: Context) {
             connection.setRequestProperty("cmpageid", "WatchMergePlayerActivity")
             connection.setRequestProperty("mconfig-info", WATCH_MCONFIG)
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.setRequestProperty("Accept-Encoding", "gzip")
+            connection.setRequestProperty("Connection", "keep-alive")
             val cookieParts = mutableListOf(
                 "osver=13",
                 "appver=2.9.105",
@@ -1588,7 +1707,7 @@ class NetEaseDirectRepository(context: Context) {
             connection.setRequestProperty("Cookie", cookieParts.joinToString("; "))
             connection.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return null
-            val rawBytes = connection.inputStream.use { input -> input.readBounded(8_388_608) }
+            val rawBytes = openDecodedStream(connection).use { input -> input.readBounded(8_388_608) }
             val text = NetEaseCrypto.decryptEapiResponse(rawBytes)
             val cookies = connection.headerFields.entries
                 .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
@@ -1626,10 +1745,12 @@ class NetEaseDirectRepository(context: Context) {
             connection.setRequestProperty("User-Agent", "NeteaseMusicDesktop/3.0.18")
             connection.setRequestProperty("Referer", "https://music.163.com/")
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.setRequestProperty("Accept-Encoding", "gzip")
+            connection.setRequestProperty("Connection", "keep-alive")
             connection.setRequestProperty("Cookie", "os=pc; appver=3.0.18; deviceId=${deviceId()}")
             connection.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return null
-            val text = connection.inputStream.use { input ->
+            val text = openDecodedStream(connection).use { input ->
                 String(input.readBounded(8_388_608), Charsets.UTF_8)
             }
             val cookies = connection.headerFields.entries
@@ -1728,6 +1849,8 @@ class NetEaseDirectRepository(context: Context) {
             )
             connection.setRequestProperty("Referer", "https://music.163.com/")
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.setRequestProperty("Accept-Encoding", "gzip")
+            connection.setRequestProperty("Connection", "keep-alive")
             val profileCookies = linkedMapOf(
                 "os" to osVal,
                 "appver" to appVerVal,
@@ -1751,12 +1874,12 @@ class NetEaseDirectRepository(context: Context) {
                     profileCookies = profileCookies,
                     sessionCookies = sessionCookies,
                     authCookies = authCookies,
-                    includeAnonymousCookie = includeAnonymousCookie,
+                    includeAnonymousCookie = includeAnonymousCookie && !useAuthCookie,
                 ),
             )
             connection.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return null
-            val text = connection.inputStream.use { input ->
+            val text = openDecodedStream(connection).use { input ->
                 NetEaseCrypto.decryptEapiResponse(input.readBounded(8_388_608))
             }
             val cookies = connection.headerFields.entries
@@ -1800,6 +1923,8 @@ class NetEaseDirectRepository(context: Context) {
             connection.setRequestProperty("Referer", "https://music.163.com/")
             connection.setRequestProperty("Origin", "https://music.163.com")
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.setRequestProperty("Accept-Encoding", "gzip")
+            connection.setRequestProperty("Connection", "keep-alive")
             val profileCookies = linkedMapOf(
                 "os" to "pc",
                 "appver" to "3.1.23.204814",
@@ -1819,12 +1944,12 @@ class NetEaseDirectRepository(context: Context) {
                     profileCookies = profileCookies,
                     sessionCookies = sessionCookies,
                     authCookies = authCookies,
-                    includeAnonymousCookie = includeAnonymousCookie,
+                    includeAnonymousCookie = includeAnonymousCookie && !useAuthCookie,
                 ),
             )
             connection.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return null
-            val text = connection.inputStream.use { input ->
+            val text = openDecodedStream(connection).use { input ->
                 String(input.readBounded(8_388_608), Charsets.UTF_8)
             }
             val cookies = connection.headerFields.entries

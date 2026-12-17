@@ -90,7 +90,7 @@ class ExternalMusicRepository {
         track: ExternalTrack,
         quality: NetEaseQuality = NetEaseQuality.EXHIGH,
     ): String? = withContext(Dispatchers.IO) {
-        if (track.directStreamUrl.startsWith("http") && quality != NetEaseQuality.LOSSLESS) {
+        if (track.directStreamUrl.startsWith("http") && quality != NetEaseQuality.LOSSLESS && quality != NetEaseQuality.DOLBY) {
             return@withContext normalizeHttps(track.directStreamUrl)
         }
         when (track.source) {
@@ -200,7 +200,7 @@ class ExternalMusicRepository {
         val cleanId = id.trim()
         if (cleanId.isBlank()) return null
         val qOrder = when (quality) {
-            NetEaseQuality.LOSSLESS -> listOf(10, 8, 6, 4)
+            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf(10, 8, 6, 4)
             NetEaseQuality.EXHIGH -> listOf(8, 6, 4)
             NetEaseQuality.STANDARD -> listOf(4, 6, 8)
         }
@@ -230,7 +230,7 @@ class ExternalMusicRepository {
         val cleanId = id.trim()
         if (cleanId.isBlank()) return null
         val qOrder = when (quality) {
-            NetEaseQuality.LOSSLESS -> listOf(5, 4, 3, 2)
+            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf(5, 4, 3, 2)
             NetEaseQuality.EXHIGH -> listOf(4, 3, 2)
             NetEaseQuality.STANDARD -> listOf(2, 3, 4)
         }
@@ -272,7 +272,7 @@ class ExternalMusicRepository {
         val cleanId = urlId.trim()
         if (cleanId.isBlank()) return null
         val brOrder = when (quality) {
-            NetEaseQuality.LOSSLESS -> listOf(999, 740, 320, 192, 128)
+            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf(999, 740, 320, 192, 128)
             NetEaseQuality.EXHIGH -> listOf(320, 192, 128)
             NetEaseQuality.STANDARD -> listOf(128, 192, 320)
         }
@@ -311,7 +311,7 @@ class ExternalMusicRepository {
         val cleanHash = hash.trim()
         if (cleanHash.isBlank()) return null
         val key = md5("${cleanHash}kgcloudv2")
-        val cmd = if (quality == NetEaseQuality.LOSSLESS) 26 else 25
+        val cmd = if (quality == NetEaseQuality.LOSSLESS || quality == NetEaseQuality.DOLBY) 26 else 25
         val trackerUrl = "https://trackercdn.kugou.com/i/v2/?appid=1005&pid=2&cmd=$cmd&behavior=play&hash=$cleanHash&key=$key&version=9108"
         val trackerRaw = httpGet(trackerUrl, referer = "https://www.kugou.com/")
         val trackerStream = trackerRaw?.let {
@@ -359,7 +359,7 @@ class ExternalMusicRepository {
         if (cleanId.isBlank()) return null
         val randomUser = "C_APK_guanwang_${System.nanoTime()}${Random.nextInt(100_000, 999_999)}"
         val brOrder = when (quality) {
-            NetEaseQuality.LOSSLESS -> listOf("2000kflac", "320kmp3", "192kmp3", "128kmp3")
+            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf("2000kflac", "320kmp3", "192kmp3", "128kmp3")
             NetEaseQuality.EXHIGH -> listOf("320kmp3", "192kmp3", "128kmp3")
             NetEaseQuality.STANDARD -> listOf("128kmp3", "192kmp3", "320kmp3")
         }
@@ -425,7 +425,7 @@ class ExternalMusicRepository {
         if (contentId.isBlank()) return null
         val cpidPart = if (track.copyrightId.isNotBlank()) "&copyrightId=${URLEncoder.encode(track.copyrightId, "UTF-8")}" else ""
         val toneOrder = when (quality) {
-            NetEaseQuality.LOSSLESS -> listOf("ZQ", "SQ", "HQ", "PQ")
+            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf("ZQ", "SQ", "HQ", "PQ")
             NetEaseQuality.EXHIGH -> listOf("HQ", "PQ", "SQ")
             NetEaseQuality.STANDARD -> listOf("PQ", "HQ")
         }

@@ -14,8 +14,22 @@ import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import android.os.Bundle
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.session.CommandButton
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.cloudwrist.music.data.FavoritePlatform
+import com.cloudwrist.music.data.UnifiedFavoriteTrack
+import com.cloudwrist.music.data.UnifiedFavoritesRepository
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -123,6 +137,14 @@ internal class ScrobbleSessionTracker(
     }
 }
 
+internal enum class AudioQualityBadge {
+    NONE,
+    STANDARD,
+    EXHIGH,
+    LOSSLESS,
+    DOLBY_ATMOS,
+}
+
 internal object NetEasePlaybackHost {
     private var service: MusicService? = null
     private var pending: Triple<NetEaseTrack, List<NetEaseTrack>, Boolean>? = null
@@ -141,6 +163,13 @@ internal object NetEasePlaybackHost {
 
     private val _queueSnapshot = MutableStateFlow<Pair<List<NetEaseTrack>, Int>>(emptyList<NetEaseTrack>() to -1)
     val queueSnapshot: StateFlow<Pair<List<NetEaseTrack>, Int>> = _queueSnapshot.asStateFlow()
+
+    private val _audioBadge = MutableStateFlow(AudioQualityBadge.NONE)
+    val audioBadge: StateFlow<AudioQualityBadge> = _audioBadge.asStateFlow()
+
+    internal fun updateAudioBadge(badge: AudioQualityBadge) {
+        _audioBadge.value = badge
+    }
 
     fun attach(target: MusicService) {
         service = target
@@ -350,6 +379,7 @@ class MusicService : MediaSessionService() {
     private lateinit var netEaseRepository: NetEaseDirectRepository
     private lateinit var netEaseDownloadRepository: NetEaseDownloadRepository
     private lateinit var statsRepository: ListeningStatsRepository
+    private lateinit var favoritesRepository: UnifiedFavoritesRepository
     private val externalRepository = ExternalMusicRepository()
 
     private var netEaseQueue: List<NetEaseTrack> = emptyList()
@@ -379,6 +409,7 @@ class MusicService : MediaSessionService() {
         netEaseRepository = NetEaseDirectRepository(this)
         netEaseDownloadRepository = NetEaseDownloadRepository(this)
         statsRepository = ListeningStatsRepository(this)
+        favoritesRepository = UnifiedFavoritesRepository(this)
         audioEffects = AudioEffectsManager(this)
         PlaybackExtrasHost.syncInitial(
             preset = audioEffects.currentPreset,
@@ -393,7 +424,17 @@ class MusicService : MediaSessionService() {
         )
         restoreQueueSnapshotIfNeeded()
         registerBtAutoResumeReceiver()
-        val player = ExoPlayer.Builder(this)
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val trackSelector = DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setConstrainAudioChannelCountToDeviceCapabilities(false)
+                .build()
+        }
+        val cacheDataSourceFactory = MediaCacheManager.createDataSourceFactory(this)
+        val player = ExoPlayer.Builder(this, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -408,6 +449,31 @@ class MusicService : MediaSessionService() {
         player.setPlaybackSpeed(audioEffects.currentSpeed)
 
         player.addListener(object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                var detected = AudioQualityBadge.NONE
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_AUDIO || !group.isSelected) continue
+                    for (i in 0 until group.length) {
+                        if (!group.isTrackSelected(i)) continue
+                        val fmt = group.getTrackFormat(i)
+                        val mime = fmt.sampleMimeType.orEmpty().lowercase()
+                        val codecs = fmt.codecs.orEmpty().lowercase()
+                        detected = when {
+                            mime == MimeTypes.AUDIO_E_AC3_JOC ||
+                                mime == MimeTypes.AUDIO_E_AC3 ||
+                                mime == MimeTypes.AUDIO_AC4 ||
+                                codecs.contains("ec-3") || codecs.contains("ac-4") ||
+                                fmt.channelCount >= 6 -> AudioQualityBadge.DOLBY_ATMOS
+                            mime == MimeTypes.AUDIO_FLAC || mime == MimeTypes.AUDIO_ALAC -> AudioQualityBadge.LOSSLESS
+                            else -> detected
+                        }
+                    }
+                }
+                if (detected == AudioQualityBadge.DOLBY_ATMOS || detected == AudioQualityBadge.LOSSLESS) {
+                    NetEasePlaybackHost.updateAudioBadge(detected)
+                }
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 audioEffects.bindSession(audioSessionId)
             }
@@ -510,6 +576,7 @@ class MusicService : MediaSessionService() {
                 val mSource = classifyTrackSource(mediaItem)
                 val skippedStats = appStatsTracker.onTrackChanged(mTitle, mArtist, mSource, player.isPlaying)
                 if (!completedPrev) dispatchAppStats(skippedStats)
+                refreshNotificationFavoriteButton()
                 publishWidgetSnapshot(player)
             }
 
@@ -611,8 +678,39 @@ class MusicService : MediaSessionService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val sessionCallback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val base = super.onConnect(session, controller)
+                val sessionCommands = base.availableSessionCommands.buildUpon()
+                    .add(COMMAND_TOGGLE_FAVORITE)
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .setAvailablePlayerCommands(base.availablePlayerCommands)
+                    .setCustomLayout(listOf(buildFavoriteCommandButton(isCurrentTrackFavorited())))
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == ACTION_TOGGLE_FAVORITE) {
+                    toggleCurrentTrackFavorite()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+        }
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
+            .setCallback(sessionCallback)
+            .setCustomLayout(listOf(buildFavoriteCommandButton(false)))
             .build()
         NetEasePlaybackHost.attach(this)
         ExternalPlaybackHost.attach(this)
@@ -1049,15 +1147,31 @@ class MusicService : MediaSessionService() {
             netEaseDownloadRepository.reload()
             val localFile = netEaseDownloadRepository.findDownloadedFile(track.id)
             val playbackUri = if (localFile != null) {
+                val extLower = localFile.extension.lowercase()
+                NetEasePlaybackHost.updateAudioBadge(
+                    when {
+                        extLower == "flac" -> AudioQualityBadge.LOSSLESS
+                        extLower == "eac3" || extLower == "ec3" -> AudioQualityBadge.DOLBY_ATMOS
+                        else -> AudioQualityBadge.NONE
+                    },
+                )
                 Uri.fromFile(localFile)
             } else {
-                val streamUrl = netEaseRepository.resolveTrackUrl(track.id)
-                if (streamUrl.isNullOrBlank()) {
+                val resolved = netEaseRepository.resolveTrackAudio(track.id)
+                if (resolved == null || resolved.url.isBlank()) {
                     NetEasePlaybackHost.updateLoading(null)
                     NetEasePlaybackHost.updateError("「${track.title}」暂无可用音源（需 VIP 或受版权限制）")
                     return@launch
                 }
-                Uri.parse(streamUrl)
+                NetEasePlaybackHost.updateAudioBadge(
+                    when {
+                        resolved.isDolbyAtmos -> AudioQualityBadge.DOLBY_ATMOS
+                        resolved.level.equals("lossless", true) || resolved.level.equals("hires", true) -> AudioQualityBadge.LOSSLESS
+                        resolved.level.equals("exhigh", true) -> AudioQualityBadge.EXHIGH
+                        else -> AudioQualityBadge.STANDARD
+                    },
+                )
+                Uri.parse(resolved.url)
             }
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
@@ -1090,7 +1204,12 @@ class MusicService : MediaSessionService() {
         prefetchNextJob = serviceScope.launch {
             val waitMs = if (currentDurationMs > 25_000L) (currentDurationMs - 18_000L).coerceAtLeast(3_000L) else 2_000L
             delay(waitMs)
-            runCatching { netEaseRepository.prefetchTrackUrl(nextTrack.id) }
+            runCatching {
+                val nextUrl = netEaseRepository.resolveTrackUrl(nextTrack.id)
+                if (!nextUrl.isNullOrBlank()) {
+                    MediaCacheManager.prefetchStreamHead(applicationContext, nextUrl)
+                }
+            }
         }
     }
 
@@ -1294,7 +1413,75 @@ class MusicService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun buildFavoriteCommandButton(favorited: Boolean): CommandButton =
+        CommandButton.Builder(
+            if (favorited) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+        )
+            .setDisplayName(if (favorited) "取消喜欢" else "喜欢")
+            .setSessionCommand(COMMAND_TOGGLE_FAVORITE)
+            .build()
+
+    private fun currentTrackFavoriteKey(): String? {
+        val item = exoPlayer?.currentMediaItem ?: return null
+        val mediaId = item.mediaId
+        if (mediaId.startsWith(PlayerUiState.NETEASE_MEDIA_PREFIX)) {
+            val id = mediaId.removePrefix(PlayerUiState.NETEASE_MEDIA_PREFIX).toLongOrNull()
+            if (id != null && id > 0L) return UnifiedFavoriteTrack.keyForNetEase(id)
+        }
+        val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        return if (uri.isNotBlank()) UnifiedFavoriteTrack.keyForLocal(uri) else null
+    }
+
+    private fun isCurrentTrackFavorited(): Boolean {
+        val key = currentTrackFavoriteKey() ?: return false
+        return favoritesRepository.isFavorite(key)
+    }
+
+    private fun refreshNotificationFavoriteButton() {
+        val session = mediaSession ?: return
+        val fav = isCurrentTrackFavorited()
+        runCatching { session.setCustomLayout(listOf(buildFavoriteCommandButton(fav))) }
+    }
+
+    private fun toggleCurrentTrackFavorite() {
+        val item = exoPlayer?.currentMediaItem ?: return
+        val neTrack = netEaseQueue.getOrNull(netEaseIndex)
+        val cloudId = extractCloudSongId(item)
+        val entry = when {
+            neTrack != null && cloudId == neTrack.id -> UnifiedFavoriteTrack.fromNetEase(neTrack)
+            cloudId > 0L -> UnifiedFavoriteTrack(
+                key = UnifiedFavoriteTrack.keyForNetEase(cloudId),
+                platform = FavoritePlatform.NETEASE,
+                title = item.mediaMetadata.title?.toString().orEmpty().ifBlank { "未知曲目" },
+                artist = item.mediaMetadata.artist?.toString().orEmpty(),
+                album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+                netEaseId = cloudId,
+            )
+            else -> {
+                val uri = item.localConfiguration?.uri?.toString().orEmpty()
+                if (uri.isBlank()) return
+                UnifiedFavoriteTrack(
+                    key = UnifiedFavoriteTrack.keyForLocal(uri),
+                    platform = FavoritePlatform.LOCAL,
+                    title = item.mediaMetadata.title?.toString().orEmpty().ifBlank { "未知曲目" },
+                    artist = item.mediaMetadata.artist?.toString().orEmpty(),
+                    album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+                    localContentUri = uri,
+                )
+            }
+        }
+        val added = favoritesRepository.toggle(entry)
+        refreshNotificationFavoriteButton()
+        if (cloudId > 0L) {
+            scrobbleScope.launch {
+                runCatching { netEaseRepository.toggleLikeSong(cloudId, like = added) }
+            }
+        }
+    }
+
     companion object {
+        const val ACTION_TOGGLE_FAVORITE = "com.cloudwrist.music.TOGGLE_FAVORITE"
+        private val COMMAND_TOGGLE_FAVORITE = SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY)
         const val ACTION_WIDGET_TOGGLE = "com.cloudwrist.music.action.WIDGET_TOGGLE"
         const val ACTION_WIDGET_PREV = "com.cloudwrist.music.action.WIDGET_PREV"
         const val ACTION_WIDGET_NEXT = "com.cloudwrist.music.action.WIDGET_NEXT"

@@ -8,7 +8,9 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.cloudwrist.music.remote.HandoffPeer
@@ -90,6 +92,53 @@ internal object DeviceSyncScheduler {
     private var loopJob: Job? = null
     private var peerObserverJob: Job? = null
     private var startupSyncTriggered = false
+    @Volatile private var activeWifiNetwork: Network? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    fun activeWifiSocketFactory(): javax.net.SocketFactory? {
+        activeWifiNetwork?.let { return it.socketFactory }
+        val cm = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        return cm.allNetworks.firstOrNull { net ->
+            cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }?.socketFactory
+    }
+
+    /**
+     * Explicitly requests TRANSPORT_WIFI on Wear OS so the watch wakes its Wi-Fi radio
+     * when the Sync page is open or manual sync runs, instead of sleeping on Bluetooth proxy.
+     */
+    fun requestWifiForSyncSession() {
+        val ctx = appContext ?: return
+        if (wifiNetworkCallback != null) return
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                activeWifiNetwork = network
+                refreshConnectivity()
+                ensureHostRunning()
+                PlaybackHandoffManager.burstDiscoverNow()
+            }
+
+            override fun onLost(network: Network) {
+                if (activeWifiNetwork == network) activeWifiNetwork = null
+                refreshConnectivity()
+            }
+        }
+        wifiNetworkCallback = cb
+        runCatching { cm.requestNetwork(req, cb) }
+    }
+
+    fun releaseWifiForSyncSession() {
+        val ctx = appContext ?: return
+        val cb = wifiNetworkCallback ?: return
+        wifiNetworkCallback = null
+        activeWifiNetwork = null
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
 
     fun start(
         context: Context,
@@ -221,7 +270,7 @@ internal object DeviceSyncScheduler {
             ?: _state.value.discoveredPeerIp
             ?: _state.value.savedPeerIp.takeIf { it.isNotBlank() }
             ?: return false to "未发现手表，请确认手表与手机连同一 Wi-Fi 且已打开云腕音乐"
-        return ListeningStatsSync.sendTrackToHost(finalIp, track)
+        return ListeningStatsSync.sendTrackToHost(finalIp, track, socketFactory = activeWifiSocketFactory())
     }
 
     fun ensureHostRunning() {
@@ -342,7 +391,7 @@ internal object DeviceSyncScheduler {
         }
 
         _state.update { it.copy(syncing = true, statusText = "$triggerLabel（$targetIp）…") }
-        val res = ListeningStatsSync.syncWithHost(targetIp, sRepo, fRepo)
+        val res = ListeningStatsSync.syncWithHost(targetIp, sRepo, fRepo, socketFactory = activeWifiSocketFactory())
         if (res.success) {
             val now = System.currentTimeMillis()
             appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()

@@ -146,6 +146,10 @@ import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavHostState
 import com.cloudwrist.music.data.*
+import com.cloudwrist.music.playback.AudioQualityBadge
+import com.cloudwrist.music.playback.CacheUsageSnapshot
+import com.cloudwrist.music.playback.MediaCacheManager
+import com.cloudwrist.music.playback.NetEasePlaybackHost
 import com.cloudwrist.music.playback.PlaybackExtrasHost
 import com.cloudwrist.music.playback.PlayerConnection
 import com.cloudwrist.music.remote.CloudSessionBridge
@@ -2872,13 +2876,15 @@ private fun PhonePlayerPage(
                 )
             }
 
-            // Apple Music-style expanding capsule seekbar (60/120fps smooth interpolated)
+            val audioBadge by NetEasePlaybackHost.audioBadge.collectAsStateWithLifecycle()
+            // Apple Music-style expanding capsule seekbar + centered Dolby Atmos / Lossless badge
             PhoneSeekBar(
                 position = position,
                 duration = duration,
                 playing = playing,
                 canSeek = canSeek,
                 onSeek = seek,
+                audioBadge = audioBadge,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             )
 
@@ -2958,6 +2964,7 @@ private fun PhoneSeekBar(
     playing: Boolean,
     canSeek: Boolean,
     onSeek: (Long) -> Unit,
+    audioBadge: AudioQualityBadge = AudioQualityBadge.NONE,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberWatchHaptics()
@@ -3050,10 +3057,16 @@ private fun PhoneSeekBar(
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(clock(displayMs), fontSize = 11.sp, fontWeight = if (isInteracting) FontWeight.SemiBold else FontWeight.Medium, color = timeColor)
+            when (audioBadge) {
+                AudioQualityBadge.DOLBY_ATMOS -> AppleMusicDolbyAtmosBadge()
+                AudioQualityBadge.LOSSLESS -> AppleMusicLosslessBadge()
+                else -> Unit
+            }
             Text(
                 if (safeDuration > 0L) "-${clock(remainingMs)}" else "--:--",
                 fontSize = 11.sp,
@@ -3061,6 +3074,79 @@ private fun PhoneSeekBar(
                 color = timeColor,
             )
         }
+    }
+}
+
+@Composable
+private fun AppleMusicDolbyAtmosBadge() {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White.copy(alpha = 0.10f))
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        // Authentic Dolby Double-D geometric vector mark
+        Canvas(modifier = Modifier.size(width = 14.dp, height = 10.dp)) {
+            val w = size.width
+            val h = size.height
+            val gap = w * 0.08f
+            val halfW = (w - gap) / 2f
+            val r = h / 2f
+            val c = Color.White.copy(alpha = 0.88f)
+            val leftPath = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, 0f)
+                lineTo(halfW - r * 0.45f, 0f)
+                cubicTo(halfW + r * 0.15f, 0f, halfW + r * 0.15f, h, halfW - r * 0.45f, h)
+                lineTo(0f, h)
+                close()
+            }
+            val rightStart = halfW + gap
+            val rightPath = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w, 0f)
+                lineTo(rightStart + r * 0.45f, 0f)
+                cubicTo(rightStart - r * 0.15f, 0f, rightStart - r * 0.15f, h, rightStart + r * 0.45f, h)
+                lineTo(w, h)
+                close()
+            }
+            drawPath(leftPath, color = c)
+            drawPath(rightPath, color = c)
+        }
+        Text(
+            text = "Dolby Atmos",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.2.sp,
+            color = Color.White.copy(alpha = 0.88f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AppleMusicLosslessBadge() {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White.copy(alpha = 0.10f))
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.GraphicEq,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.84f),
+            modifier = Modifier.size(11.dp),
+        )
+        Text(
+            text = "无损",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White.copy(alpha = 0.84f),
+            maxLines = 1,
+        )
     }
 }
 
@@ -5792,32 +5878,100 @@ private fun SettingsSectionPage(
     customize: (UiCustomization) -> Unit,
 ) {
     val isPhone = LocalIsPhone.current
+    val ctx = LocalContext.current
+    val cacheScope = rememberCoroutineScope()
+    val netEasePrefsRepo = remember(ctx) { NetEaseDirectRepository(ctx) }
+    val autoDowngrade by netEasePrefsRepo.autoDowngradeOnCellular.collectAsStateWithLifecycle()
+    val audioCacheCapMb by MediaCacheManager.maxCacheMb.collectAsStateWithLifecycle()
+    var cacheUsage by remember { mutableStateOf(CacheUsageSnapshot()) }
+    var cacheBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(section) {
+        if (section == SettingsSection.DOWNLOAD) {
+            MediaCacheManager.loadMaxCacheMb(ctx)
+            cacheUsage = MediaCacheManager.computeUsage(ctx)
+        }
+    }
     WatchList { spec ->
         item { WatchPageHeader(section.title, SurfaceTransformation(spec)) }
         when (section) {
             SettingsSection.DOWNLOAD -> {
-                item { SectionTitle("默认下载音质") }
+                val visibleQualities = if (isPhone) NetEaseQuality.entries else NetEaseQuality.entries.filter { it != NetEaseQuality.DOLBY }
+                item { SectionTitle("默认下载与在线音质") }
                 item {
                     Text(
-                        "手机端与手表端点击下载时均按此音质下载到本地（同步导出至 Music/CloudWristMusic）",
+                        "手机端支持杜比全景声与无损，下载自动同步至 Music/CloudWristMusic",
                         fontSize = 11.sp,
                         color = Secondary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
-                items(NetEaseQuality.entries) { quality ->
+                items(visibleQualities, key = { it.name }) { quality ->
                     val sub = when (quality) {
                         NetEaseQuality.STANDARD -> "128 kbps · 体积小，省空间"
                         NetEaseQuality.EXHIGH -> "320 kbps · 推荐高清音质"
                         NetEaseQuality.LOSSLESS -> "FLAC 无损 · 优先拉取母带/无损音源"
+                        NetEaseQuality.DOLBY -> "Dolby Atmos · 空间音频（无杜比时自动回退无损）"
                     }
                     MenuRow(
-                        icon = Icons.Rounded.Download,
+                        icon = if (quality == NetEaseQuality.DOLBY) Icons.Rounded.SpatialAudioOff else Icons.Rounded.Download,
                         title = quality.label,
                         subtitle = sub,
-                        click = { customize(customization.copy(downloadQuality = quality)) },
+                        click = {
+                            customize(customization.copy(downloadQuality = quality))
+                            netEasePrefsRepo.setQuality(quality)
+                        },
                         selected = customization.downloadQuality == quality,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item { SectionTitle("弱网与缓存管理") }
+                item {
+                    ToggleRow(
+                        title = "移动网络自动降级音质",
+                        subtitle = if (autoDowngrade) "非 Wi-Fi 自动降为极高音质，省流量防卡顿" else "移动网络仍按所选最高音质播放",
+                        checked = autoDowngrade,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        netEasePrefsRepo.setAutoDowngradeOnCellular(!autoDowngrade)
+                    }
+                }
+                item {
+                    val capLabel = if (audioCacheCapMb <= 0) "已关闭" else "${audioCacheCapMb} MB"
+                    MenuRow(
+                        icon = Icons.Rounded.Storage,
+                        title = "边听边存上限：$capLabel",
+                        subtitle = "已用 ${MediaCacheManager.formatSize(cacheUsage.audioBytes)} · 点击切换上限（关闭/128/256/512MB）",
+                        click = {
+                            val nextCap = when (audioCacheCapMb) {
+                                0 -> 128
+                                128 -> 256
+                                256 -> 512
+                                else -> 0
+                            }
+                            MediaCacheManager.setMaxCacheMb(ctx, nextCap)
+                        },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.CleaningServices,
+                        title = if (cacheBusy) "正在清理缓存…" else "一键清理全部缓存",
+                        subtitle = "音频 ${MediaCacheManager.formatSize(cacheUsage.audioBytes)} · 封面 ${MediaCacheManager.formatSize(cacheUsage.artworkBytes)} · 歌词 ${MediaCacheManager.formatSize(cacheUsage.lyricsBytes)}",
+                        click = {
+                            if (cacheBusy) return@MenuRow
+                            cacheBusy = true
+                            cacheScope.launch {
+                                MediaCacheManager.clearAllCaches(ctx)
+                                cacheUsage = MediaCacheManager.computeUsage(ctx)
+                                cacheBusy = false
+                                android.widget.Toast.makeText(ctx, "已清理全部缓存", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
                     )
@@ -6693,6 +6847,7 @@ private fun DownloadQualityPickerPage(
     currentQuality: NetEaseQuality,
     onPickQuality: (NetEaseQuality) -> Unit,
 ) {
+    val isPhonePicker = LocalIsPhone.current
     WatchList { spec ->
         item { WatchPageHeader("选择下载音质", SurfaceTransformation(spec)) }
         if (trackTitle.isNotBlank()) {
@@ -6717,11 +6872,13 @@ private fun DownloadQualityPickerPage(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
-        items(NetEaseQuality.entries) { quality ->
+        val pickerQualities = if (isPhonePicker) NetEaseQuality.entries else NetEaseQuality.entries.filter { it != NetEaseQuality.DOLBY }
+        items(pickerQualities, key = { it.name }) { quality ->
             val sub = when (quality) {
                 NetEaseQuality.STANDARD -> "128 kbps · 体积小，省空间"
                 NetEaseQuality.EXHIGH -> "320 kbps · 推荐高清音质"
                 NetEaseQuality.LOSSLESS -> "FLAC 无损 · 优先拉取母带/无损音源"
+                NetEaseQuality.DOLBY -> "Dolby Atmos · 空间音频（手机端推荐）"
             }
             MenuRow(
                 icon = Icons.Rounded.Download,

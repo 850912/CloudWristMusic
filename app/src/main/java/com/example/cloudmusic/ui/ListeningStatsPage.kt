@@ -77,6 +77,10 @@ internal fun ListeningStatsPage(
         DeviceSyncScheduler.refreshConnectivity()
         DeviceSyncScheduler.ensureHostRunning()
     }
+    DisposableEffect(Unit) {
+        DeviceSyncScheduler.requestWifiForSyncSession()
+        onDispose { DeviceSyncScheduler.releaseWifiForSyncSession() }
+    }
 
     var peerIp by rememberSaveable { mutableStateOf(syncState.savedPeerIp) }
     var localStatus by remember { mutableStateOf<String?>(null) }
@@ -522,7 +526,7 @@ internal fun ListeningStatsPage(
                                         var lastErr = ""
                                         targets.forEachIndexed { i, song ->
                                             transferProgressText = "正在传输 ${i + 1}/${targets.size}：${song.title}"
-                                            val (ok, msg) = ListeningStatsSync.sendLocalSongToHost(context, targetHost, song)
+                                            val (ok, msg) = ListeningStatsSync.sendLocalSongToHost(context, targetHost, song, socketFactory = DeviceSyncScheduler.activeWifiSocketFactory())
                                             if (ok) okCount++ else lastErr = msg
                                         }
                                         transferringSongs = false

@@ -156,6 +156,8 @@ internal object PlaybackHandoffManager {
                         }
                     }
                 }
+                // Keep MulticastLock briefly so Samsung One UI / Wear OS delivers peer replies
+                delay(2_400)
             } finally {
                 runCatching { if (lock?.isHeld == true) lock.release() }
             }
@@ -232,6 +234,10 @@ internal object PlaybackHandoffManager {
                             val updated = (_peers.value.filterNot { it.deviceId == id || now - it.lastSeenMs > PEER_TTL_MS } + peer)
                                 .sortedByDescending { it.lastSeenMs }
                             _peers.value = updated
+                            // Ping-pong unicast reply so the sender discovers us immediately without waiting 18s
+                            if (!obj.optBoolean("reply", false) && packet.address != null) {
+                                sendUnicastReply(packet.address)
+                            }
                         }
                     }
                 } else {
@@ -260,6 +266,23 @@ internal object PlaybackHandoffManager {
                 }
             }
         }.getOrDefault(false)
+    }
+
+    private fun sendUnicastReply(target: InetAddress) {
+        if (tcpPort <= 0) return
+        runCatching {
+            val msg = JSONObject()
+                .put("id", selfDeviceId)
+                .put("name", selfDeviceName)
+                .put("isPhone", selfIsPhone)
+                .put("port", tcpPort)
+                .put("reply", true)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+            DatagramSocket().use { s ->
+                s.send(DatagramPacket(msg, msg.size, target, DISCOVERY_PORT))
+            }
+        }
     }
 
     private fun sendAnnouncementPacket(socket: DatagramSocket) {

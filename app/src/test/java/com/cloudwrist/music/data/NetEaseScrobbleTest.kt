@@ -16,7 +16,7 @@ class NetEaseScrobbleTest {
             sourceId = 3778678L,
         )
         assertEquals(
-            "[{\"action\":\"startplay\",\"json\":{\"id\":186016,\"type\":\"song\",\"source\":\"list\",\"sourceId\":\"3778678\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
+            "[{\"action\":\"startplay\",\"json\":{\"id\":186016,\"type\":\"song\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
             startRaw,
         )
         val raw = NetEaseDirectRepository.buildScrobbleLogsJson(
@@ -26,10 +26,9 @@ class NetEaseScrobbleTest {
             completed = true,
         )
         assertEquals(
-            "[{\"action\":\"play\",\"json\":{\"download\":0,\"end\":\"playend\",\"id\":186016,\"sourceId\":\"3778678\",\"time\":215,\"type\":\"song\",\"wifi\":0,\"source\":\"list\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
+            "[{\"action\":\"play\",\"json\":{\"type\":\"song\",\"wifi\":0,\"download\":0,\"id\":186016,\"time\":215,\"end\":\"playend\",\"source\":\"list\",\"sourceId\":\"3778678\",\"mainsite\":\"1\",\"mainsiteWeb\":\"1\",\"content\":\"id=3778678\"}}]",
             raw,
         )
-        // Partial listens that already passed the 30s tracker gate must still send end="playend" and string sourceId
         val partialRaw = NetEaseDirectRepository.buildScrobbleLogsJson(
             songId = 186016L,
             playedSeconds = 95L,
@@ -41,7 +40,7 @@ class NetEaseScrobbleTest {
     }
 
     @Test
-    fun buildCookieHeaderPreservesMacOsClientLogProfileOverSessionCookies() {
+    fun buildCookieHeaderPreservesMacOsClientLogProfileAndExcludesAnonymousOnAuth() {
         val header = NetEaseDirectRepository.buildCookieHeader(
             profileCookies = linkedMapOf(
                 "os" to "osx",
@@ -65,7 +64,7 @@ class NetEaseScrobbleTest {
                 "MUSIC_U" to "active-token",
                 "__csrf" to "csrf-xyz",
             ),
-            includeAnonymousCookie = true,
+            includeAnonymousCookie = false,
         )
         val pairs = header.split("; ").associate {
             val idx = it.indexOf('=')
@@ -78,9 +77,32 @@ class NetEaseScrobbleTest {
         assertEquals("fresh-nmtid", pairs["NMTID"])
         assertEquals("active-token", pairs["MUSIC_U"])
         assertEquals("csrf-xyz", pairs["__csrf"])
+        assertNull(pairs["MUSIC_A"])
         assertEquals("sess-123", pairs["JSESSIONID-WYYY"])
         assertEquals(1, header.split("; ").count { it.startsWith("os=") })
         assertFalse(header.contains("os=android"))
+    }
+
+    @Test
+    fun dolbyAtmosDetectionRecognizesLevelEncodeTypeAndMimeHints() {
+        assertTrue(NetEaseDirectRepository.isDolbyAudio("dolby", "mp4"))
+        assertTrue(NetEaseDirectRepository.isDolbyAudio("lossless", "eac3"))
+        assertTrue(NetEaseDirectRepository.isDolbyAudio("exhigh", "ec-3"))
+        assertFalse(NetEaseDirectRepository.isDolbyAudio("lossless", "flac", "https://cdn.example/song.flac"))
+        assertEquals(NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS.next())
+        assertEquals(NetEaseQuality.STANDARD, NetEaseQuality.DOLBY.next())
+    }
+
+    @Test
+    fun dolbyQualityCycleAndResolvedAudioMetadata() {
+        assertEquals("dolby", NetEaseQuality.DOLBY.level)
+        assertEquals("杜比全景声", NetEaseQuality.DOLBY.label)
+        assertEquals(NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS.next())
+        assertEquals(NetEaseQuality.STANDARD, NetEaseQuality.DOLBY.next())
+        assertTrue(NetEaseDirectRepository.isDolbyAudio("dolby", "mp4"))
+        assertTrue(NetEaseDirectRepository.isDolbyAudio("exhigh", "eac3-joc"))
+        assertTrue(NetEaseDirectRepository.isDolbyAudio("lossless", "ac-4"))
+        assertFalse(NetEaseDirectRepository.isDolbyAudio("lossless", "flac"))
     }
 
     @Test
@@ -88,18 +110,15 @@ class NetEaseScrobbleTest {
         var now = 1_000L
         val tracker = ScrobbleSessionTracker { now }
 
-        // Start track 1 (3 minutes)
         assertNull(tracker.onTrackChanged(songId = 1001L, durationMs = 180_000L, isPlaying = true))
-        now += 15_000L // 15s played
+        now += 15_000L
         tracker.onIsPlayingChanged(false)
-        now += 60_000L // 60s paused (must NOT count!)
+        now += 60_000L
         tracker.onIsPlayingChanged(true)
-        now += 10_000L // total 25s played (< 30s threshold)
+        now += 10_000L
 
-        // Switching early at 25s should NOT scrobble
         assertNull(tracker.onTrackChanged(songId = 1002L, durationMs = 200_000L, isPlaying = true))
 
-        // Play track 2 for 75s, then skip -> should scrobble 75s with completed = false
         now += 75_000L
         val skipped = tracker.onTrackChanged(songId = 1003L, durationMs = 240_000L, isPlaying = true)
         assertNotNull(skipped)
@@ -107,7 +126,6 @@ class NetEaseScrobbleTest {
         assertEquals(75L, skipped.playedSeconds)
         assertEquals(false, skipped.completed)
 
-        // Play track 3 to completion (240s) -> should scrobble once with completed = true
         now += 240_000L
         val finished = tracker.onTrackCompleted(willRepeatSameTrack = false)
         assertNotNull(finished)
@@ -115,7 +133,6 @@ class NetEaseScrobbleTest {
         assertEquals(240L, finished.playedSeconds)
         assertTrue(finished.completed)
 
-        // Flushing again must NOT double-report
         assertNull(tracker.flush(completed = false))
     }
 }

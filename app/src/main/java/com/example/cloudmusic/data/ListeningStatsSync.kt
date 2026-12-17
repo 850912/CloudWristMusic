@@ -60,9 +60,14 @@ object ListeningStatsSync {
     ): String {
         val statsJson = statsRepo.exportJson()
         if (favoritesRepo == null) return statsJson
+        val statsValue: Any = when {
+            statsJson.trim().startsWith("{") -> JSONObject(statsJson)
+            statsJson.trim().startsWith("[") -> JSONArray(statsJson)
+            else -> statsJson
+        }
         return JSONObject()
             .put("version", 2)
-            .put("stats", JSONArray(statsJson))
+            .put("stats", statsValue)
             .put("favorites", favoritesRepo.exportJson())
             .toString()
     }
@@ -77,8 +82,10 @@ object ListeningStatsSync {
         if (trimmed.startsWith("{")) {
             val obj = runCatching { JSONObject(trimmed) }.getOrNull()
             if (obj != null && obj.has("stats")) {
-                val statsArr = obj.optJSONArray("stats")?.toString().orEmpty()
-                val addedStats = if (statsArr.isNotBlank()) statsRepo.mergeFromJson(statsArr) else 0
+                val statsRaw = obj.optJSONObject("stats")?.toString()
+                    ?: obj.optJSONArray("stats")?.toString()
+                    ?: obj.optString("stats")
+                val addedStats = if (statsRaw.isNotBlank()) statsRepo.mergeFromJson(statsRaw) else 0
                 val favRaw = obj.optString("favorites")
                 val addedFavs = if (favoritesRepo != null && favRaw.isNotBlank()) {
                     favoritesRepo.importFromText(favRaw)
@@ -189,12 +196,13 @@ object ListeningStatsSync {
         hostInput: String,
         repository: ListeningStatsRepository,
         favoritesRepository: UnifiedFavoritesRepository? = null,
+        socketFactory: javax.net.SocketFactory? = null,
     ): StatsSyncResult = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput)
             ?: return@withContext StatsSyncResult(false, message = "请输入有效的局域网 IP 地址")
         try {
             val payload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
-            Socket().use { sock ->
+            (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 4_500)
                 sock.soTimeout = 7_000
                 val out = BufferedOutputStream(sock.getOutputStream())
@@ -251,6 +259,7 @@ object ListeningStatsSync {
     internal suspend fun sendTrackToHost(
         hostInput: String,
         track: DownloadedNetEaseTrack,
+        socketFactory: javax.net.SocketFactory? = null,
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput) ?: return@withContext (false to "未找到手表 IP，请先在同步页输入或等待发现")
         val file = File(track.filePath)
@@ -263,7 +272,7 @@ object ListeningStatsSync {
         try {
             val bytes = file.readBytes()
             val ext = file.extension.ifBlank { "mp3" }
-            Socket().use { sock ->
+            (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 5_000)
                 sock.soTimeout = 25_000
                 val out = BufferedOutputStream(sock.getOutputStream())
@@ -303,6 +312,7 @@ object ListeningStatsSync {
         context: Context,
         hostInput: String,
         song: Song,
+        socketFactory: javax.net.SocketFactory? = null,
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput) ?: return@withContext (false to "未找到手表 IP，请先在同步页输入或等待发现")
         val bytes: ByteArray?
@@ -343,7 +353,7 @@ object ListeningStatsSync {
         }
         try {
             val numericId = song.cloudId?.takeIf { it > 0L } ?: kotlin.math.abs(song.id.hashCode().toLong()).coerceAtLeast(1L)
-            Socket().use { sock ->
+            (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 5_000)
                 sock.soTimeout = 25_000
                 val out = BufferedOutputStream(sock.getOutputStream())

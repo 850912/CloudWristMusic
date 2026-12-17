@@ -103,6 +103,7 @@ class NetEaseDownloadRepository(context: Context) {
 
     private val indexMutex = Mutex()
     private val activeDownloads = ConcurrentHashMap<Long, Boolean>()
+    @Volatile private var lastLoadedIndexMtime: Long = -1L
 
     private val _tracks = MutableStateFlow<List<DownloadedNetEaseTrack>>(emptyList())
     val tracks: StateFlow<List<DownloadedNetEaseTrack>> = _tracks.asStateFlow()
@@ -208,12 +209,15 @@ class NetEaseDownloadRepository(context: Context) {
             if (file.isFile) file.length() else 0L
         }
 
-    suspend fun reload() = withContext(Dispatchers.IO) {
+    suspend fun reload(force: Boolean = false) = withContext(Dispatchers.IO) {
         indexMutex.withLock {
+            val mtime = if (indexFile.isFile) indexFile.lastModified() else 0L
+            if (!force && lastLoadedIndexMtime == mtime && lastLoadedIndexMtime >= 0L) return@withContext
             val loaded = readIndexSync()
-            _tracks.value = loaded
+            lastLoadedIndexMtime = mtime
             val current = _statuses.value.toMutableMap()
             loaded.forEach { current[it.id] = DownloadStatus.Downloaded(it.filePath, it.fileSizeBytes) }
+            _tracks.value = loaded
             _statuses.value = current
         }
     }

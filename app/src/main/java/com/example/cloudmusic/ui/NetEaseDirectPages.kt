@@ -1125,7 +1125,10 @@ internal fun NetEaseDirectRootPage(
                 Icons.Rounded.GraphicEq,
                 "在线与下载音质",
                 quality.label,
-                { repository.setQuality(quality.next()) },
+                {
+                    val nextQ = if (!isPhone && quality == NetEaseQuality.LOSSLESS) NetEaseQuality.STANDARD else quality.next()
+                    repository.setQuality(nextQ)
+                },
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
@@ -2255,6 +2258,20 @@ internal fun NetEaseProfilePage(
                         value = durationValue,
                         sub = durationNote,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            item {
+                val scrobbleStatus by NetEaseDirectRepository.lastScrobbleStatus.collectAsStateWithLifecycle()
+                if (scrobbleStatus.isNotBlank()) {
+                    Text(
+                        text = "听歌打卡：$scrobbleStatus",
+                        fontSize = if (LocalIsPhone.current) 11.sp else 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
