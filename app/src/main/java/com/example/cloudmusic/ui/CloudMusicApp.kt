@@ -763,11 +763,7 @@ fun CloudMusicApp(
 
             val rootColorDuration = if (reduced || !customization.animationsEnabled) 0 else 420
             val rootTone = animateColorAsState(coverTone, tween(rootColorDuration), label = "root-monet-tone")
-            val activeBackdropSurface = if (currentRoute == "home" || currentRoute == "cloud_home") {
-                if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST
-            } else {
-                BackdropSurface.LIST
-            }
+
 
     val forceRefreshPhoneCovers: () -> Unit = {
         if (!refreshingCovers) {
@@ -801,32 +797,27 @@ fun CloudMusicApp(
                 } else {
                     null
                 }
-                val isSubpage = showPhoneBack
                 CompositionLocalProvider(LocalPhoneBack provides backAction) {
                     Box(
-                        Modifier.fillMaxSize().then(
-                            if (isSubpage) {
-                                Modifier.drawBehind {
-                                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
-                                    drawRect(base.copy(alpha = 0.82f))
-                                }
-                            } else Modifier
-                        )
+                        Modifier.fillMaxSize().drawBehind {
+                            val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
+                            drawRect(base)
+                        },
                     ) {
+                        Backdrop(backdropImage, surface, sharedAuroraPhase)
                         content()
                     }
                 }
             }
 
-            // Single shared live Backdrop behind SwipeDismissableNavHost: 100% identical animated aurora/blur,
-            // zero duplicate full-screen AGSL RuntimeShader passes during page transitions!
+            // Zero-cost Monet ambient canvas underneath SwipeDismissableNavHost (eliminates pure-black flash
+            // during swipe-to-dismiss transitions while keeping Backdrop inside each destination container!)
             Box(
                 Modifier.fillMaxSize().drawBehind {
-                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.16f)
+                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.18f)
                     drawRect(base)
                 },
             ) {
-                Backdrop(backdropImage, activeBackdropSurface, sharedAuroraPhase)
                 val overlayOpen = playerOverlay != PlayerOverlay.NONE
                 val hostScale = animateFloatAsState(
                     targetValue = if (overlayOpen && !reduced) 0.90f else 1f,
