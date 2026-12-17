@@ -35,30 +35,36 @@ import com.kyant.backdrop.shadow.Shadow
  * Uses a SINGLE clean backdrop pass (vibrancy + smooth blur + subtle rim-only lens + specular Highlight/Shadow)
  * with zero double-refraction distortion.
  */
+private val DockOuterContourBrush = Brush.verticalGradient(
+    listOf(
+        Color.White.copy(alpha = 0.34f),
+        Color.White.copy(alpha = 0.12f),
+        Color.White.copy(alpha = 0.22f),
+    ),
+)
+
+private val DockSolidBorderBrush = Brush.verticalGradient(
+    listOf(
+        Color.White.copy(alpha = 0.16f),
+        Color.White.copy(alpha = 0.05f),
+    ),
+)
+
 internal fun Modifier.phoneDockSurface(
     backdrop: Backdrop?,
     shape: Shape,
     style: DockStyle,
     opacityPercent: Int,
     reducedMotion: Boolean,
-): Modifier = composed {
+    tonalBase: Color,
+): Modifier {
     val effectiveStyle = if (reducedMotion || backdrop == null) DockStyle.SOLID_M3E else style
     val alpha = (opacityPercent.coerceIn(0, 100) / 100f)
-    val tonalBase = MaterialTheme.colorScheme.surfaceContainerHigh
 
-    when (effectiveStyle) {
+    return when (effectiveStyle) {
         DockStyle.LIQUID_GLASS -> {
-            // iOS 27 measured Liquid Glass optics (Kyant0/AndroidLiquidGlass + shayann07/liquidglass):
-            // Crystal-clear low blur (4dp) + prismatic rim lens refraction (16dp height, 32dp amount, depth + chromatic dispersion)
-            // + subtle translucent tint & iOS 27 outer contour rim so the background shines vividly through the glass.
+            // Full iOS 27 measured Liquid Glass optics (zero visual compromise, zero Modifier.composed subcomposition!)
             val glassTint = Color(0xFF121620).copy(alpha = (0.07f + alpha * 0.38f).coerceIn(0.06f, 0.52f))
-            val outerContour = Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.34f),
-                    Color.White.copy(alpha = 0.12f),
-                    Color.White.copy(alpha = 0.22f),
-                ),
-            )
             this
                 .drawBackdrop(
                     backdrop = backdrop!!,
@@ -67,10 +73,10 @@ internal fun Modifier.phoneDockSurface(
                         vibrancy()
                         blur(4f.dp.toPx())
                         lens(
-                            refractionHeight = 14f.dp.toPx(),
-                            refractionAmount = 26f.dp.toPx(),
+                            refractionHeight = 16f.dp.toPx(),
+                            refractionAmount = 32f.dp.toPx(),
                             depthEffect = true,
-                            chromaticAberration = false,
+                            chromaticAberration = true,
                         )
                     },
                     highlight = { Highlight.Default },
@@ -80,7 +86,7 @@ internal fun Modifier.phoneDockSurface(
                         drawRect(glassTint)
                     },
                 )
-                .border(0.75.dp, outerContour, shape)
+                .border(0.75.dp, DockOuterContourBrush, shape)
         }
         DockStyle.FROSTED -> {
             val frostedTint = tonalBase.copy(alpha = (0.20f + alpha * 0.64f).coerceIn(0.18f, 0.88f))
@@ -100,16 +106,10 @@ internal fun Modifier.phoneDockSurface(
         }
         DockStyle.SOLID_M3E -> {
             val solidAlpha = (0.64f + alpha * 0.36f).coerceIn(0.60f, 1.0f)
-            val borderBrush = Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.16f),
-                    Color.White.copy(alpha = 0.05f),
-                ),
-            )
             this
                 .clip(shape)
                 .background(tonalBase.copy(alpha = solidAlpha))
-                .border(0.8.dp, borderBrush, shape)
+                .border(0.8.dp, DockSolidBorderBrush, shape)
         }
     }
 }
@@ -127,12 +127,13 @@ internal fun Modifier.phoneDockSelectionBubble(
     style: DockStyle,
     dragging: Boolean,
     reducedMotion: Boolean,
+    primaryContainer: Color,
     motionEnergy: Float = 0f,
     sheenShift: Float = 0f,
-): Modifier = composed {
+): Modifier {
     val effectiveStyle = if (reducedMotion || backdrop == null) DockStyle.SOLID_M3E else style
     val energy = (if (dragging) maxOf(motionEnergy, 0.75f) else motionEnergy).coerceIn(0f, 1f)
-    when (effectiveStyle) {
+    return when (effectiveStyle) {
         DockStyle.LIQUID_GLASS -> {
             val activeLens = energy >= 0.05f
             val rimTop = 0.34f + 0.34f * energy
@@ -246,7 +247,7 @@ internal fun Modifier.phoneDockSelectionBubble(
         DockStyle.SOLID_M3E -> {
             this
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f))
+                .background(primaryContainer.copy(alpha = 0.94f))
         }
     }
 }
@@ -278,11 +279,12 @@ half4 main(float2 fragCoord) {
     float t = uTime;
     float amp = clamp(uAmplitude, 0.35, 1.4);
 
-    // Lightweight 1-stage periodic domain warp + precomputed CPU pole orbits (cuts per-pixel trig ~50%)
-    float2 w = p + float2(
-        0.22 * amp * sin(p.y * 2.6 + t) + 0.11 * amp * cos(p.x * 2.2 - 2.0 * t),
-        0.22 * amp * cos(p.x * 2.5 - t) + 0.11 * amp * sin(p.y * 2.0 + 2.0 * t)
-    );
+    // Full 2-stage organic domain warp with CPU-precomputed pole orbits (100% lossless visuals, fewer per-pixel trig ops)
+    float2 w = p;
+    w.x += 0.22 * amp * sin(p.y * 2.6 + t) + 0.12 * amp * cos(p.x * 2.2 - 2.0 * t);
+    w.y += 0.22 * amp * cos(p.x * 2.5 - t) + 0.12 * amp * sin(p.y * 2.0 + 2.0 * t);
+    w.x += 0.09 * amp * sin(w.y * 3.2 - t + 1.1);
+    w.y += 0.09 * amp * cos(w.x * 3.0 + t + 0.7);
 
     float2 d0 = w - uC0;
     float2 d1 = w - uC1;

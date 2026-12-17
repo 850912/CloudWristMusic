@@ -635,7 +635,7 @@ fun CloudMusicApp(
             com.cloudwrist.music.playback.WidgetStateStore.saveCoverAndNotify(context, themeArtwork)
         }
     }
-    val systemColors = remember(context, lifecycleState) { runCatching { dynamicColorScheme(context) }.getOrNull() }
+    val systemColors = remember(context) { runCatching { dynamicColorScheme(context) }.getOrNull() }
     val fallbackColors = remember(systemColors) { systemColors ?: mediaColorScheme(null) }
     val artworkTheme = rememberArtworkTheme(themeArtwork, fallbackColors, !isRemote && artworkLoading)
     val colors = artworkTheme.colors
@@ -657,7 +657,7 @@ fun CloudMusicApp(
         LocalReducedMotion provides reduced,
         LocalCoverRefreshNonce provides coverRefreshNonce,
         LocalUiCustomization provides customization,
-        LocalIndication provides ripple(color = accent),
+        LocalIndication provides remember(accent) { ripple(color = accent) },
     ) {
         val appTypography = remember(customization.useSystemFont, customization.globalFontWeight) {
             // Register ONLY Normal (400) for HarmonyOS Sans so Android Skia enables real FontSynthesis.Weight
@@ -741,9 +741,6 @@ fun CloudMusicApp(
                 }
             }
             val isCurrentlyPlaying = if (isRemote) remote.playing else local.playing
-            val onLiveBackdropPage = (currentRoute == "home" || currentRoute == "cloud_home") &&
-                homePage > 0 &&
-                playerOverlay == PlayerOverlay.NONE
             val animateAurora = backdropMode == BackdropMode.FLUID &&
                 customization.backgroundStrength > 0 &&
                 lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -751,9 +748,7 @@ fun CloudMusicApp(
                 customization.fluidAmplitude > 0 &&
                 customization.animationMode != AnimationMode.OFF &&
                 !reduced &&
-                isCurrentlyPlaying &&
-                onLiveBackdropPage &&
-                !aodMinimalMode
+                (isPhone || (isCurrentlyPlaying && homePage > 0 && !aodMinimalMode))
             val sharedAuroraPhase = if (animateAurora) {
                 rememberInfiniteTransition(label = "apple-aurora").animateFloat(
                     initialValue = 0f,
@@ -767,11 +762,12 @@ fun CloudMusicApp(
             } else remember { mutableFloatStateOf(0f) }
 
             val rootColorDuration = if (reduced || !customization.animationsEnabled) 0 else 420
-            val rootTone by animateColorAsState(coverTone, tween(rootColorDuration), label = "root-monet-tone")
-            val rootPrimaryContainer by animateColorAsState(colors.primaryContainer, tween(rootColorDuration), label = "root-monet-primary")
-            val rootSecondaryTone by animateColorAsState(secondaryCoverTone, tween(rootColorDuration), label = "root-monet-secondary")
-            val monetBase = if (reduced) Background else lerp(Background, rootTone, 0.22f)
-            val destinationBase = if (reduced) Background else lerp(Background, rootTone, 0.14f)
+            val rootTone = animateColorAsState(coverTone, tween(rootColorDuration), label = "root-monet-tone")
+            val activeBackdropSurface = if (currentRoute == "home" || currentRoute == "cloud_home") {
+                if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST
+            } else {
+                BackdropSurface.LIST
+            }
 
     val forceRefreshPhoneCovers: () -> Unit = {
         if (!refreshingCovers) {
@@ -805,21 +801,32 @@ fun CloudMusicApp(
                 } else {
                     null
                 }
+                val isSubpage = showPhoneBack
                 CompositionLocalProvider(LocalPhoneBack provides backAction) {
-                    Box(Modifier.fillMaxSize().background(destinationBase)) {
-                        Backdrop(backdropImage, surface, sharedAuroraPhase)
+                    Box(
+                        Modifier.fillMaxSize().then(
+                            if (isSubpage) {
+                                Modifier.drawBehind {
+                                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
+                                    drawRect(base.copy(alpha = 0.82f))
+                                }
+                            } else Modifier
+                        )
+                    ) {
                         content()
                     }
                 }
             }
 
-            // Zero-cost Monet ambient canvas underneath SwipeDismissableNavHost (eliminates pure-black flash
-            // during page transitions AND eliminates duplicate full-screen animated Backdrop overdraw!)
+            // Single shared live Backdrop behind SwipeDismissableNavHost: 100% identical animated aurora/blur,
+            // zero duplicate full-screen AGSL RuntimeShader passes during page transitions!
             Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(listOf(monetBase, destinationBase)),
-                ),
+                Modifier.fillMaxSize().drawBehind {
+                    val base = if (reduced) Background else lerp(Background, rootTone.value, 0.16f)
+                    drawRect(base)
+                },
             ) {
+                Backdrop(backdropImage, activeBackdropSurface, sharedAuroraPhase)
                 val overlayOpen = playerOverlay != PlayerOverlay.NONE
                 val hostScale = animateFloatAsState(
                     targetValue = if (overlayOpen && !reduced) 0.90f else 1f,
@@ -1569,21 +1576,22 @@ fun CloudMusicApp(
                                 overlaySwipe.snapTo(SwipeToDismissValue.Default)
                             }
                         }
+                        val overlayBase = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
                         SwipeToDismissBox(
                             state = overlaySwipe,
-                            backgroundScrimColor = if (isSubOverlay) destinationBase else Color.Black.copy(alpha = 0.65f),
-                            contentScrimColor = destinationBase,
+                            backgroundScrimColor = if (isSubOverlay) overlayBase else Color.Black.copy(alpha = 0.65f),
+                            contentScrimColor = overlayBase,
                             backgroundKey = if (isSubOverlay) "overlay-sub-bg" else "overlay-bg",
                             contentKey = "overlay-content",
                         ) { isBg ->
                             if (isBg) {
                                 Box(
                                     Modifier.fillMaxSize().background(
-                                        if (isSubOverlay) destinationBase else Color.Black.copy(alpha = 0.65f),
+                                        if (isSubOverlay) overlayBase else Color.Black.copy(alpha = 0.65f),
                                     ),
                                 )
                             } else {
-                                Box(Modifier.fillMaxSize().background(destinationBase)) {
+                                Box(Modifier.fillMaxSize().background(overlayBase)) {
                                     CompositionLocalProvider(LocalPhoneBack provides (if (isPhone) dismissOverlay else null)) {
                                     val targetOverlay = playerOverlay
                                     when (targetOverlay) {
@@ -2023,8 +2031,8 @@ fun CloudMusicApp(
                             activeLyricLine = activeLyricText,
                             isPlaying = if (isRemote) remote.playing else local.playing,
                             artwork = themeArtwork,
-                            coverTone = rootTone,
-                            secondaryCoverTone = rootSecondaryTone,
+                            coverTone = rootTone.value,
+                            secondaryCoverTone = secondaryCoverTone,
                             accent = accent,
                             progressFraction = if (duration > 0L) (position.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
                             powerSaving = reduced,
@@ -2321,17 +2329,26 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                           transformation: SurfaceTransformation? = null,
                           content: @Composable RowScope.() -> Unit) {
     val haptics = rememberWatchHaptics()
-    val scope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val customization = LocalUiCustomization.current
     val reduced = LocalReducedMotion.current
     val activePress = pressed && !reduced && customization.animationsEnabled
-    val tapPulse = remember { Animatable(1f) }
     var tapFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(tapFlash) {
+        if (tapFlash) {
+            delay(55L)
+            tapFlash = false
+        }
+    }
     val isPhone = LocalIsPhone.current
     val pressSpring = if (reduced) snap<Float>() else spring(dampingRatio = 0.52f, stiffness = 560f)
-    val holdScale = animateFloatAsState(if (activePress) 0.93f else 1f, pressSpring, label = "surface-press")
+    val targetScale = when {
+        activePress -> 0.93f
+        tapFlash -> if (isPhone) 0.965f else 0.93f
+        else -> 1f
+    }
+    val holdScale = animateFloatAsState(targetScale, pressSpring, label = "surface-press")
     val baseFill = optionFill(selected)
     val targetFill = if (activePress || tapFlash) lerp(baseFill, MaterialTheme.colorScheme.primary, 0.24f) else baseFill
     val fillState = animateColorAsState(targetFill,
@@ -2342,7 +2359,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
             modifier = modifier
                 .heightIn(min = if (songRow) 64.dp else 60.dp)
                 .graphicsLayer {
-                    val s = holdScale.value * tapPulse.value
+                    val s = holdScale.value
                     scaleX = s
                     scaleY = s
                 }
@@ -2357,12 +2374,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                     haptics.tap()
                     click()
                     if (!reduced && customization.animationsEnabled) {
-                        scope.launch {
-                            tapFlash = true
-                            tapPulse.animateTo(0.97f, tween(45, easing = FastOutSlowInEasing))
-                            tapPulse.animateTo(1f, spring(dampingRatio = 0.54f, stiffness = 520f))
-                            tapFlash = false
-                        }
+                        tapFlash = true
                     }
                 }
                 .padding(horizontal = if (songRow) 14.dp else 16.dp, vertical = if (songRow) 10.dp else 12.dp)
@@ -2381,18 +2393,13 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
             haptics.tap()
             click()
             if (!reduced && customization.animationsEnabled) {
-                scope.launch {
-                    tapFlash = true
-                    tapPulse.animateTo(0.93f, tween(45, easing = FastOutSlowInEasing))
-                    tapPulse.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 520f))
-                    tapFlash = false
-                }
+                tapFlash = true
             }
         },
         enabled = enabled,
         modifier = modifier.heightIn(min = 56.dp)
             .graphicsLayer {
-                val s = holdScale.value * tapPulse.value
+                val s = holdScale.value
                 scaleX = s
                 scaleY = s
             }
@@ -2428,7 +2435,7 @@ internal fun Cover(
                 title,
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                filterQuality = if (LocalIsPhone.current) androidx.compose.ui.graphics.FilterQuality.Medium else androidx.compose.ui.graphics.FilterQuality.Low,
+                filterQuality = if (LocalIsPhone.current) androidx.compose.ui.graphics.FilterQuality.High else androidx.compose.ui.graphics.FilterQuality.Low,
             )
         } else if (!loadingPlaceholder) {
             GeneratedCover(title, artist)
@@ -4261,6 +4268,7 @@ private fun PhoneBottomNavBar(
                 style = style,
                 opacityPercent = opacityPercent,
                 reducedMotion = reducedMotion,
+                tonalBase = MaterialTheme.colorScheme.surfaceContainerHigh,
             )
             .pointerInput(items.size) {
                 detectHorizontalDragGestures(
@@ -4323,6 +4331,7 @@ private fun PhoneBottomNavBar(
                     style = style,
                     dragging = isDragging,
                     reducedMotion = reducedMotion,
+                    primaryContainer = MaterialTheme.colorScheme.primaryContainer,
                     motionEnergy = motionEnergy,
                     sheenShift = smoothSheen,
                 ),

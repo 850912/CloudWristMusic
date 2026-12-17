@@ -484,7 +484,7 @@ internal fun AppleLyricsPage(
                     withFrameNanos {
                         val sampled = anchor.sample(true)
                         drawClockState.longValue = sampled
-                        if (abs(sampled - lyricClockState.longValue) >= 100L) {
+                        if (abs(sampled - lyricClockState.longValue) >= 40L) {
                             lyricClockState.longValue = sampled
                         }
                     }

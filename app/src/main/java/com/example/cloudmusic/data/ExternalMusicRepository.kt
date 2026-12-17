@@ -24,6 +24,7 @@ enum class ExternalMusicSource(val id: String, val label: String) {
     MIGU("migu", "咪咕官方"),
 }
 
+@androidx.compose.runtime.Immutable
 data class ExternalTrack(
     val id: String,
     val source: ExternalMusicSource,

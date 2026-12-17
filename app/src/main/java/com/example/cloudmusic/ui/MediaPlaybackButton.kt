@@ -237,7 +237,7 @@ internal fun rememberSmoothPlaybackPosition(
             } else {
                 val elapsedScaled = ((SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
                 smoothMs.longValue = (anchorPosMs + elapsedScaled).coerceIn(0L, safeDuration)
-                delay(50L)
+                delay(33L)
             }
         }
     }

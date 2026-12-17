@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executor
 
+@androidx.compose.runtime.Immutable
 data class PlayerUiState(
     val connected: Boolean = false,
     val playing: Boolean = false,

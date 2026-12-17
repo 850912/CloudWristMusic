@@ -50,6 +50,7 @@ enum class RemoteSource(
 data class RemoteQueueSong(val queueId: Long, val mediaId: String?, val title: String,
     val artist: String, val artwork: Bitmap?, val artworkUri: String?)
 
+@androidx.compose.runtime.Immutable
 data class RemotePlayerState(
     val source: RemoteSource = RemoteSource.NETEASE,
     val activePackage: String? = null,

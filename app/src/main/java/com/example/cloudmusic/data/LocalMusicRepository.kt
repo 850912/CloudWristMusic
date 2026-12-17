@@ -25,6 +25,7 @@ enum class SongOrigin(val badge: String?) {
     WATCH_NETEASE("网易云"),
 }
 
+@androidx.compose.runtime.Immutable
 data class Song(
     val id: Long,
     val title: String,

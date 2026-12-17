@@ -58,6 +58,7 @@ internal enum class UiFontWeight(val title: String, val weightValue: Int) {
     }
 }
 
+@androidx.compose.runtime.Immutable
 internal data class UiCustomization(
     val animationMode: AnimationMode = AnimationMode.EXPRESSIVE,
     val lyricSpacing: Int = 10,

@@ -63,6 +63,7 @@ data class NetEasePlaylist(
     val trackCount: Int,
 )
 
+@androidx.compose.runtime.Immutable
 data class NetEaseTrack(
     val id: Long,
     val title: String,
