@@ -42,6 +42,9 @@ import com.cloudwrist.music.data.NetEaseDirectRepository
 import com.cloudwrist.music.data.NetEaseDownloadRepository
 import com.cloudwrist.music.data.ExternalMusicRepository
 import com.cloudwrist.music.data.ExternalTrack
+import com.cloudwrist.music.data.ExternalMusicSource
+import com.cloudwrist.music.data.NetEaseQuality
+import com.cloudwrist.music.data.ResolvedExternalAudio
 import com.cloudwrist.music.data.ListeningStatsRepository
 import com.cloudwrist.music.data.NetEaseTrack
 import kotlinx.coroutines.CoroutineScope
@@ -1287,12 +1290,43 @@ class MusicService : MediaSessionService() {
             val coverUrl = externalRepository.resolveCoverUrl(track)
             val resolvedTrack = if (coverUrl.isNotBlank()) track.copy(coverUrl = coverUrl) else track
             if (coverUrl.isNotBlank()) ExternalPlaybackHost.updateCurrent(resolvedTrack)
-            val streamUrl = externalRepository.resolveStreamUrl(resolvedTrack)
+            val targetQuality = netEaseRepository.effectiveQuality()
+            val directNetEaseDolby = if (
+                targetQuality == NetEaseQuality.DOLBY &&
+                resolvedTrack.source == ExternalMusicSource.NETEASE
+            ) {
+                val sid = resolvedTrack.id.toLongOrNull() ?: 0L
+                if (sid > 0L) {
+                    runCatching { netEaseRepository.resolveTrackAudio(sid, NetEaseQuality.DOLBY) }
+                        .getOrNull()
+                        ?.takeIf { it.isDolbyAtmos && it.url.isNotBlank() }
+                } else null
+            } else null
+
+            val resolvedAudio = if (directNetEaseDolby != null) {
+                ResolvedExternalAudio(
+                    url = directNetEaseDolby.url,
+                    qualityLabel = "杜比全景声",
+                    isDolbyAtmos = true,
+                    isLossless = false,
+                )
+            } else {
+                externalRepository.resolveStreamAudio(resolvedTrack, targetQuality)
+            }
+            val streamUrl = resolvedAudio?.url
             if (streamUrl.isNullOrBlank()) {
                 ExternalPlaybackHost.updateLoading(null)
                 ExternalPlaybackHost.updateError("「${track.title}」在${track.source.label}暂无可用音源，可切换其他音源试试")
                 return@launch
             }
+            NetEasePlaybackHost.updateAudioBadge(
+                when {
+                    resolvedAudio.isDolbyAtmos -> AudioQualityBadge.DOLBY_ATMOS
+                    resolvedAudio.isLossless -> AudioQualityBadge.LOSSLESS
+                    targetQuality == NetEaseQuality.EXHIGH -> AudioQualityBadge.EXHIGH
+                    else -> AudioQualityBadge.STANDARD
+                },
+            )
             val metadata = MediaMetadata.Builder()
                 .setTitle(resolvedTrack.title)
                 .setArtist(resolvedTrack.artist)

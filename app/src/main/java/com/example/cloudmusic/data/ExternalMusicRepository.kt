@@ -44,6 +44,13 @@ data class ExternalTrack(
     }
 }
 
+data class ResolvedExternalAudio(
+    val url: String,
+    val qualityLabel: String = "",
+    val isDolbyAtmos: Boolean = false,
+    val isLossless: Boolean = false,
+)
+
 /**
  * Full-track multi-source open-source music repository (QQ Music, NetEase, Kugou, Kuwo, Migu):
  * - QQ Music: open-source `api.vkeys.cn/v2/music/tencent` (official QQ catalog, 800px covers, 320k/FLAC)
@@ -89,53 +96,129 @@ class ExternalMusicRepository {
     suspend fun resolveStreamUrl(
         track: ExternalTrack,
         quality: NetEaseQuality = NetEaseQuality.EXHIGH,
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = resolveStreamAudio(track, quality)?.url
+
+    suspend fun resolveStreamAudio(
+        track: ExternalTrack,
+        quality: NetEaseQuality = NetEaseQuality.EXHIGH,
+    ): ResolvedExternalAudio? = withContext(Dispatchers.IO) {
         if (track.directStreamUrl.startsWith("http") && quality != NetEaseQuality.LOSSLESS && quality != NetEaseQuality.DOLBY) {
-            return@withContext normalizeHttps(track.directStreamUrl)
+            val u = normalizeHttps(track.directStreamUrl)
+            return@withContext ResolvedExternalAudio(
+                url = u,
+                isDolbyAtmos = isExternalDolby("", u),
+                isLossless = isExternalLossless("", u),
+            )
         }
+        val wantDolby = quality == NetEaseQuality.DOLBY
         when (track.source) {
             ExternalMusicSource.QQ -> {
                 val direct = if (track.urlId.startsWith("joox:")) {
-                    resolveGdStudioStreamUrl("joox", track.urlId.removePrefix("joox:"), quality)
+                    (if (wantDolby) resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ) else null)
+                        ?: resolveGdStudioStreamUrl("joox", track.urlId.removePrefix("joox:"), quality)?.let { wrapResolved(it) }
                 } else {
-                    resolveVkeysQqStreamUrl(track.id, quality)
+                    resolveVkeysQqStreamAudio(track.id, quality)
+                }
+                if (direct != null && (!wantDolby || direct.isDolbyAtmos)) return@withContext direct
+                if (wantDolby) {
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)?.let { return@withContext it }
                 }
                 direct
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.NETEASE, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.NETEASE, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.MIGU, quality)
             }
             ExternalMusicSource.NETEASE -> {
                 val direct = if (track.urlId.startsWith("gd:")) {
-                    resolveGdStudioStreamUrl("netease", track.urlId.removePrefix("gd:"), quality)
+                    (if (wantDolby) resolveVkeysNetEaseStreamAudio(track.id, quality)?.takeIf { it.isDolbyAtmos } else null)
+                        ?: resolveGdStudioStreamUrl("netease", track.urlId.removePrefix("gd:"), quality)?.let { wrapResolved(it) }
                 } else {
-                    resolveVkeysNetEaseStreamUrl(track.id, quality)
-                        ?: resolveGdStudioStreamUrl("netease", track.id, quality)
+                    resolveVkeysNetEaseStreamAudio(track.id, quality)
+                        ?: resolveGdStudioStreamUrl("netease", track.id, quality)?.let { wrapResolved(it) }
+                }
+                if (direct != null && (!wantDolby || direct.isDolbyAtmos)) return@withContext direct
+                if (wantDolby) {
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)?.let { return@withContext it }
                 }
                 direct
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.MIGU, quality)
             }
-            ExternalMusicSource.KUGOU -> resolveKugouStreamUrl(track.id, track.copyrightId, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
-            ExternalMusicSource.KUWO -> resolveKuwoStreamUrl(track.id, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.NETEASE, quality)
-            ExternalMusicSource.MIGU -> resolveMiguStreamUrl(track, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
-                ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
+            ExternalMusicSource.KUGOU -> {
+                if (wantDolby) {
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)?.let { return@withContext it }
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)?.let { return@withContext it }
+                }
+                resolveKugouStreamUrl(track.id, track.copyrightId, quality)?.let { wrapResolved(it) }
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.MIGU, quality)
+            }
+            ExternalMusicSource.KUWO -> {
+                if (wantDolby) {
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)?.let { return@withContext it }
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)?.let { return@withContext it }
+                }
+                resolveKuwoStreamUrl(track.id, quality)?.let { wrapResolved(it) }
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.MIGU, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.NETEASE, quality)
+            }
+            ExternalMusicSource.MIGU -> {
+                if (wantDolby) {
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)?.let { return@withContext it }
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)?.let { return@withContext it }
+                }
+                resolveMiguStreamUrl(track, quality)?.let { wrapResolved(it) }
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
+            }
             ExternalMusicSource.AUTO -> {
-                resolveByCrossSourceSearch(track, ExternalMusicSource.QQ, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.KUWO, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.NETEASE, quality)
-                    ?: resolveByCrossSourceSearch(track, ExternalMusicSource.MIGU, quality)
+                if (wantDolby) {
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.QQ)?.let { return@withContext it }
+                    resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)?.let { return@withContext it }
+                }
+                resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.NETEASE, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.MIGU, quality)
             }
         }
+    }
+
+    private fun wrapResolved(url: String, qualityLabel: String = ""): ResolvedExternalAudio {
+        val dolby = isExternalDolby(qualityLabel, url)
+        val lossless = !dolby && isExternalLossless(qualityLabel, url)
+        return ResolvedExternalAudio(
+            url = url,
+            qualityLabel = qualityLabel,
+            isDolbyAtmos = dolby,
+            isLossless = lossless,
+        )
+    }
+
+    private suspend fun resolveCrossSourceDolbyOnly(
+        track: ExternalTrack,
+        targetSource: ExternalMusicSource,
+    ): ResolvedExternalAudio? {
+        val q = "${track.title} ${track.artist.substringBefore('/').trim()}".trim()
+        val candidates = when (targetSource) {
+            ExternalMusicSource.QQ -> searchVkeysQq(q, 5)
+            ExternalMusicSource.NETEASE -> searchVkeysNetEase(q, 5)
+            else -> emptyList()
+        }
+        val ranked = rankOfficialStudioTracks(candidates, q)
+        for (best in ranked.take(2)) {
+            val resolved = when (targetSource) {
+                ExternalMusicSource.QQ -> resolveVkeysQqStreamAudio(best.id, NetEaseQuality.DOLBY, dolbyOnly = true)
+                ExternalMusicSource.NETEASE -> resolveVkeysNetEaseStreamAudio(best.id, NetEaseQuality.DOLBY, dolbyOnly = true)
+                else -> null
+            }
+            if (resolved != null && resolved.isDolbyAtmos) return resolved
+        }
+        return null
     }
 
     suspend fun resolveCoverUrl(track: ExternalTrack): String = withContext(Dispatchers.IO) {
@@ -150,15 +233,15 @@ class ExternalMusicRepository {
         ""
     }
 
-    private suspend fun resolveByCrossSourceSearch(
+    private suspend fun resolveByCrossSourceSearchAudio(
         track: ExternalTrack,
         fallbackSource: ExternalMusicSource,
         quality: NetEaseQuality = NetEaseQuality.EXHIGH,
-    ): String? {
+    ): ResolvedExternalAudio? {
         val q = "${track.title} ${track.artist.substringBefore('/').trim()}".trim()
         val candidates = when (fallbackSource) {
             ExternalMusicSource.QQ -> searchVkeysQq(q, 6) + searchGdStudio(q, "joox", ExternalMusicSource.QQ, 6)
-            ExternalMusicSource.NETEASE -> searchGdStudio(q, "netease", ExternalMusicSource.NETEASE, 6) + searchVkeysNetEase(q, 6)
+            ExternalMusicSource.NETEASE -> searchVkeysNetEase(q, 6) + searchGdStudio(q, "netease", ExternalMusicSource.NETEASE, 6)
             ExternalMusicSource.KUGOU -> searchKugouOfficial(q, 6)
             ExternalMusicSource.KUWO -> searchKuwoOfficial(q, 8)
             ExternalMusicSource.MIGU -> searchMiguOfficial(q, 8)
@@ -168,21 +251,21 @@ class ExternalMusicRepository {
         for (best in ranked.take(2)) {
             val resolved = when (best.source) {
                 ExternalMusicSource.QQ -> if (best.urlId.startsWith("joox:")) {
-                    resolveGdStudioStreamUrl("joox", best.urlId.removePrefix("joox:"), quality)
+                    resolveGdStudioStreamUrl("joox", best.urlId.removePrefix("joox:"), quality)?.let { wrapResolved(it) }
                 } else {
-                    resolveVkeysQqStreamUrl(best.id, quality)
+                    resolveVkeysQqStreamAudio(best.id, quality)
                 }
                 ExternalMusicSource.NETEASE -> if (best.urlId.startsWith("gd:")) {
-                    resolveGdStudioStreamUrl("netease", best.urlId.removePrefix("gd:"), quality)
+                    resolveGdStudioStreamUrl("netease", best.urlId.removePrefix("gd:"), quality)?.let { wrapResolved(it) }
                 } else {
-                    resolveVkeysNetEaseStreamUrl(best.id, quality)
+                    resolveVkeysNetEaseStreamAudio(best.id, quality)
                 }
-                ExternalMusicSource.KUGOU -> resolveKugouStreamUrl(best.id, best.copyrightId, quality)
-                ExternalMusicSource.KUWO -> resolveKuwoStreamUrl(best.id, quality)
-                ExternalMusicSource.MIGU -> resolveMiguStreamUrl(best, quality)
+                ExternalMusicSource.KUGOU -> resolveKugouStreamUrl(best.id, best.copyrightId, quality)?.let { wrapResolved(it) }
+                ExternalMusicSource.KUWO -> resolveKuwoStreamUrl(best.id, quality)?.let { wrapResolved(it) }
+                ExternalMusicSource.MIGU -> resolveMiguStreamUrl(best, quality)?.let { wrapResolved(it) }
                 ExternalMusicSource.AUTO -> null
             }
-            if (!resolved.isNullOrBlank()) return resolved
+            if (resolved != null && resolved.url.isNotBlank()) return resolved
         }
         return null
     }
@@ -196,28 +279,48 @@ class ExternalMusicRepository {
         return parseVkeysQqSearchJson(raw)
     }
 
-    private suspend fun resolveVkeysQqStreamUrl(id: String, quality: NetEaseQuality): String? {
+    private suspend fun resolveVkeysQqStreamAudio(
+        id: String,
+        quality: NetEaseQuality,
+        dolbyOnly: Boolean = false,
+    ): ResolvedExternalAudio? {
         val cleanId = id.trim()
         if (cleanId.isBlank()) return null
-        val qOrder = when (quality) {
-            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf(10, 8, 6, 4)
-            NetEaseQuality.EXHIGH -> listOf(8, 6, 4)
-            NetEaseQuality.STANDARD -> listOf(4, 6, 8)
+        val qOrder = when {
+            dolbyOnly -> listOf(12, 13)
+            quality == NetEaseQuality.DOLBY -> listOf(12, 13, 11, 10, 8, 6, 4)
+            quality == NetEaseQuality.LOSSLESS -> listOf(11, 10, 8, 6, 4)
+            quality == NetEaseQuality.EXHIGH -> listOf(8, 6, 4)
+            else -> listOf(4, 6, 8)
         }
         val paramName = if (cleanId.all { it.isDigit() }) "id" else "mid"
+        var bestFallback: ResolvedExternalAudio? = null
         for (q in qOrder) {
             val raw = httpGet("https://api.vkeys.cn/v2/music/tencent?$paramName=${URLEncoder.encode(cleanId, "UTF-8")}&quality=$q")
                 ?: continue
-            val url = runCatching {
+            val resolved = runCatching {
                 val obj = JSONObject(raw.trim())
                 if (obj.optInt("code", -1) != 200) return@runCatching null
                 val data = obj.optJSONObject("data") ?: return@runCatching null
                 val streamUrl = data.optString("url").trim()
-                if (streamUrl.startsWith("http") && streamUrl != "null") normalizeHttps(streamUrl) else null
+                if (!streamUrl.startsWith("http") || streamUrl == "null") return@runCatching null
+                val normalized = normalizeHttps(streamUrl)
+                val qLabel = data.optString("quality").trim()
+                wrapResolved(normalized, qLabel)
             }.getOrNull()
-            if (!url.isNullOrBlank()) return url
+            if (resolved != null) {
+                if (dolbyOnly) {
+                    if (resolved.isDolbyAtmos) return resolved
+                    continue
+                }
+                if (quality == NetEaseQuality.DOLBY && q in 12..13 && !resolved.isDolbyAtmos) {
+                    if (bestFallback == null) bestFallback = resolved
+                    continue
+                }
+                return resolved
+            }
         }
-        return null
+        return if (dolbyOnly) null else bestFallback
     }
 
     private suspend fun searchVkeysNetEase(query: String, limit: Int): List<ExternalTrack> {
@@ -226,27 +329,47 @@ class ExternalMusicRepository {
         return parseVkeysNetEaseSearchJson(raw)
     }
 
-    private suspend fun resolveVkeysNetEaseStreamUrl(id: String, quality: NetEaseQuality): String? {
+    private suspend fun resolveVkeysNetEaseStreamAudio(
+        id: String,
+        quality: NetEaseQuality,
+        dolbyOnly: Boolean = false,
+    ): ResolvedExternalAudio? {
         val cleanId = id.trim()
         if (cleanId.isBlank()) return null
-        val qOrder = when (quality) {
-            NetEaseQuality.DOLBY, NetEaseQuality.LOSSLESS -> listOf(5, 4, 3, 2)
-            NetEaseQuality.EXHIGH -> listOf(4, 3, 2)
-            NetEaseQuality.STANDARD -> listOf(2, 3, 4)
+        val qOrder = when {
+            dolbyOnly -> listOf(9, 7)
+            quality == NetEaseQuality.DOLBY -> listOf(9, 7, 6, 5, 4, 3, 2)
+            quality == NetEaseQuality.LOSSLESS -> listOf(5, 4, 3, 2)
+            quality == NetEaseQuality.EXHIGH -> listOf(4, 3, 2)
+            else -> listOf(2, 3, 4)
         }
+        var bestFallback: ResolvedExternalAudio? = null
         for (q in qOrder) {
             val raw = httpGet("https://api.vkeys.cn/v2/music/netease?id=${URLEncoder.encode(cleanId, "UTF-8")}&quality=$q")
                 ?: continue
-            val url = runCatching {
+            val resolved = runCatching {
                 val obj = JSONObject(raw.trim())
                 if (obj.optInt("code", -1) != 200) return@runCatching null
                 val data = obj.optJSONObject("data") ?: return@runCatching null
                 val streamUrl = data.optString("url").trim()
-                if (streamUrl.startsWith("http") && streamUrl != "null") normalizeHttps(streamUrl) else null
+                if (!streamUrl.startsWith("http") || streamUrl == "null") return@runCatching null
+                val normalized = normalizeHttps(streamUrl)
+                val qLabel = data.optString("quality").ifBlank { data.optString("level") }.trim()
+                wrapResolved(normalized, qLabel)
             }.getOrNull()
-            if (!url.isNullOrBlank()) return url
+            if (resolved != null) {
+                if (dolbyOnly) {
+                    if (resolved.isDolbyAtmos) return resolved
+                    continue
+                }
+                if (quality == NetEaseQuality.DOLBY && q in listOf(9, 7) && !resolved.isDolbyAtmos) {
+                    if (bestFallback == null) bestFallback = resolved
+                    continue
+                }
+                return resolved
+            }
         }
-        return null
+        return if (dolbyOnly) null else bestFallback
     }
 
     // -------------------------------------------------------------------------
@@ -788,6 +911,26 @@ class ExternalMusicRepository {
                     copyrightId = copyrightId,
                 )
             }
+        }
+
+        internal fun isExternalDolby(qualityLabel: String, url: String = ""): Boolean {
+            val q = qualityLabel.lowercase()
+            val u = url.lowercase()
+            return q.contains("杜比") || q.contains("全景声") || q.contains("dolby") ||
+                q.contains("atmos") || q.contains("空间音频") || q.contains("eac3") ||
+                q.contains("ec-3") || q.contains("ac4") || q.contains("ac-4") ||
+                u.contains("/d001") || u.contains("/d000") || u.contains("/q000") ||
+                u.contains("dolby") || u.contains("atmos") || u.contains("eac3") || u.contains("joc")
+        }
+
+        internal fun isExternalLossless(qualityLabel: String, url: String = ""): Boolean {
+            if (isExternalDolby(qualityLabel, url)) return false
+            val q = qualityLabel.lowercase()
+            val u = url.lowercase()
+            return q.contains("无损") || q.contains("sq") || q.contains("flac") ||
+                q.contains("hi-res") || q.contains("hires") || q.contains("母带") ||
+                q.contains("master") || q.contains("臻品") ||
+                u.contains(".flac") || u.contains("/f000") || u.contains("/rs01")
         }
     }
 }

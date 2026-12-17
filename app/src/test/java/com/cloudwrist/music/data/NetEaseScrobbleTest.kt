@@ -103,6 +103,12 @@ class NetEaseScrobbleTest {
         assertTrue(NetEaseDirectRepository.isDolbyAudio("exhigh", "eac3-joc"))
         assertTrue(NetEaseDirectRepository.isDolbyAudio("lossless", "ac-4"))
         assertFalse(NetEaseDirectRepository.isDolbyAudio("lossless", "flac"))
+        assertTrue(ExternalMusicRepository.isExternalDolby("杜比全景声", "https://ws.stream.qqmusic.qq.com/D001003t4TGX46UGp7.mp4"))
+        assertTrue(ExternalMusicRepository.isExternalDolby("臻品全景声", "https://ws.stream.qqmusic.qq.com/Q000123.m4a"))
+        assertTrue(ExternalMusicRepository.isExternalDolby("", "https://ws.stream.qqmusic.qq.com/D00100abc.mp4"))
+        assertFalse(ExternalMusicRepository.isExternalDolby("SQ无损音质", "https://ws.stream.qqmusic.qq.com/F000123.flac"))
+        assertTrue(ExternalMusicRepository.isExternalLossless("SQ无损音质", "https://ws.stream.qqmusic.qq.com/F000123.flac"))
+        assertFalse(ExternalMusicRepository.isExternalLossless("杜比全景声", "https://ws.stream.qqmusic.qq.com/D001003t4TGX46UGp7.mp4"))
     }
 
     @Test
