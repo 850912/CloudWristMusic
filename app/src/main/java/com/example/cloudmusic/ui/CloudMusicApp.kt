@@ -805,23 +805,46 @@ fun CloudMusicApp(
                     null
                 }
                 CompositionLocalProvider(LocalPhoneBack provides backAction) {
-                    Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier.fillMaxSize().drawBehind {
+                            val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
+                            drawRect(base)
+                        },
+                    ) {
+                        Backdrop(backdropImage, surface, sharedAuroraPhase)
                         content()
                     }
                 }
             }
 
-            // Single shared live AGSL/Blur Backdrop behind SwipeDismissableNavHost:
-            // Combined with transparent SwipeToDismiss scrims, the live Backdrop stays 100% visible
-            // at rest AND during every forward/back navigation transition (zero unrendered gaps, zero double shader!)
+            // Transition-only underlay live Backdrop behind SwipeDismissableNavHost:
+            // - At rest: 0 double shader (only the active opaque DestinationScreen draws Backdrop, so previous
+            //   pages NEVER ghost/linger through incoming pages!).
+            // - On frame 0 of navigation/swipe/overlay: seamlessly fills the container behind SwipeDismissableNavHost
+            //   with the exact same live AGSL/Blur Backdrop (zero unrendered dark borders during transitions!).
+            val overlayOpen = playerOverlay != PlayerOverlay.NONE
+            var lastSettledRoute by remember { mutableStateOf(currentRoute) }
+            val routeChanging = currentRoute != lastSettledRoute
+            LaunchedEffect(currentRoute) {
+                if (currentRoute != lastSettledRoute) {
+                    delay(450L)
+                    lastSettledRoute = currentRoute
+                }
+            }
+            val showUnderlayBackdrop = routeChanging ||
+                overlayOpen ||
+                swipeDismissState.isAnimationRunning ||
+                swipeDismissState.currentValue != SwipeToDismissValue.Default ||
+                swipeDismissState.targetValue != SwipeToDismissValue.Default
             Box(
                 Modifier.fillMaxSize().drawBehind {
                     val base = if (reduced) Background else lerp(Background, rootTone.value, 0.16f)
                     drawRect(base)
                 },
             ) {
-                Backdrop(backdropImage, activeBackdropSurface, sharedAuroraPhase)
-                val overlayOpen = playerOverlay != PlayerOverlay.NONE
+                if (showUnderlayBackdrop) {
+                    Backdrop(backdropImage, activeBackdropSurface, sharedAuroraPhase)
+                }
                 val hostScale = animateFloatAsState(
                     targetValue = if (overlayOpen && !reduced) 0.90f else 1f,
                     animationSpec = if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 320f),
@@ -843,10 +866,6 @@ fun CloudMusicApp(
                             scaleY = hostScale.value
                             alpha = hostAlpha.value
                         },
-                    ) {
-                    CompositionLocalProvider(
-                        LocalSwipeToDismissBackgroundScrimColor provides Color.Transparent,
-                        LocalSwipeToDismissContentScrimColor provides Color.Transparent,
                     ) {
                     SwipeDismissableNavHost(
                         navController = navController,
@@ -1524,7 +1543,6 @@ fun CloudMusicApp(
                             }
                         }
 
-                    }
                     }
                     }
                     // Contextual Pop-Up modal overlay for Player controls (Volume / Progress / Playback Options)
