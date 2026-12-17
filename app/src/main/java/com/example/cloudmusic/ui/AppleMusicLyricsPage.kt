@@ -484,7 +484,7 @@ internal fun AppleLyricsPage(
                     withFrameNanos {
                         val sampled = anchor.sample(true)
                         drawClockState.longValue = sampled
-                        if (abs(sampled - lyricClockState.longValue) >= 40L) {
+                        if (abs(sampled - lyricClockState.longValue) >= 100L) {
                             lyricClockState.longValue = sampled
                         }
                     }
@@ -1603,10 +1603,7 @@ internal fun AppleLyricRow(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    compositingStrategy = when {
-                        staticBlur != null && isPhoneBlur -> CompositingStrategy.Offscreen
-                        else -> CompositingStrategy.Auto
-                    }
+                    compositingStrategy = CompositingStrategy.Auto
                     scaleX = scale.value
                     scaleY = scale.value
                     transformOrigin = TransformOrigin(pivotX, 0.5f)

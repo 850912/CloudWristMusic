@@ -2,7 +2,10 @@ package com.cloudwrist.music.ui
 
 import android.graphics.Matrix
 import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.cloudwrist.music.playback.PlaybackExtrasHost
 import kotlinx.coroutines.delay
 import androidx.compose.animation.AnimatedContent
@@ -58,7 +61,7 @@ import androidx.wear.compose.material3.MaterialTheme
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
-internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing: Boolean, toggle: () -> Unit, diameter: Dp = 68.dp) {
+internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing: Boolean, toggle: () -> Unit, diameter: Dp = 68.dp, active: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val customization = LocalUiCustomization.current
     val reduced = LocalReducedMotion.current || !customization.animationsEnabled
@@ -95,12 +98,8 @@ internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing:
         durationMs = duration,
         playing = playing,
         reduced = reduced,
+        active = active,
     )
-    val fraction by remember(smoothPosMs, duration) {
-        derivedStateOf {
-            if (duration > 0L) (smoothPosMs.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-        }
-    }
     val fade = if (reduced) 0 else customization.fadeDuration
     val fillColor = animateColorAsState(colors.primary, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "media-fill")
     val ringColor = animateColorAsState(colors.primaryContainer.copy(alpha = 0.62f), MaterialTheme.motionScheme.defaultEffectsSpec(), label = "media-ring-color")
@@ -112,7 +111,6 @@ internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing:
             .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
             .semantics {
                 contentDescription = if (playing) "暂停" else "播放"
-                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
             }
             .drawWithCache {
                 val outline = morph.toPath(shapeProgress.value.coerceIn(0f, 1f))
@@ -132,22 +130,25 @@ internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing:
                 val measure = PathMeasure().apply { setPath(ring, false) }
                 val elapsed = Path()
                 val stroke = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round)
+                val auraRadius = size.maxDimension * 0.72f
+                val auraBrush = Brush.radialGradient(
+                    colors = listOf(colors.primary, Color.Transparent),
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = auraRadius,
+                )
                 onDrawBehind {
                     val aura = auraPulse.value
                     if (aura > 0.01f) {
                         drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(fillColor.value.copy(alpha = aura), Color.Transparent),
-                                center = center,
-                                radius = size.maxDimension * 0.72f,
-                            ),
-                            radius = size.maxDimension * 0.72f,
+                            brush = auraBrush,
+                            radius = auraRadius,
+                            alpha = aura,
                         )
                     }
                     drawPath(fill, fillColor.value)
                     drawPath(ring, ringColor.value, style = stroke)
                     elapsed.reset()
-                    val value = fraction.coerceIn(0f, 1f)
+                    val value = if (duration > 0L) (smoothPosMs.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
                     if (value > 0f) {
                         measure.getSegment(0f, measure.length * value, elapsed)
                         drawPath(elapsed, fillColor.value, style = stroke)
@@ -194,20 +195,23 @@ internal fun rememberSmoothPlaybackPosition(
     durationMs: Long,
     playing: Boolean,
     reduced: Boolean,
+    active: Boolean = true,
 ): State<Long> {
     val safeDuration = durationMs.coerceAtLeast(0L)
     val speed by PlaybackExtrasHost.playbackSpeed.collectAsStateWithLifecycle()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val smoothMs = remember { mutableLongStateOf(reportedPosition.value.coerceAtLeast(0L)) }
     var anchorPosMs by remember { mutableLongStateOf(reportedPosition.value.coerceAtLeast(0L)) }
     var anchorRealtimeMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
 
-    LaunchedEffect(reportedPosition.value, playing, safeDuration, speed) {
+    LaunchedEffect(reportedPosition.value, playing, safeDuration, speed, active) {
         val reported = reportedPosition.value.coerceIn(0L, if (safeDuration > 0L) safeDuration else Long.MAX_VALUE)
         val now = SystemClock.elapsedRealtime()
         val elapsedScaled = ((now - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
         val predicted = if (playing) anchorPosMs + elapsedScaled else anchorPosMs
         val drift = kotlin.math.abs(reported - predicted)
-        if (!playing || drift > 1_400L || reported == 0L) {
+        if (!playing || !active || drift > 1_400L || reported == 0L) {
             anchorPosMs = reported
             anchorRealtimeMs = now
             smoothMs.longValue = reported
@@ -219,8 +223,8 @@ internal fun rememberSmoothPlaybackPosition(
     }
 
     val isPhone = LocalIsPhone.current
-    LaunchedEffect(playing, reduced, safeDuration, isPhone, speed) {
-        if (!playing || reduced || safeDuration <= 0L) {
+    LaunchedEffect(playing, reduced, safeDuration, isPhone, speed, active, isResumed) {
+        if (!active || !isResumed || !playing || reduced || safeDuration <= 0L) {
             smoothMs.longValue = reportedPosition.value.coerceIn(0L, if (safeDuration > 0L) safeDuration else Long.MAX_VALUE)
             return@LaunchedEffect
         }
@@ -233,7 +237,7 @@ internal fun rememberSmoothPlaybackPosition(
             } else {
                 val elapsedScaled = ((SystemClock.elapsedRealtime() - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
                 smoothMs.longValue = (anchorPosMs + elapsedScaled).coerceIn(0L, safeDuration)
-                delay(33L)
+                delay(50L)
             }
         }
     }

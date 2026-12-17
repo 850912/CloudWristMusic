@@ -67,10 +67,10 @@ internal fun Modifier.phoneDockSurface(
                         vibrancy()
                         blur(4f.dp.toPx())
                         lens(
-                            refractionHeight = 16f.dp.toPx(),
-                            refractionAmount = 32f.dp.toPx(),
+                            refractionHeight = 14f.dp.toPx(),
+                            refractionAmount = 26f.dp.toPx(),
                             depthEffect = true,
-                            chromaticAberration = true,
+                            chromaticAberration = false,
                         )
                     },
                     highlight = { Highlight.Default },
@@ -261,6 +261,10 @@ uniform float2 uResolution;
 uniform float uTime;
 uniform float uIntensity;
 uniform float uAmplitude;
+uniform float2 uC0;
+uniform float2 uC1;
+uniform float2 uC2;
+uniform float2 uC3;
 uniform float4 uColor0;
 uniform float4 uColor1;
 uniform float4 uColor2;
@@ -274,33 +278,29 @@ half4 main(float2 fragCoord) {
     float t = uTime;
     float amp = clamp(uAmplitude, 0.35, 1.4);
 
-    // 2-stage organic domain warp using STRICT integer multiples of t (1.0, 2.0) for seamless 2*PI periodicity
-    float2 w = p;
-    w.x += 0.22 * amp * sin(p.y * 2.6 + t)       + 0.12 * amp * cos(p.x * 2.2 - 2.0 * t);
-    w.y += 0.22 * amp * cos(p.x * 2.5 - t)       + 0.12 * amp * sin(p.y * 2.0 + 2.0 * t);
-    w.x += 0.09 * amp * sin(w.y * 3.2 - t + 1.1);
-    w.y += 0.09 * amp * cos(w.x * 3.0 + t + 0.7);
+    // Lightweight 1-stage periodic domain warp + precomputed CPU pole orbits (cuts per-pixel trig ~50%)
+    float2 w = p + float2(
+        0.22 * amp * sin(p.y * 2.6 + t) + 0.11 * amp * cos(p.x * 2.2 - 2.0 * t),
+        0.22 * amp * cos(p.x * 2.5 - t) + 0.11 * amp * sin(p.y * 2.0 + 2.0 * t)
+    );
 
-    // 4 high-contrast orbiting chromatic poles with strict integer harmonic speeds
-    float2 c0 = float2(0.36 * sin(t),              0.38 * cos(t) - 0.12);
-    float2 c1 = float2(0.42 * cos(t + 1.9),        0.34 * sin(t + 1.1) + 0.14);
-    float2 c2 = float2(0.34 * sin(2.0 * t + 3.5),  0.40 * cos(t + 2.6) - 0.04);
-    float2 c3 = float2(0.38 * cos(t + 4.9),        0.32 * sin(2.0 * t + 4.0) + 0.08);
-
-    float w0 = exp(-dot(w - c0, w - c0) * 4.4);
-    float w1 = exp(-dot(w - c1, w - c1) * 3.8);
-    float w2 = exp(-dot(w - c2, w - c2) * 4.2);
-    float w3 = exp(-dot(w - c3, w - c3) * 4.8);
+    float2 d0 = w - uC0;
+    float2 d1 = w - uC1;
+    float2 d2 = w - uC2;
+    float2 d3 = w - uC3;
+    float w0 = exp(-dot(d0, d0) * 4.4);
+    float w1 = exp(-dot(d1, d1) * 3.8);
+    float w2 = exp(-dot(d2, d2) * 4.2);
+    float w3 = exp(-dot(d3, d3) * 4.8);
     float wSum = w0 + w1 + w2 + w3 + 0.10;
 
     float3 col = (uColor0.rgb * w0 + uColor1.rgb * w1 + uColor2.rgb * w2 + uColor3.rgb * w3) / wSum;
 
-    // Periodic luminous aurora crest
-    float ridge = pow(clamp(0.5 + 0.5 * sin(w.x * 3.0 + w.y * 2.6 + t), 0.0, 1.0), 3.0);
+    float r = clamp(0.5 + 0.5 * sin(w.x * 3.0 + w.y * 2.6 + t), 0.0, 1.0);
+    float ridge = r * r * r;
     col += uColor3.rgb * ridge * 0.22 * uIntensity;
 
-    float dist = length(p);
-    float vig = clamp(1.06 - dist * 0.58, 0.36, 1.0);
+    float vig = clamp(1.06 - length(p) * 0.58, 0.36, 1.0);
     float3 deepBase = uColor1.rgb * 0.22;
     col = mix(deepBase, col, uIntensity) * vig;
     return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
@@ -370,10 +370,15 @@ internal fun AppleMusicFluidMeshBackground(
                 .fillMaxSize()
                 .drawWithCache {
                     onDrawBehind {
+                        val t = (if (driftEnabled) phase.value else 1.25f).toDouble()
                         shader.setFloatUniform("uResolution", size.width, size.height)
-                        shader.setFloatUniform("uTime", if (driftEnabled) phase.value else 1.25f)
+                        shader.setFloatUniform("uTime", t.toFloat())
                         shader.setFloatUniform("uIntensity", intensity)
                         shader.setFloatUniform("uAmplitude", amplitude.coerceIn(0.35f, 1.4f))
+                        shader.setFloatUniform("uC0", (0.36 * kotlin.math.sin(t)).toFloat(), (0.38 * kotlin.math.cos(t) - 0.12).toFloat())
+                        shader.setFloatUniform("uC1", (0.42 * kotlin.math.cos(t + 1.9)).toFloat(), (0.34 * kotlin.math.sin(t + 1.1) + 0.14).toFloat())
+                        shader.setFloatUniform("uC2", (0.34 * kotlin.math.sin(2.0 * t + 3.5)).toFloat(), (0.40 * kotlin.math.cos(t + 2.6) - 0.04).toFloat())
+                        shader.setFloatUniform("uC3", (0.38 * kotlin.math.cos(t + 4.9)).toFloat(), (0.32 * kotlin.math.sin(2.0 * t + 4.0) + 0.08).toFloat())
                         shader.setFloatUniform("uColor0", polePrimary.red, polePrimary.green, polePrimary.blue, 1f)
                         shader.setFloatUniform("uColor1", poleDeepShadow.red, poleDeepShadow.green, poleDeepShadow.blue, 1f)
                         shader.setFloatUniform("uColor2", poleAnalogous.red, poleAnalogous.green, poleAnalogous.blue, 1f)

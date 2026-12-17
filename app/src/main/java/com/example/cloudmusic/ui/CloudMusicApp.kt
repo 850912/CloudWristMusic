@@ -741,6 +741,9 @@ fun CloudMusicApp(
                 }
             }
             val isCurrentlyPlaying = if (isRemote) remote.playing else local.playing
+            val onLiveBackdropPage = (currentRoute == "home" || currentRoute == "cloud_home") &&
+                homePage > 0 &&
+                playerOverlay == PlayerOverlay.NONE
             val animateAurora = backdropMode == BackdropMode.FLUID &&
                 customization.backgroundStrength > 0 &&
                 lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -748,7 +751,9 @@ fun CloudMusicApp(
                 customization.fluidAmplitude > 0 &&
                 customization.animationMode != AnimationMode.OFF &&
                 !reduced &&
-                (isPhone || (isCurrentlyPlaying && homePage > 0 && !aodMinimalMode))
+                isCurrentlyPlaying &&
+                onLiveBackdropPage &&
+                !aodMinimalMode
             val sharedAuroraPhase = if (animateAurora) {
                 rememberInfiniteTransition(label = "apple-aurora").animateFloat(
                     initialValue = 0f,
@@ -816,12 +821,12 @@ fun CloudMusicApp(
                 ),
             ) {
                 val overlayOpen = playerOverlay != PlayerOverlay.NONE
-                val hostScale by animateFloatAsState(
+                val hostScale = animateFloatAsState(
                     targetValue = if (overlayOpen && !reduced) 0.90f else 1f,
                     animationSpec = if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 320f),
                     label = "host-recede-scale",
                 )
-                val hostAlpha by animateFloatAsState(
+                val hostAlpha = animateFloatAsState(
                     targetValue = if (overlayOpen) 0.35f else 1f,
                     animationSpec = if (reduced) snap() else tween(200, easing = FastOutSlowInEasing),
                     label = "host-recede-alpha",
@@ -833,9 +838,9 @@ fun CloudMusicApp(
                     Box(Modifier.fillMaxSize()) {
                     Box(
                         Modifier.fillMaxSize().graphicsLayer {
-                            scaleX = hostScale
-                            scaleY = hostScale
-                            alpha = hostAlpha
+                            scaleX = hostScale.value
+                            scaleY = hostScale.value
+                            alpha = hostAlpha.value
                         },
                     ) {
                     SwipeDismissableNavHost(
@@ -2324,17 +2329,13 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
     val activePress = pressed && !reduced && customization.animationsEnabled
     val tapPulse = remember { Animatable(1f) }
     var tapFlash by remember { mutableStateOf(false) }
+    val isPhone = LocalIsPhone.current
     val pressSpring = if (reduced) snap<Float>() else spring(dampingRatio = 0.52f, stiffness = 560f)
-    val cornerSpring = if (reduced) snap<androidx.compose.ui.unit.Dp>() else spring(dampingRatio = 0.58f, stiffness = 520f)
     val holdScale = animateFloatAsState(if (activePress) 0.93f else 1f, pressSpring, label = "surface-press")
-    val corner by animateDpAsState(if (songRow) { if (activePress || tapFlash) SongPressedCorner else SongCorner }
-        else { if (activePress || tapFlash) OptionPressedCorner else OptionCorner },
-        cornerSpring, label = "surface-shape")
     val baseFill = optionFill(selected)
     val targetFill = if (activePress || tapFlash) lerp(baseFill, MaterialTheme.colorScheme.primary, 0.24f) else baseFill
-    val fill by animateColorAsState(targetFill,
+    val fillState = animateColorAsState(targetFill,
         if (reduced) snap() else tween(130, easing = FastOutSlowInEasing), label = "surface-selection")
-    val isPhone = LocalIsPhone.current
     if (isPhone) {
         val phoneShape = RoundedCornerShape(if (songRow) 20.dp else 22.dp)
         Row(
@@ -2346,7 +2347,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                     scaleY = s
                 }
                 .clip(phoneShape)
-                .background(fill)
+                .drawBehind { drawRect(fillState.value) }
                 .clickable(
                     enabled = enabled,
                     interactionSource = interaction,
@@ -2371,6 +2372,10 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         )
         return
     }
+    val cornerSpring = if (reduced) snap<androidx.compose.ui.unit.Dp>() else spring(dampingRatio = 0.58f, stiffness = 520f)
+    val corner by animateDpAsState(if (songRow) { if (activePress || tapFlash) SongPressedCorner else SongCorner }
+        else { if (activePress || tapFlash) OptionPressedCorner else OptionCorner },
+        cornerSpring, label = "surface-shape")
     FilledTonalButton(
         onClick = {
             haptics.tap()
@@ -2395,7 +2400,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         shape = RoundedCornerShape(corner),
         interactionSource = interaction,
         transformation = transformation,
-        colors = ButtonDefaults.filledTonalButtonColors(containerColor = fill, contentColor = Foreground),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = fillState.value, contentColor = Foreground),
         contentPadding = if (songRow) PaddingValues(horizontal = 10.dp, vertical = 7.dp) else OptionPadding,
         content = content,
     )
@@ -2423,7 +2428,7 @@ internal fun Cover(
                 title,
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                filterQuality = if (LocalIsPhone.current) androidx.compose.ui.graphics.FilterQuality.High else androidx.compose.ui.graphics.FilterQuality.Low,
+                filterQuality = if (LocalIsPhone.current) androidx.compose.ui.graphics.FilterQuality.Medium else androidx.compose.ui.graphics.FilterQuality.Low,
             )
         } else if (!loadingPlaceholder) {
             GeneratedCover(title, artist)
@@ -2591,6 +2596,7 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
             lastDirActionMs = lastDirActionMs,
             artworkKey = artworkKey,
             openQualityPicker = openQualityPicker,
+            visible = inputActive,
         )
         return
     }
@@ -2673,7 +2679,7 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
         Row(Modifier.align(Alignment.Center).offset(y = -maxHeight * 0.01f).height(68.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
             IconControl(Icons.Rounded.SkipPrevious, "上一首", previousTrack, mediaAction = true)
-            MediaPlaybackButton(position, duration, playing, togglePlayback, diameter = if (compact) 60.dp else 68.dp)
+            MediaPlaybackButton(position, duration, playing, togglePlayback, diameter = if (compact) 60.dp else 68.dp, active = inputActive)
             IconControl(Icons.Rounded.SkipNext, "下一首", nextTrack, mediaAction = true)
         }
         val volInteraction = remember { MutableInteractionSource() }
@@ -2766,6 +2772,7 @@ private fun PhonePlayerPage(
     lastDirActionMs: Long,
     artworkKey: String,
     openQualityPicker: (() -> Unit)? = null,
+    visible: Boolean = true,
 ) {
     val reduced = LocalReducedMotion.current
     val customization = LocalUiCustomization.current
@@ -2797,11 +2804,7 @@ private fun PhonePlayerPage(
         animationSpec = if (reduced) snap() else spring(dampingRatio = 0.68f, stiffness = 240f),
         label = "phone-cover-scale",
     )
-    val glowAlpha by animateFloatAsState(
-        targetValue = if (playing && !reduced) 0.52f else 0.24f,
-        animationSpec = if (reduced) snap() else tween(420, easing = FastOutSlowInEasing),
-        label = "phone-cover-glow",
-    )
+
 
     BoxWithConstraints(
         modifier = Modifier
@@ -2831,7 +2834,7 @@ private fun PhonePlayerPage(
                 ) {
                     if (playing) {
                         NowPlayingEqualizer(
-                            playing = true,
+                            playing = visible,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(12.dp),
                         )
@@ -2918,6 +2921,7 @@ private fun PhonePlayerPage(
                 onSeek = seek,
                 audioBadge = audioBadge,
                 onClickQualityBadge = openQualityPicker,
+                active = visible,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             )
 
@@ -2927,7 +2931,7 @@ private fun PhonePlayerPage(
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 IconControl(Icons.Rounded.SkipPrevious, "上一首", previous, mediaAction = true)
-                MediaPlaybackButton(position, duration, playing, toggle, diameter = 76.dp)
+                MediaPlaybackButton(position, duration, playing, toggle, diameter = 76.dp, active = visible)
                 IconControl(Icons.Rounded.SkipNext, "下一首", next, mediaAction = true)
             }
 
@@ -2999,6 +3003,7 @@ private fun PhoneSeekBar(
     onSeek: (Long) -> Unit,
     audioBadge: AudioQualityBadge = AudioQualityBadge.NONE,
     onClickQualityBadge: (() -> Unit)? = null,
+    active: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberWatchHaptics()
@@ -3009,25 +3014,18 @@ private fun PhoneSeekBar(
         durationMs = safeDuration,
         playing = playing,
         reduced = reduced,
+        active = active,
     )
     var draggingFraction by remember { mutableStateOf<Float?>(null) }
     val isInteracting = draggingFraction != null
-    val liveFraction = if (safeDuration > 0L) (smoothPos.value.toFloat() / safeDuration).coerceIn(0f, 1f) else 0f
-    val displayFraction = draggingFraction ?: liveFraction
-    val displayMs = if (draggingFraction != null && safeDuration > 0L) {
-        (displayFraction * safeDuration).toLong()
-    } else {
-        smoothPos.value.coerceIn(0L, safeDuration)
-    }
-    val remainingMs = (safeDuration - displayMs).coerceAtLeast(0L)
 
     // Apple Music expanding capsule bar: sleek 6dp idle -> expands to 12dp on touch/drag
-    val barHeight by animateDpAsState(
+    val barHeight = animateDpAsState(
         targetValue = if (isInteracting) 12.dp else 6.dp,
         animationSpec = if (reduced) snap() else spring(dampingRatio = 0.68f, stiffness = 420f),
         label = "am-seekbar-height",
     )
-    val fillAlpha by animateFloatAsState(
+    val fillAlpha = animateFloatAsState(
         targetValue = if (isInteracting) 1.0f else 0.86f,
         animationSpec = if (reduced) snap() else tween(160),
         label = "am-seekbar-alpha",
@@ -3037,6 +3035,20 @@ private fun PhoneSeekBar(
         animationSpec = if (reduced) snap() else tween(160),
         label = "am-seekbar-time-color",
     )
+
+    // Quantize displayed seconds to 1Hz so Text labels NEVER trigger 120Hz recompositions!
+    val displaySec by remember(smoothPos, safeDuration, draggingFraction) {
+        derivedStateOf {
+            val drag = draggingFraction
+            val ms = if (drag != null && safeDuration > 0L) {
+                (drag * safeDuration).toLong()
+            } else {
+                smoothPos.value.coerceIn(0L, safeDuration)
+            }
+            (ms / 1_000L).coerceAtLeast(0L)
+        }
+    }
+    val remainingSec = ((safeDuration / 1_000L) - displaySec).coerceAtLeast(0L)
 
     Column(modifier = modifier) {
         Box(
@@ -3071,32 +3083,40 @@ private fun PhoneSeekBar(
                             draggingFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         },
                     )
+                }
+                .drawBehind {
+                    // Pure draw-phase progress bar: 120fps silky motion with ZERO Compose recomposition or relayout!
+                    val hPx = barHeight.value.toPx().coerceAtMost(size.height)
+                    val topY = (size.height - hPx) * 0.5f
+                    val radius = androidx.compose.ui.geometry.CornerRadius(hPx * 0.5f, hPx * 0.5f)
+                    val trackAlpha = if (isInteracting) 0.28f else 0.20f
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = trackAlpha),
+                        topLeft = Offset(0f, topY),
+                        size = androidx.compose.ui.geometry.Size(size.width, hPx),
+                        cornerRadius = radius,
+                    )
+                    val frac = draggingFraction ?: if (safeDuration > 0L) {
+                        (smoothPos.value.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    val fillW = (size.width * frac).coerceIn(0f, size.width)
+                    if (fillW > 0.5f) {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = fillAlpha.value),
+                            topLeft = Offset(0f, topY),
+                            size = androidx.compose.ui.geometry.Size(fillW, hPx),
+                            cornerRadius = radius,
+                        )
+                    }
                 },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(barHeight)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (isInteracting) 0.28f else 0.20f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(displayFraction.coerceIn(0f, 1f))
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = fillAlpha)),
-                )
-            }
-        }
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 5.dp),
         ) {
             Text(
-                clock(displayMs),
+                clock(displaySec * 1_000L),
                 fontSize = 11.sp,
                 fontWeight = if (isInteracting) FontWeight.SemiBold else FontWeight.Medium,
                 color = timeColor,
@@ -3113,7 +3133,7 @@ private fun PhoneSeekBar(
                 }
             }
             Text(
-                if (safeDuration > 0L) "-${clock(remainingMs)}" else "--:--",
+                if (safeDuration > 0L) "-${clock(remainingSec * 1_000L)}" else "--:--",
                 fontSize = 11.sp,
                 fontWeight = if (isInteracting) FontWeight.SemiBold else FontWeight.Medium,
                 color = timeColor,
@@ -4193,15 +4213,12 @@ private fun PhoneBottomNavBar(
         label = "dock-bubble-fraction",
     )
 
-    // Measure live horizontal glide speed (both during drag AND tap-to-jump spring flight!)
-    var lastObservedFraction by remember { mutableFloatStateOf(animatedFraction) }
-    val flightDelta = animatedFraction - lastObservedFraction
-    SideEffect {
-        lastObservedFraction = animatedFraction
-    }
+    // Estimate flight energy without mutating state in SideEffect (eliminates double-recomposition cascade!)
+    val flightGap = (dragFraction ?: committedTab.toFloat()) - animatedFraction
+    val flightDelta = flightGap * 0.25f
     val targetMotionSpeed = if (reducedMotion) 0f else {
         val dragSpeed = kotlin.math.abs(rawDragVelocity)
-        val springSpeed = kotlin.math.abs(flightDelta) * 18f
+        val springSpeed = (kotlin.math.abs(flightGap) * 1.4f).coerceAtMost(1.2f)
         maxOf(dragSpeed, springSpeed).coerceIn(0f, 1.35f)
     }
     val smoothMotionSpeed by animateFloatAsState(
@@ -4286,16 +4303,17 @@ private fun PhoneBottomNavBar(
         contentAlignment = Alignment.CenterStart,
     ) {
         val tabWidth = maxWidth / items.size
+        val tabWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { tabWidth.toPx() }
         val activeVisualIndex = animatedFraction.roundToInt().coerceIn(0, items.lastIndex)
 
-        // Liquid glass droplet strictly BEHIND the crisp icons & labels (zero icon distortion!)
+        // Liquid glass droplet strictly BEHIND the crisp icons & labels (zero icon distortion & zero relayout!)
         Box(
             modifier = Modifier
-                .offset(x = tabWidth * animatedFraction)
                 .width(tabWidth)
                 .fillMaxHeight()
                 .graphicsLayer {
                     clip = false
+                    translationX = tabWidthPx * animatedFraction
                     scaleX = bubbleScaleX
                     scaleY = bubbleScaleY
                 }
@@ -5103,7 +5121,7 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                             songRow = true,
                             transformation = SurfaceTransformation(spec),
                         ) {
-                            val cover = song.artwork ?: rememberArtwork(song.artworkUri)
+                            val cover = song.artwork ?: rememberArtwork(song.artworkUri, preferFastAlbumArt = true)
                             Cover(cover, Modifier.size(38.dp), song.title, song.artist)
                             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                                 Text(song.title, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -5206,12 +5224,10 @@ private fun SongRow(song: Song, selected: Boolean, isPlaying: Boolean, modifier:
     val reduced = LocalReducedMotion.current
     val activePress = pressed && !reduced && LocalUiCustomization.current.animationsEnabled
     val pressSpring = if (reduced) snap<Float>() else spring(dampingRatio = 0.56f, stiffness = 560f)
-    val cornerSpring = if (reduced) snap<androidx.compose.ui.unit.Dp>() else spring(dampingRatio = 0.62f, stiffness = 520f)
     val scale = animateFloatAsState(if (activePress) 0.945f else 1f, pressSpring, label = "song-press")
-    val corner by animateDpAsState(if (activePress) SongPressedCorner else SongCorner, cornerSpring, label = "song-shape")
     val baseFill = optionFill(selected)
     val targetFill = if (activePress) lerp(baseFill, MaterialTheme.colorScheme.primary, 0.16f) else baseFill
-    val fill by animateColorAsState(targetFill, if (reduced) snap() else tween(120), label = "song-selection")
+    val fillState = animateColorAsState(targetFill, if (reduced) snap() else tween(120), label = "song-selection")
     val infoKey = remember(song) { SongInfoMatch.key(song) }
     val cover = rememberArtwork(song.artworkUri, song.contentUri, informationKey = infoKey, preferFastAlbumArt = true)
     val isPhone = LocalIsPhone.current
@@ -5222,7 +5238,7 @@ private fun SongRow(song: Song, selected: Boolean, isPlaying: Boolean, modifier:
                 .heightIn(min = 66.dp)
                 .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
                 .clip(RoundedCornerShape(20.dp))
-                .background(fill)
+                .drawBehind { drawRect(fillState.value) }
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = LocalIndication.current,
@@ -5285,7 +5301,7 @@ private fun SongRow(song: Song, selected: Boolean, isPlaying: Boolean, modifier:
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(SongCorner))
-            .background(fill)
+            .drawBehind { drawRect(fillState.value) }
             .combinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -5804,7 +5820,7 @@ private fun SettingsRootPage(
         item { WatchPageHeader("设置", SurfaceTransformation(spec)) }
         item { QuickActionGrid(actions = quickEntries, columns = 2) }
         item { SectionTitle("偏好设置") }
-        items(SettingsSection.entries) { entry ->
+        items(SettingsSection.entries, key = { it.name }) { entry ->
             val sub = when (entry) {
                 SettingsSection.APPEARANCE -> "字体 · 背景 · 动效($motionLabel)"
                 SettingsSection.LYRICS -> "字号 · 模糊 · 离线缓存"
@@ -6105,7 +6121,7 @@ private fun SettingsSectionPage(
                 item { Text("Material 3 Expressive · 莫奈动态色", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
                 item { Text("控件与色场忠实跟随当前专辑封面主色", fontSize = 11.sp, color = Secondary, textAlign = TextAlign.Center) }
                 item { SectionTitle("背景模式") }
-                items(BackdropMode.entries) { mode ->
+                items(BackdropMode.entries, key = { it.name }) { mode ->
                     MenuRow(Icons.Rounded.Wallpaper, mode.title, mode.subtitle, { setBackdropMode(mode) }, backdropMode == mode,
                         modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
                 }
@@ -6163,7 +6179,7 @@ private fun SettingsSectionPage(
                 }
                 if (isPhone) {
                     item { SectionTitle("Dock 栏外观") }
-                    items(DockStyle.entries) { style ->
+                    items(DockStyle.entries, key = { it.name }) { style ->
                         MenuRow(
                             icon = when (style) {
                                 DockStyle.LIQUID_GLASS -> Icons.Rounded.AutoAwesome
@@ -6497,7 +6513,7 @@ private fun SettingsSectionPage(
                 }
             }
             SettingsSection.POWER -> {
-                items(PowerSavingMode.entries) { mode ->
+                items(PowerSavingMode.entries, key = { it.name }) { mode ->
                     MenuRow(Icons.Rounded.BatterySaver, mode.title,
                         when (mode) {
                             PowerSavingMode.SYSTEM -> if (systemPowerSaving) "跟随系统（当前已开启）" else "跟随系统（当前未开启）"
@@ -6590,7 +6606,7 @@ private fun SettingsSectionPage(
                         }
                     }
                     if (customization.watchAodEnabled) {
-                        items(WatchFaceStyle.entries) { wfStyle ->
+                        items(WatchFaceStyle.entries, key = { it.name }) { wfStyle ->
                             MenuRow(
                                 icon = Icons.Rounded.Watch,
                                 title = "表盘背景 · ${wfStyle.title}",
@@ -6628,13 +6644,13 @@ private fun SettingsSectionPage(
                 }
                 if (!isPhone) {
                     item { SectionTitle("手表旋钮与输入") }
-                    items(WatchInputMode.entries) { mode ->
+                    items(WatchInputMode.entries, key = { it.name }) { mode ->
                         MenuRow(Icons.Rounded.Watch, mode.title, if (mode == WatchInputMode.XIAOMI_WATCH5) "Wear OS 版" else "",
                             { customize(customization.copy(watchInputMode = mode)) }, customization.watchInputMode == mode,
                             modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
                     }
                     item { SectionTitle("播放页旋转操作") }
-                    items(RotaryAction.entries) { action ->
+                    items(RotaryAction.entries, key = { it.name }) { action ->
                         MenuRow(if (action == RotaryAction.VOLUME) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Tune,
                             action.title, "", { customize(customization.copy(rotaryAction = action)) }, customization.rotaryAction == action,
                             modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
