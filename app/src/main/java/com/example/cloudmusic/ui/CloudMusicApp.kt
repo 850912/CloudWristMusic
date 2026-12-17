@@ -389,7 +389,7 @@ fun CloudMusicApp(
     val currentNetEaseTrack by playerConnection.currentNetEaseTrack.collectAsStateWithLifecycle()
 
     val lyricsRepository = remember { LyricsRepository(context) }
-    val netEaseDirect = remember { NetEaseDirectRepository(context) }
+    val netEaseDirect = remember { NetEaseDirectRepository.getInstance(context) }
     val externalMusic = remember { ExternalMusicRepository() }
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
     val listeningStats = remember(context) { ListeningStatsRepository(context) }
@@ -5880,7 +5880,7 @@ private fun SettingsSectionPage(
     val isPhone = LocalIsPhone.current
     val ctx = LocalContext.current
     val cacheScope = rememberCoroutineScope()
-    val netEasePrefsRepo = remember(ctx) { NetEaseDirectRepository(ctx) }
+    val netEasePrefsRepo = remember(ctx) { NetEaseDirectRepository.getInstance(ctx) }
     val autoDowngrade by netEasePrefsRepo.autoDowngradeOnCellular.collectAsStateWithLifecycle()
     val audioCacheCapMb by MediaCacheManager.maxCacheMb.collectAsStateWithLifecycle()
     var cacheUsage by remember { mutableStateOf(CacheUsageSnapshot()) }

@@ -112,6 +112,22 @@ class NetEaseScrobbleTest {
     }
 
     @Test
+    fun mergeLikedSongIdsPreservesRecentMutationsAndExpiresStaleOverrides() {
+        val now = 100_000L
+        val serverStale = setOf(1L, 2L, 3L)
+        val overrides = mapOf(
+            4L to (true to now + 30_000L),   // freshly liked, not yet in CDN cache
+            2L to (false to now + 30_000L),  // freshly unliked, still in CDN cache
+            5L to (true to now - 1_000L),    // expired override, should be ignored
+        )
+        val merged = NetEaseDirectRepository.mergeLikedSongIds(serverStale, overrides, nowMs = now)
+        assertTrue(4L in merged)
+        assertFalse(2L in merged)
+        assertFalse(5L in merged)
+        assertEquals(setOf(1L, 3L, 4L), merged)
+    }
+
+    @Test
     fun trackerCountsOnlyPlayingTimeIgnoresShortSkipsAndPreventsDuplicates() {
         var now = 1_000L
         val tracker = ScrobbleSessionTracker { now }

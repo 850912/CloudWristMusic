@@ -409,7 +409,7 @@ class MusicService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        netEaseRepository = NetEaseDirectRepository(this)
+        netEaseRepository = NetEaseDirectRepository.getInstance(this)
         netEaseDownloadRepository = NetEaseDownloadRepository(this)
         statsRepository = ListeningStatsRepository(this)
         favoritesRepository = UnifiedFavoritesRepository(this)

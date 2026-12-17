@@ -138,6 +138,7 @@ class NetEaseDirectRepository(context: Context) {
 
     private val _likedSongIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedSongIds: StateFlow<Set<Long>> = _likedSongIds.asStateFlow()
+    private val recentLikeOverrides = ConcurrentHashMap<Long, Pair<Boolean, Long>>()
 
     val isLoggedIn: Boolean get() = !musicU().isNullOrBlank() && _account.value != null
 
@@ -272,6 +273,8 @@ class NetEaseDirectRepository(context: Context) {
 
     fun logout() {
         cachedLikedPlaylistId = null
+        recentLikeOverrides.clear()
+        resolvedUrlCache.clear()
         _likedSongIds.value = emptySet()
         prefs.edit()
             .remove("music_u")
@@ -590,6 +593,13 @@ class NetEaseDirectRepository(context: Context) {
         val nickname = profile?.optString("nickname").orEmpty().ifBlank { "网易云用户" }
         val avatar = normalizeCoverUrl(profile?.optString("avatarUrl").orEmpty())
         val saved = NetEaseAccount(uid, nickname, avatar)
+        val prevUid = prefs.getLong("uid", 0L)
+        if (prevUid != 0L && prevUid != uid) {
+            cachedLikedPlaylistId = null
+            recentLikeOverrides.clear()
+            resolvedUrlCache.clear()
+            prefs.edit().remove("liked_playlist_id").apply()
+        }
         prefs.edit()
             .putLong("uid", uid)
             .putString("nickname", nickname)
@@ -606,14 +616,22 @@ class NetEaseDirectRepository(context: Context) {
         var offset = 0
         val pageSize = 100
         while (offset < 1000) {
+            val payload = JSONObject()
+                .put("uid", uid)
+                .put("limit", pageSize)
+                .put("offset", offset)
+                .put("includeVideo", false)
             val response = postWeapi(
                 path = "/weapi/user/playlist",
-                payload = JSONObject()
-                    .put("uid", uid)
-                    .put("limit", pageSize)
-                    .put("offset", offset)
-                    .put("includeVideo", false),
-            ) ?: break
+                payload = payload,
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("playlist") != null }
+                ?: postEapi(
+                    apiPath = "/api/user/playlist",
+                    payload = payload,
+                    useAuthCookie = true,
+                    mobileProfile = true,
+                )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("playlist") != null }
+                ?: break
             val array = response.json.optJSONArray("playlist") ?: break
             if (array.length() == 0) break
             for (index in 0 until array.length()) {
@@ -637,7 +655,11 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     suspend fun fetchDailyRecommend(): List<NetEaseTrack> = withContext(Dispatchers.IO) {
-        val response = postWeapi("/weapi/v3/discovery/recommend/songs", JSONObject()) ?: return@withContext emptyList()
+        val response = postWeapi("/weapi/v3/discovery/recommend/songs", JSONObject())
+            ?.takeIf { it.json.optInt("code", -1) == 200 }
+            ?: postEapi("/api/v3/discovery/recommend/songs", JSONObject(), useAuthCookie = true, mobileProfile = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 }
+            ?: return@withContext emptyList()
         val songs = response.json.optJSONObject("data")?.optJSONArray("dailySongs")
             ?: response.json.optJSONArray("recommend")
             ?: return@withContext emptyList()
@@ -647,41 +669,49 @@ class NetEaseDirectRepository(context: Context) {
     suspend fun fetchLikedPlaylistId(): Long? = withContext(Dispatchers.IO) {
         cachedLikedPlaylistId?.let { return@withContext it }
         val uid = _account.value?.uid ?: refreshAccountInternal()?.uid ?: return@withContext null
+        val payload = JSONObject()
+            .put("uid", uid)
+            .put("limit", 30)
+            .put("offset", 0)
+            .put("includeVideo", false)
         val resp = postEapi(
             apiPath = "/api/user/playlist",
-            payload = JSONObject()
-                .put("uid", uid)
-                .put("limit", 30)
-                .put("offset", 0)
-                .put("includeVideo", false),
+            payload = payload,
             useAuthCookie = true,
             mobileProfile = true,
-        ) ?: postWeapi(
-            path = "/weapi/user/playlist",
-            payload = JSONObject()
-                .put("uid", uid)
-                .put("limit", 30)
-                .put("offset", 0)
-                .put("includeVideo", false),
-        ) ?: return@withContext null
+        )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("playlist") != null }
+            ?: postWeapi(
+                path = "/weapi/user/playlist",
+                payload = payload,
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("playlist") != null }
+            ?: postWatchEapi(
+                apiPath = "/api/user/playlist",
+                payload = payload,
+                useAuthCookie = true,
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("playlist") != null }
+            ?: return@withContext null
         val array = resp.json.optJSONArray("playlist") ?: return@withContext null
-        var specialId: Long? = null
-        var nameMatchId: Long? = null
-        var firstId: Long? = null
+        var ownedSpecialId: Long? = null
+        var anySpecialId: Long? = null
+        var ownedNameMatchId: Long? = null
+        var firstOwnedId: Long? = null
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val id = obj.optLong("id")
             if (id <= 0L) continue
-            if (firstId == null) firstId = id
-            if (obj.optInt("specialType", 0) == 5 && specialId == null) {
-                specialId = id
+            val creatorId = obj.optLong("userId", obj.optJSONObject("creator")?.optLong("userId") ?: 0L)
+            val isOwned = creatorId == uid || creatorId == 0L
+            if (isOwned && firstOwnedId == null) firstOwnedId = id
+            if (obj.optInt("specialType", 0) == 5) {
+                if (isOwned && ownedSpecialId == null) ownedSpecialId = id
+                if (anySpecialId == null) anySpecialId = id
             }
             val name = obj.optString("name")
-            if (name.contains("喜欢的音乐") && nameMatchId == null) {
-                nameMatchId = id
+            if (isOwned && name.contains("喜欢的音乐") && ownedNameMatchId == null) {
+                ownedNameMatchId = id
             }
         }
-        val resolved = specialId ?: nameMatchId ?: firstId
+        val resolved = ownedSpecialId ?: ownedNameMatchId ?: anySpecialId ?: firstOwnedId
         if (resolved != null) {
             cachedLikedPlaylistId = resolved
             prefs.edit().putLong("liked_playlist_id", resolved).apply()
@@ -691,54 +721,126 @@ class NetEaseDirectRepository(context: Context) {
 
     suspend fun fetchLikedSongIds(): List<Long> = withContext(Dispatchers.IO) {
         val uid = _account.value?.uid ?: refreshAccountInternal()?.uid ?: return@withContext emptyList()
+        val payload = JSONObject().put("uid", uid)
         val resp = postEapi(
             apiPath = "/api/song/like/get",
-            payload = JSONObject().put("uid", uid),
+            payload = payload,
             useAuthCookie = true,
             mobileProfile = true,
-        ) ?: postWeapi(
-            path = "/weapi/likelist",
-            payload = JSONObject().put("uid", uid),
-        ) ?: return@withContext emptyList()
-        val idsArray = resp.json.optJSONArray("ids") ?: return@withContext emptyList()
-        val ids = ArrayList<Long>(idsArray.length())
-        for (i in 0 until idsArray.length()) {
-            val id = idsArray.optLong(i)
-            if (id > 0L) ids.add(id)
+        )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("ids") != null }
+            ?: postWeapi(
+                path = "/weapi/likelist",
+                payload = payload,
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("ids") != null }
+            ?: postWatchEapi(
+                apiPath = "/api/song/like/get",
+                payload = payload,
+                useAuthCookie = true,
+            )?.takeIf { it.json.optInt("code", -1) == 200 && it.json.optJSONArray("ids") != null }
+
+        val ids = ArrayList<Long>()
+        val idsArray = resp?.json?.optJSONArray("ids")
+        if (idsArray != null) {
+            for (i in 0 until idsArray.length()) {
+                val id = idsArray.optLong(i)
+                if (id > 0L) ids.add(id)
+            }
         }
-        if (ids.isNotEmpty()) {
-            _likedSongIds.value = ids.toSet()
+        // Fallback: read full trackIds directly from the user's "我喜欢的音乐" playlist
+        if (ids.isEmpty()) {
+            val likedPid = fetchLikedPlaylistId()
+            if (likedPid != null) {
+                val detail = postWeapi(
+                    path = "/weapi/v6/playlist/detail",
+                    payload = JSONObject().put("id", likedPid).put("n", 1000).put("s", 0),
+                )?.takeIf { it.json.optInt("code", -1) == 200 }
+                    ?: postEapi(
+                        apiPath = "/api/v6/playlist/detail",
+                        payload = JSONObject().put("id", likedPid).put("n", 1000).put("s", 0),
+                        useAuthCookie = true,
+                        mobileProfile = true,
+                    )?.takeIf { it.json.optInt("code", -1) == 200 }
+                val trackIds = detail?.json?.optJSONObject("playlist")?.optJSONArray("trackIds")
+                if (trackIds != null) {
+                    for (i in 0 until trackIds.length()) {
+                        val tid = trackIds.optJSONObject(i)?.optLong("id") ?: 0L
+                        if (tid > 0L) ids.add(tid)
+                    }
+                }
+            }
+        }
+        val now = System.currentTimeMillis()
+        recentLikeOverrides.entries.removeIf { now >= it.value.second }
+        if (ids.isNotEmpty() || resp != null) {
+            _likedSongIds.value = mergeLikedSongIds(ids.toSet(), recentLikeOverrides, now)
         }
         ids
     }
 
     suspend fun refreshLikedSongIds(): Set<Long> = withContext(Dispatchers.IO) {
         if (!isLoggedIn) return@withContext emptySet()
-        val ids = fetchLikedSongIds()
-        if (ids.isNotEmpty()) _likedSongIds.value = ids.toSet()
+        fetchLikedSongIds()
         _likedSongIds.value
     }
 
+    private suspend fun manipulatePlaylistTrack(
+        playlistId: Long,
+        songId: Long,
+        add: Boolean,
+    ): Boolean {
+        if (playlistId <= 0L || songId <= 0L || musicU().isNullOrBlank()) return false
+        val op = if (add) "add" else "del"
+        val payload = JSONObject()
+            .put("op", op)
+            .put("pid", playlistId)
+            .put("trackIds", "[$songId]")
+            .put("imme", "true")
+        fun isAccepted(resp: WeapiResponse?): Boolean {
+            val code = resp?.json?.optInt("code", -1) ?: -1
+            return code == 200 || (add && code == 502)
+        }
+        val ok = isAccepted(postEapi("/api/playlist/manipulate/tracks", payload, useAuthCookie = true, mobileProfile = true)) ||
+            isAccepted(postEapi("/api/playlist/manipulate/tracks", payload, useAuthCookie = true, mobileProfile = false)) ||
+            isAccepted(postWatchEapi("/api/playlist/manipulate/tracks", payload, useAuthCookie = true)) ||
+            isAccepted(postWeapi("/weapi/playlist/manipulate/tracks", payload, useAuthCookie = true))
+        return ok
+    }
+
     /**
-     * Likes or unlikes a song in NetEase Cloud Music using the official `/api/radio/like` (EAPI)
-     * and `/weapi/radio/like` (WEAPI) endpoints. Optimistically updates [likedSongIds].
+     * Likes or unlikes a song in NetEase Cloud Music by writing directly to the user's
+     * "我喜欢的音乐" playlist (`/api/playlist/manipulate/tracks` with `imme=true`), which
+     * genuinely persists on NetEase's backend (unlike `/api/radio/like` alone, which is the
+     * Private FM endpoint and often silently drops tracks on subsequent server syncs).
      */
     suspend fun toggleLikeSong(songId: Long, like: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
-        val payload = JSONObject()
+        val likedPlaylistId = fetchLikedPlaylistId()
+        val playlistOk = if (likedPlaylistId != null && likedPlaylistId > 0L) {
+            manipulatePlaylistTrack(likedPlaylistId, songId, add = like)
+        } else {
+            false
+        }
+        val radioPayload = JSONObject()
             .put("alg", "itembased")
             .put("trackId", songId)
             .put("like", like)
             .put("time", 25)
-        val resp = postEapi("/api/radio/like", payload, useAuthCookie = true, mobileProfile = true)
-            ?.takeIf { it.json.optInt("code", -1) == 200 }
-            ?: postEapi("/api/radio/like", payload, useAuthCookie = true, mobileProfile = false)
-                ?.takeIf { it.json.optInt("code", -1) == 200 }
-            ?: postWatchEapi("/api/radio/like", payload, useAuthCookie = true)
-                ?.takeIf { it.json.optInt("code", -1) == 200 }
-            ?: postWeapi("/weapi/radio/like", payload, useAuthCookie = true)
-                ?.takeIf { it.json.optInt("code", -1) == 200 }
-        if (resp != null) {
+        val radioOk = if (!playlistOk) {
+            postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+                postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = false)
+                    ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+                postWeapi("/weapi/radio/like", radioPayload, useAuthCookie = true)
+                    ?.takeIf { it.json.optInt("code", -1) == 200 } != null
+        } else {
+            // Best-effort sync to radio/like cache so /api/song/like/get reflects immediately
+            runCatching {
+                postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = true)
+            }
+            true
+        }
+        if (playlistOk || radioOk) {
+            recentLikeOverrides[songId] = like to (System.currentTimeMillis() + 60_000L)
             _likedSongIds.value = if (like) _likedSongIds.value + songId else _likedSongIds.value - songId
             true
         } else {
@@ -1308,6 +1410,33 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var sharedInstance: NetEaseDirectRepository? = null
+
+        fun getInstance(context: Context): NetEaseDirectRepository {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: NetEaseDirectRepository(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
+        }
+
+        internal fun mergeLikedSongIds(
+            serverIds: Set<Long>,
+            overrides: Map<Long, Pair<Boolean, Long>>,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Set<Long> {
+            if (overrides.isEmpty()) return serverIds
+            val merged = serverIds.toMutableSet()
+            for ((songId, pair) in overrides) {
+                val (liked, expiresAt) = pair
+                if (nowMs < expiresAt) {
+                    if (liked) merged.add(songId) else merged.remove(songId)
+                }
+            }
+            return merged
+        }
+
         private val _lastScrobbleStatus = MutableStateFlow("")
         val lastScrobbleStatus: StateFlow<String> = _lastScrobbleStatus.asStateFlow()
 
@@ -1525,16 +1654,12 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     suspend fun addTrackToPlaylist(playlistId: Long, songId: Long): Boolean = withContext(Dispatchers.IO) {
-        if (playlistId <= 0L || songId <= 0L || musicU() == null) return@withContext false
-        val res = postEapi(
-            apiPath = "/api/playlist/manipulate/tracks",
-            payload = JSONObject()
-                .put("op", "add")
-                .put("pid", playlistId)
-                .put("trackIds", "[$songId]"),
-        )
-        val code = res?.json?.optInt("code", -1) ?: -1
-        code == 200 || code == 502
+        val ok = manipulatePlaylistTrack(playlistId, songId, add = true)
+        if (ok && cachedLikedPlaylistId != null && playlistId == cachedLikedPlaylistId) {
+            recentLikeOverrides[songId] = true to (System.currentTimeMillis() + 60_000L)
+            _likedSongIds.value = _likedSongIds.value + songId
+        }
+        ok
     }
 
     suspend fun prefetchTrackUrl(
