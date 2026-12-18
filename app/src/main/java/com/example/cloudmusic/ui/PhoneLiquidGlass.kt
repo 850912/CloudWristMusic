@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
@@ -89,20 +90,22 @@ internal fun Modifier.phoneDockSurface(
                 .border(0.75.dp, DockOuterContourBrush, shape)
         }
         DockStyle.FROSTED -> {
-            val frostedTint = tonalBase.copy(alpha = (0.20f + alpha * 0.64f).coerceIn(0.18f, 0.88f))
+            val frostedTint = Color(0xFF141822).copy(alpha = (0.22f + alpha * 0.42f).coerceIn(0.18f, 0.64f))
             this.drawBackdrop(
                 backdrop = backdrop!!,
                 shape = { shape },
                 effects = {
                     vibrancy()
-                    blur(20f.dp.toPx())
+                    blur(24f.dp.toPx())
                 },
                 highlight = { Highlight.Default },
                 shadow = { Shadow.Default },
                 onDrawSurface = {
                     drawRect(frostedTint)
+                    drawRect(Color.White.copy(alpha = 0.05f))
                 },
             )
+            .border(0.8.dp, DockOuterContourBrush, shape)
         }
         DockStyle.SOLID_M3E -> {
             val solidAlpha = (0.64f + alpha * 0.36f).coerceIn(0.60f, 1.0f)
@@ -357,12 +360,26 @@ internal fun AppleMusicFluidMeshBackground(
     driftEnabled: Boolean,
 ) {
     val intensity = (0.58f + 0.40f * strength).coerceIn(0.25f, 0.98f)
-    val polePrimary = remember(tone) { boostChroma(tone, 1.35f, 0.56f) }
-    val poleDeepShadow = remember(tone, primaryContainer) { boostChroma(lerp(tone, primaryContainer, 0.4f), 1.15f, 0.14f) }
-    val poleAnalogous = remember(secondaryTone, tone) {
-        if (secondaryTone == tone) shiftHue(tone, 38f, 1.25f, 0.44f) else shiftHue(secondaryTone, 24f, 1.25f, 0.44f)
+    // Cap value for low-saturation/white covers so fluid aurora remains deep & cinematic with crisp white-text contrast!
+    val polePrimary = remember(tone) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(tone.toArgb(), hsv)
+        val vCap = if (hsv[1] < 0.16f) 0.34f else 0.52f
+        boostChroma(tone, 1.35f, vCap)
     }
-    val poleHighlight = remember(accent) { boostChroma(accent, 1.20f, 0.72f) }
+    val poleDeepShadow = remember(tone, primaryContainer) { boostChroma(lerp(tone, primaryContainer, 0.4f), 1.15f, 0.12f) }
+    val poleAnalogous = remember(secondaryTone, tone) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(secondaryTone.toArgb(), hsv)
+        val vCap = if (hsv[1] < 0.16f) 0.28f else 0.42f
+        if (secondaryTone == tone) shiftHue(tone, 38f, 1.25f, vCap) else shiftHue(secondaryTone, 24f, 1.25f, vCap)
+    }
+    val poleHighlight = remember(accent) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
+        val vCap = if (hsv[1] < 0.16f) 0.42f else 0.62f
+        boostChroma(accent, 1.20f, vCap)
+    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val shader = remember { RuntimeShader(APPLE_FLUID_MESH_AGSL) }

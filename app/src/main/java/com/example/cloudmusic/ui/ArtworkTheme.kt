@@ -16,6 +16,7 @@ internal data class ArtworkTheme(
     val seed: Color,
     val secondarySeed: Color,
     val colors: ColorScheme,
+    val coverLuminance: Float = 0.25f,
 )
 
 private object ArtworkThemes {
@@ -30,17 +31,25 @@ private object ArtworkThemes {
         val theme = try {
             val pixels = IntArray(size * size)
             thumbnail.getPixels(pixels, 0, size, 0, 0, size, size)
+            // Compute average perceived luminance (0..1) so bright/white covers automatically get stronger dark scrim
+            var lumSum = 0.0
+            for (px in pixels) {
+                val r = ((px shr 16) and 0xFF) / 255.0
+                val g = ((px shr 8) and 0xFF) / 255.0
+                val b = (px and 0xFF) / 255.0
+                lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+            }
+            val coverLum = (lumSum / pixels.size.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+
             val quantized = QuantizerCelebi.quantize(pixels, 32)
             val totalPixels = pixels.size.toDouble().coerceAtLeast(1.0)
 
-            // Pick the most dominant actual cover color (weighted by area + chroma) as fallback — never default blue,
-            // and never a tiny 1% outlier artifact pixel!
-            var dominantArgb = 0xFF808080.toInt()
+            var dominantArgb = 0xFF4A5260.toInt()
             var dominantWeight = -1.0
             var maxMeaningfulChroma = 0.0
             for ((argb, count) in quantized) {
                 val ratio = count / totalPixels
-                if (ratio < 0.025) continue // ignore tiny noise pixels
+                if (ratio < 0.025) continue
                 val hct = Hct.fromInt(argb)
                 if (hct.tone !in 10.0..92.0) continue
                 if (hct.chroma > maxMeaningfulChroma) maxMeaningfulChroma = hct.chroma
@@ -58,19 +67,19 @@ private object ArtworkThemes {
             }
 
             val primaryHct = Hct.fromInt(primaryArgb)
+            // Never let white/silver covers emit a blinding white seed: clamp monochrome tone to refined obsidian-slate!
             val seed = if (maxMeaningfulChroma < 8.0) {
-                Color(primaryArgb)
+                Color(Hct.from(primaryHct.hue, primaryHct.chroma.coerceAtMost(6.0), primaryHct.tone.coerceIn(26.0, 38.0)).toInt())
             } else {
-                Color(Hct.from(primaryHct.hue, primaryHct.chroma.coerceIn(26.0, 62.0), primaryHct.tone.coerceIn(34.0, 54.0)).toInt())
+                Color(Hct.from(primaryHct.hue, primaryHct.chroma.coerceIn(26.0, 60.0), primaryHct.tone.coerceIn(32.0, 50.0)).toInt())
             }
-            // Derive a cohesive deeper analogous shade from the SAME primary cover hue so the backdrop never clashes.
             val secondarySeed = if (maxMeaningfulChroma < 8.0) {
-                seed
+                Color(Hct.from(primaryHct.hue, primaryHct.chroma.coerceAtMost(5.0), primaryHct.tone.coerceIn(18.0, 28.0)).toInt())
             } else {
                 val analogHue = (primaryHct.hue + 14.0) % 360.0
-                Color(Hct.from(analogHue, (primaryHct.chroma * 0.78).coerceIn(18.0, 48.0), (primaryHct.tone * 0.85).coerceIn(26.0, 44.0)).toInt())
+                Color(Hct.from(analogHue, (primaryHct.chroma * 0.78).coerceIn(18.0, 46.0), (primaryHct.tone * 0.82).coerceIn(24.0, 42.0)).toInt())
             }
-            ArtworkTheme(seed, secondarySeed, mediaColorScheme(seed))
+            ArtworkTheme(seed, secondarySeed, mediaColorScheme(seed), coverLum)
         } finally {
             if (thumbnail !== source) thumbnail.recycle()
             if (source !== artwork) source.recycle()
@@ -82,15 +91,15 @@ private object ArtworkThemes {
 
 @Composable
 internal fun rememberArtworkTheme(artwork: Bitmap?, fallback: ColorScheme, awaitingArtwork: Boolean): ArtworkTheme {
-    val theme by produceState(ArtworkTheme(fallback.secondary, fallback.tertiary, fallback), artwork, fallback, awaitingArtwork) {
+    val theme by produceState(ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f), artwork, fallback, awaitingArtwork) {
         if (artwork == null) {
             if (awaitingArtwork) return@produceState
             delay(220)
-            value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback)
+            value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f)
         } else {
             try { value = ArtworkThemes.load(artwork) }
             catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (_: Exception) { value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback) }
+            catch (_: Exception) { value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f) }
         }
     }
     return theme

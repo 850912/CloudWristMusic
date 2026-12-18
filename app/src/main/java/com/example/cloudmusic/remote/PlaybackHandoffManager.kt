@@ -46,6 +46,7 @@ internal data class HandoffPayload(
     val durationMs: Long = 0L,
     val coverUrl: String = "",
     val positionMs: Long = 0L,
+    val batchOfflineTracks: List<HandoffPayload> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("netEaseId", netEaseId)
@@ -55,19 +56,59 @@ internal data class HandoffPayload(
         .put("durationMs", durationMs)
         .put("coverUrl", coverUrl)
         .put("positionMs", positionMs)
+        .apply {
+            if (batchOfflineTracks.isNotEmpty()) {
+                val arr = org.json.JSONArray()
+                batchOfflineTracks.take(50).forEach { t ->
+                    arr.put(
+                        JSONObject()
+                            .put("netEaseId", t.netEaseId)
+                            .put("title", t.title)
+                            .put("artist", t.artist)
+                            .put("album", t.album)
+                            .put("durationMs", t.durationMs)
+                            .put("coverUrl", t.coverUrl),
+                    )
+                }
+                put("batchOfflineTracks", arr)
+            }
+        }
 
     companion object {
         fun fromJson(obj: JSONObject): HandoffPayload? {
+            val arr = obj.optJSONArray("batchOfflineTracks")
+            val batch = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length().coerceAtMost(50)) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val t = item.optString("title").trim()
+                        val id = item.optLong("netEaseId", 0L)
+                        if (t.isNotBlank() && id > 0L) {
+                            add(
+                                HandoffPayload(
+                                    netEaseId = id,
+                                    title = t,
+                                    artist = item.optString("artist").trim(),
+                                    album = item.optString("album").trim(),
+                                    durationMs = item.optLong("durationMs", 0L).coerceAtLeast(0L),
+                                    coverUrl = item.optString("coverUrl").trim(),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
             val title = obj.optString("title").trim()
-            if (title.isBlank()) return null
+            if (title.isBlank() && batch.isEmpty()) return null
             return HandoffPayload(
                 netEaseId = obj.optLong("netEaseId", 0L).coerceAtLeast(0L),
-                title = title,
+                title = title.ifBlank { "批量离线推送" },
                 artist = obj.optString("artist").trim(),
                 album = obj.optString("album").trim(),
                 durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
                 coverUrl = obj.optString("coverUrl").trim(),
                 positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                batchOfflineTracks = batch,
             )
         }
     }

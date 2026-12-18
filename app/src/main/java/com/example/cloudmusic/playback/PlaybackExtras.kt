@@ -14,7 +14,6 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
-import com.cloudwrist.music.widget.CloudMusicComplicationService
 import com.cloudwrist.music.widget.CloudMusicTileService
 import com.cloudwrist.music.widget.CloudMusicWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -468,7 +467,6 @@ internal data class WidgetPlaybackSnapshot(
 internal object WidgetStateStore {
     private const val PREFS_NAME = "cloudwrist_widget_state"
     private const val COVER_FILE = "widget_cover.png"
-    private const val WATCHFACE_BG_FILE = "watchface_backdrop.png"
 
     fun saveAndNotify(
         context: Context,
@@ -486,7 +484,6 @@ internal object WidgetStateStore {
             .apply()
         runCatching { CloudMusicWidgetProvider.requestUpdate(app) }
         runCatching { CloudMusicTileService.requestTileUpdate(app) }
-        runCatching { CloudMusicComplicationService.requestUpdate(app) }
     }
 
     fun saveCoverAndNotify(context: Context, cover: Bitmap?) {
@@ -520,125 +517,17 @@ internal object WidgetStateStore {
                 }
                 val hsv = FloatArray(3)
                 AndroidColor.RGBToHSV((r / n).toInt(), (g / n).toInt(), (b / n).toInt(), hsv)
-                val top = AndroidColor.HSVToColor(floatArrayOf(hsv[0], hsv[1].coerceIn(0.30f, 0.68f), 0.34f))
-                val bottom = AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 20f) % 360f, hsv[1].coerceIn(0.22f, 0.55f), 0.14f))
+                val (top, bottom) = if (hsv[1] < 0.14f) {
+                    // Neutral obsidian-slate gradient for white/silver/gray covers so widget text stays razor-sharp
+                    AndroidColor.rgb(34, 40, 51) to AndroidColor.rgb(18, 21, 28)
+                } else {
+                    AndroidColor.HSVToColor(floatArrayOf(hsv[0], hsv[1].coerceIn(0.28f, 0.64f), 0.30f)) to
+                        AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 20f) % 360f, hsv[1].coerceIn(0.20f, 0.52f), 0.13f))
+                }
                 prefs.edit().putInt("bg_top", top).putInt("bg_bottom", bottom).apply()
-
-                // Also pre-render a 450x450 watchface backdrop (COVER_BLUR or FLUID) for Wear OS 5/6 WFF complication
-                renderWatchFaceBackdropFile(app, cover, top, bottom)
-            }
-        }
-        if (cover == null) {
-            runCatching {
-                val bgFile = File(app.cacheDir, WATCHFACE_BG_FILE)
-                if (bgFile.exists()) bgFile.delete()
             }
         }
         runCatching { CloudMusicWidgetProvider.requestUpdate(app) }
-        runCatching { CloudMusicComplicationService.requestUpdate(app) }
-    }
-
-    fun renderWatchFaceBackdropFile(
-        context: Context,
-        cover: Bitmap?,
-        topColor: Int = AndroidColor.rgb(36, 48, 82),
-        bottomColor: Int = AndroidColor.rgb(12, 16, 28),
-    ) {
-        val app = context.applicationContext
-        val style = app.getSharedPreferences("watch_cloud_music", Context.MODE_PRIVATE)
-            .getString("watch_face_style", "COVER_BLUR") ?: "COVER_BLUR"
-        // Keep Wear OS Complication PHOTO_IMAGE compact (240x240 RGB_565 ~= 115 KB)
-        // so Binder IPC to the WFF watch face on Galaxy Watch 7 never drops frames.
-        val size = 240
-        val sizeF = size.toFloat()
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
-        val c = Canvas(out)
-        if (style == "COVER_BLUR" && cover != null) {
-            // Fast multi-pass downsample + bilinear upsample gives creamy Gaussian-like blur on Wear OS
-            val small = Bitmap.createScaledBitmap(cover, 24, 24, true)
-            val mid = Bitmap.createScaledBitmap(small, 72, 72, true)
-            val blurred = Bitmap.createScaledBitmap(mid, size, size, true)
-            c.drawBitmap(blurred, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-            val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = android.graphics.LinearGradient(
-                    0f, 0f, 0f, sizeF,
-                    intArrayOf(
-                        AndroidColor.argb(115, 0, 0, 0),
-                        AndroidColor.argb(85, 0, 0, 0),
-                        AndroidColor.argb(195, 0, 0, 0),
-                    ),
-                    floatArrayOf(0f, 0.45f, 1f),
-                    android.graphics.Shader.TileMode.CLAMP,
-                )
-            }
-            c.drawRect(0f, 0f, sizeF, sizeF, scrim)
-        } else {
-            // Monet Fluid Gradient Mesh matching in-app Fluid backdrop
-            c.drawColor(AndroidColor.rgb(7, 9, 15))
-            val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = android.graphics.RadialGradient(
-                    59f, 61f, 170f,
-                    intArrayOf(AndroidColor.argb(215, AndroidColor.red(topColor), AndroidColor.green(topColor), AndroidColor.blue(topColor)), AndroidColor.TRANSPARENT),
-                    floatArrayOf(0f, 1f),
-                    android.graphics.Shader.TileMode.CLAMP,
-                )
-            }
-            c.drawCircle(59f, 61f, 170f, p1)
-            val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = android.graphics.RadialGradient(
-                    186f, 176f, 180f,
-                    intArrayOf(AndroidColor.argb(200, (AndroidColor.red(bottomColor) + 32).coerceAtMost(255), (AndroidColor.green(bottomColor) + 32).coerceAtMost(255), (AndroidColor.blue(bottomColor) + 48).coerceAtMost(255)), AndroidColor.TRANSPARENT),
-                    floatArrayOf(0f, 1f),
-                    android.graphics.Shader.TileMode.CLAMP,
-                )
-            }
-            c.drawCircle(186f, 176f, 180f, p2)
-            val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = android.graphics.LinearGradient(
-                    0f, 0f, 0f, sizeF,
-                    intArrayOf(AndroidColor.argb(40, 0, 0, 0), AndroidColor.argb(150, 0, 0, 0)),
-                    null,
-                    android.graphics.Shader.TileMode.CLAMP,
-                )
-            }
-            c.drawRect(0f, 0f, sizeF, sizeF, scrim)
-        }
-        val file = File(app.cacheDir, WATCHFACE_BG_FILE)
-        runCatching {
-            FileOutputStream(file).use { fos -> out.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
-        }
-    }
-
-    fun loadWatchFaceBackdrop(context: Context): Bitmap {
-        val app = context.applicationContext
-        val file = File(app.cacheDir, WATCHFACE_BG_FILE)
-        if (file.exists()) {
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-            runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()?.let { return it }
-        }
-        // Fallback default deep-indigo fluid mesh (240x240 RGB_565 for safe Binder IPC)
-        val fallback = Bitmap.createBitmap(240, 240, Bitmap.Config.RGB_565)
-        val c = Canvas(fallback)
-        c.drawColor(AndroidColor.rgb(8, 11, 20))
-        val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = android.graphics.RadialGradient(
-                64f, 64f, 170f,
-                intArrayOf(AndroidColor.argb(200, 62, 86, 152), AndroidColor.TRANSPARENT),
-                floatArrayOf(0f, 1f),
-                android.graphics.Shader.TileMode.CLAMP,
-            )
-        }
-        c.drawCircle(64f, 64f, 170f, p1)
-        val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = android.graphics.RadialGradient(
-                180f, 176f, 170f,
-                intArrayOf(AndroidColor.argb(180, 96, 54, 134), AndroidColor.TRANSPARENT),
-                floatArrayOf(0f, 1f),
-                android.graphics.Shader.TileMode.CLAMP,
-            )
-        }
-        c.drawCircle(180f, 176f, 170f, p2)
-        return fallback
     }
 
     fun loadCoverBitmap(context: Context): Bitmap? {

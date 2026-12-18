@@ -888,7 +888,10 @@ class MusicService : MediaSessionService() {
                 val rem = (endElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 PlaybackExtrasHost.updateSleepTimer(SleepTimerState(active = true, endOfTrack = false, remainingMs = rem))
                 if (rem <= 10_000L && rem > 0L) {
-                    exoPlayer?.volume = (rem.toFloat() / 10_000f).coerceIn(0.03f, 1f)
+                    // Perceptual smooth 100ms fade-out ramp (100 steps, zero audible stair-stepping)
+                    val linear = (rem.toFloat() / 10_000f).coerceIn(0f, 1f)
+                    val perceptual = Math.pow(linear.toDouble(), 1.6).toFloat().coerceIn(0.01f, 1f)
+                    exoPlayer?.volume = perceptual
                 }
                 if (rem <= 0L) {
                     exoPlayer?.let { p ->
@@ -899,7 +902,7 @@ class MusicService : MediaSessionService() {
                     PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
                     break
                 }
-                delay(1_000L)
+                delay(if (rem <= 10_500L) 100L else 1_000L)
             }
         }
     }

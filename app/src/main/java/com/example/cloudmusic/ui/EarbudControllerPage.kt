@@ -1,5 +1,7 @@
 package com.cloudwrist.music.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,7 +34,7 @@ internal fun EarbudControllerPage() {
     val context = LocalContext.current
     val isPhone = LocalIsPhone.current
     val manager = remember(context) { EarbudControllerManager(context) }
-    val uiState by manager.state.collectAsState()
+    val uiState by manager.state.collectAsStateWithLifecycle()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),

@@ -287,7 +287,6 @@ internal fun WatchAodPlaybackOverlay(
     accent: Color = Color(0xFFA8C7FA),
     progressFraction: Float = 0f,
     powerSaving: Boolean = false,
-    watchFaceStyle: WatchFaceStyle = WatchFaceStyle.COVER_BLUR,
     burnInProtection: Boolean = true,
     blindGestures: Boolean = true,
     onTogglePlay: () -> Unit = {},
@@ -336,8 +335,8 @@ internal fun WatchAodPlaybackOverlay(
     // Pre-blur album cover off the UI thread when in Cover Blur Watchface mode
     var blurredCover by remember { mutableStateOf<ImageBitmap?>(null) }
     val miniCover = remember(artwork) { artwork?.asImageBitmap() }
-    LaunchedEffect(artwork, powerSaving, watchFaceStyle) {
-        if (powerSaving || watchFaceStyle != WatchFaceStyle.COVER_BLUR || artwork == null) {
+    LaunchedEffect(artwork, powerSaving) {
+        if (powerSaving || artwork == null) {
             blurredCover = null
         } else {
             blurredCover = withContext(Dispatchers.Default) {
@@ -449,7 +448,7 @@ internal fun WatchAodPlaybackOverlay(
         contentAlignment = Alignment.Center,
     ) {
         // Layer 1: Watchface Backdrop
-        if (watchFaceStyle == WatchFaceStyle.COVER_BLUR && blurredCover != null) {
+        if (blurredCover != null) {
             Image(
                 bitmap = blurredCover!!,
                 contentDescription = null,

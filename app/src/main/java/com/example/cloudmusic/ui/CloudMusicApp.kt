@@ -25,6 +25,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -203,6 +205,7 @@ private val Surface = Color(0xFF202124)
 private val Foreground = Color(0xFFFFFFFF)
 private val Secondary: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 private val LocalCoverTone = staticCompositionLocalOf { Color(0xFF403842) }
+private val LocalCoverLuminance = staticCompositionLocalOf { 0.25f }
 private val LocalSecondaryCoverTone = staticCompositionLocalOf { Color(0xFF323A52) }
 private val OptionCorner = 28.dp
 private val SongCorner = 32.dp
@@ -328,41 +331,6 @@ fun CloudMusicApp(
     val musicVolume = rememberMusicVolume()
     var sourceSongs by remember { mutableStateOf(emptyList<Song>()) }
     val handoffIsPhone = LocalIsPhone.current
-    DisposableEffect(handoffIsPhone) {
-        PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
-            scope.launch(Dispatchers.Main) {
-                if (payload.netEaseId > 0L) {
-                    val tr = com.cloudwrist.music.data.NetEaseTrack(
-                        id = payload.netEaseId,
-                        title = payload.title,
-                        artist = payload.artist.ifBlank { "未知音乐人" },
-                        album = payload.album,
-                        durationMs = payload.durationMs,
-                        coverUrl = payload.coverUrl,
-                    )
-                    playerConnection.playNetEase(tr, listOf(tr))
-                    if (payload.positionMs > 1_000L) {
-                        delay(1_200)
-                        playerConnection.seekTo(payload.positionMs)
-                    }
-                    Toast.makeText(context, "已接力播放：${payload.title}", Toast.LENGTH_SHORT).show()
-                } else {
-                    val match = sourceSongs.firstOrNull {
-                        it.title.equals(payload.title, ignoreCase = true)
-                    }
-                    if (match != null) {
-                        playerConnection.play(match, sourceSongs)
-                        if (payload.positionMs > 1_000L) {
-                            delay(600)
-                            playerConnection.seekTo(payload.positionMs)
-                        }
-                        Toast.makeText(context, "已接力播放：${match.title}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-        onDispose { }
-    }
     val deleteRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -425,7 +393,6 @@ fun CloudMusicApp(
     val crossfadeSeconds by PlaybackExtrasHost.crossfadeSeconds.collectAsStateWithLifecycle()
     val isPhoneInit = LocalIsPhone.current
     LaunchedEffect(isPhoneInit) {
-        if (isPhoneInit) com.cloudwrist.music.playback.FloatingLyricsOverlay.init(context)
     }
     val carLyricBroadcast by PlaybackExtrasHost.carLyricBroadcast.collectAsStateWithLifecycle()
     val customEqBands by playerConnection.customEqBands.collectAsStateWithLifecycle()
@@ -480,6 +447,70 @@ fun CloudMusicApp(
         }
     }
     var customization by remember { mutableStateOf(UiCustomization.load(preferences)) }
+    DisposableEffect(handoffIsPhone) {
+        PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
+            scope.launch(Dispatchers.Main) {
+                if (payload.batchOfflineTracks.isNotEmpty()) {
+                    val count = payload.batchOfflineTracks.size
+                    Toast.makeText(context, "收到手机离线推送（$count 首），正在后台缓存…", Toast.LENGTH_SHORT).show()
+                    scope.launch(Dispatchers.IO) {
+                        var done = 0
+                        for (item in payload.batchOfflineTracks) {
+                            val tr = com.cloudwrist.music.data.NetEaseTrack(
+                                id = item.netEaseId,
+                                title = item.title,
+                                artist = item.artist.ifBlank { "未知音乐人" },
+                                album = item.album,
+                                durationMs = item.durationMs,
+                                coverUrl = item.coverUrl,
+                            )
+                            val ok = runCatching {
+                                netEaseDownloads.downloadTrack(
+                                    track = tr,
+                                    directRepo = netEaseDirect,
+                                    quality = customization.downloadQuality,
+                                )
+                            }.isSuccess
+                            if (ok) done++
+                        }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "离线推送完成：已缓存 $done/$count 首", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return@launch
+                }
+                if (payload.netEaseId > 0L) {
+                    val tr = com.cloudwrist.music.data.NetEaseTrack(
+                        id = payload.netEaseId,
+                        title = payload.title,
+                        artist = payload.artist.ifBlank { "未知音乐人" },
+                        album = payload.album,
+                        durationMs = payload.durationMs,
+                        coverUrl = payload.coverUrl,
+                    )
+                    playerConnection.playNetEase(tr, listOf(tr))
+                    if (payload.positionMs > 1_000L) {
+                        delay(1_200)
+                        playerConnection.seekTo(payload.positionMs)
+                    }
+                    Toast.makeText(context, "已接力播放：${payload.title}", Toast.LENGTH_SHORT).show()
+                } else {
+                    val match = sourceSongs.firstOrNull {
+                        it.title.equals(payload.title, ignoreCase = true)
+                    }
+                    if (match != null) {
+                        playerConnection.play(match, sourceSongs)
+                        if (payload.positionMs > 1_000L) {
+                            delay(600)
+                            playerConnection.seekTo(payload.positionMs)
+                        }
+                        Toast.makeText(context, "已接力播放：${match.title}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        onDispose { }
+    }
     var lyricSize by remember { mutableIntStateOf(preferences.getInt("lyric_size", 16).coerceIn(12, 24)) }
     var radius by remember { mutableIntStateOf(preferences.getInt("lyric_blur_radius", 6).coerceIn(2, 20)) }
     var strength by remember { mutableIntStateOf(preferences.getInt("lyric_blur_strength", 100).coerceIn(0, 100)) }
@@ -630,7 +661,7 @@ fun CloudMusicApp(
 
     val themeArtwork = if (cloudActive && remote.connected) remote.artwork else artwork
     var backdropArtwork by remember { mutableStateOf(themeArtwork) }
-    LaunchedEffect(themeArtwork, artworkLoading, isRemote, customization.watchFaceStyle) {
+    LaunchedEffect(themeArtwork, artworkLoading, isRemote) {
         if (themeArtwork == null && !isRemote && artworkLoading) return@LaunchedEffect
         backdropArtwork = themeArtwork
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -638,21 +669,29 @@ fun CloudMusicApp(
         }
     }
     val systemColors = remember(context) { runCatching { dynamicColorScheme(context) }.getOrNull() }
-    val fallbackColors = remember(systemColors) { systemColors ?: mediaColorScheme(null) }
+    val fallbackColors = remember(systemColors) {
+        val seed = systemColors?.primary
+        if (seed != null) mediaColorScheme(seed) else mediaColorScheme(null)
+    }
     val artworkTheme = rememberArtworkTheme(themeArtwork, fallbackColors, !isRemote && artworkLoading)
     val colors = artworkTheme.colors
     val coverTone = artworkTheme.seed
     val secondaryCoverTone = artworkTheme.secondarySeed
+    val coverLuminance = artworkTheme.coverLuminance
     val accent = colors.primary
 
     val isPhone = rememberIsPhoneDevice()
+    val rootHazeState = remember { HazeState() }
+    val activeHazeState = if (!reduced && customization.dockStyle == DockStyle.FROSTED) rootHazeState else null
 
     CompositionLocalProvider(
         LocalIsPhone provides isPhone,
         LocalIsXiaomiWatch provides isXiaomiWatch,
         LocalSongInfo provides songInfo,
         LocalCoverTone provides coverTone,
+        LocalCoverLuminance provides coverLuminance,
         LocalSecondaryCoverTone provides secondaryCoverTone,
+        LocalHazeState provides activeHazeState,
         LocalAccent provides accent,
         LocalSurfaceTone provides colors.surfaceContainer,
         LocalBackdropMode provides backdropMode,
@@ -816,7 +855,14 @@ fun CloudMusicApp(
                             drawRect(base)
                         },
                     ) {
-                        Backdrop(backdropImage, surface, sharedAuroraPhase)
+                        val hazeState = LocalHazeState.current
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier),
+                        ) {
+                            Backdrop(backdropImage, surface, sharedAuroraPhase)
+                        }
                         content()
                     }
                 }
@@ -1688,7 +1734,7 @@ fun CloudMusicApp(
                                                     }
                                                 } else null,
                                                 isLiked = isCurrentLiked,
-                                                onToggleLike = if (canLikeCloud && activeCloudId != null) {
+                                                onToggleLike = if (canLikeCloud) {
                                                     {
                                                         val targetId = activeCloudId
                                                         val nextLike = targetId !in likedSongIds
@@ -1731,6 +1777,31 @@ fun CloudMusicApp(
                                                     aodMinimalMode = true
                                                 }) else null,
                                                 handoffPeers = handoffPeers,
+                                                onPushOfflineToPeer = if (isPhone && local.isNetEaseDirect && NetEasePlaybackHost.queueSnapshot.value.first.isNotEmpty()) ({ peer ->
+                                                    val batch = NetEasePlaybackHost.queueSnapshot.value.first.take(30).map { tr ->
+                                                        HandoffPayload(
+                                                            netEaseId = tr.id,
+                                                            title = tr.title,
+                                                            artist = tr.artist,
+                                                            album = tr.album,
+                                                            durationMs = tr.durationMs,
+                                                            coverUrl = tr.coverUrl,
+                                                        )
+                                                    }
+                                                    val hp = HandoffPayload(
+                                                        title = "批量离线推送 (${batch.size} 首)",
+                                                        artist = "云腕音乐",
+                                                        batchOfflineTracks = batch,
+                                                    )
+                                                    scope.launch {
+                                                        val ok = PlaybackHandoffManager.sendHandoff(peer, hp)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (ok) "已推送 ${batch.size} 首歌曲到 ${peer.deviceName} 后台缓存" else "推送失败，请确认手机与手表在同一 Wi-Fi",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                }) else null,
                                                 onHandoffToPeer = if (hasPlayableTitle) ({ peer ->
                                                     val activeId = (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
                                                         ?: activeCloudSongId?.takeIf { it > 0L } ?: 0L
@@ -1804,7 +1875,7 @@ fun CloudMusicApp(
                                         PlayerOverlay.DOWNLOAD_QUALITY -> {
                                             val activeDirect = if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack else null
                                             val currentExt = recentExternalTracks[local.mediaId]
-                                            val currentQuality by netEaseDirect.quality.collectAsState()
+                                            val currentQuality by netEaseDirect.quality.collectAsStateWithLifecycle()
                                             DownloadQualityPickerPage(
                                                 trackTitle = activeDirect?.title ?: currentExt?.title ?: title,
                                                 currentQuality = currentQuality,
@@ -2068,7 +2139,6 @@ fun CloudMusicApp(
                             accent = accent,
                             progressFraction = if (duration > 0L) (position.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
                             powerSaving = reduced,
-                            watchFaceStyle = customization.watchFaceStyle,
                             burnInProtection = customization.watchAodBurnInProtection,
                             blindGestures = customization.watchAodBlindGestures,
                             onTogglePlay = {
@@ -2206,16 +2276,21 @@ private fun Backdrop(
         )
     } else if (mode == BackdropMode.FLUID) {
         if (LocalIsPhone.current) {
-            AppleMusicFluidMeshBackground(
-                tone = tone,
-                secondaryTone = secondaryTone,
-                primaryContainer = primaryContainer,
-                accent = accent,
-                phase = phase,
-                strength = strength,
-                amplitude = (customization.fluidAmplitude / 7f).coerceIn(0.45f, 1.4f),
-                driftEnabled = customization.fluidDrift && customization.animationMode != AnimationMode.OFF && !LocalReducedMotion.current,
-            )
+            val coverLum = LocalCoverLuminance.current
+            val adaptivePhoneScrim = (0.14f + ((coverLum - 0.42f).coerceAtLeast(0f) * 0.48f)).coerceIn(0.14f, 0.44f)
+            Box(Modifier.fillMaxSize()) {
+                AppleMusicFluidMeshBackground(
+                    tone = tone,
+                    secondaryTone = secondaryTone,
+                    primaryContainer = primaryContainer,
+                    accent = accent,
+                    phase = phase,
+                    strength = strength,
+                    amplitude = (customization.fluidAmplitude / 7f).coerceIn(0.45f, 1.4f),
+                    driftEnabled = customization.fluidDrift && customization.animationMode != AnimationMode.OFF && !LocalReducedMotion.current,
+                )
+                Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = adaptivePhoneScrim)) })
+            }
             return
         }
         val orbitScale = (customization.fluidAmplitude / 10f).coerceIn(0.15f, 1f) * if (lyrics) 0.16f else 0.10f
@@ -2277,10 +2352,12 @@ private fun Backdrop(
         )
     }
     // Gentle legibility scrim + subtle outer bezel vignette so Fluid and Blur stay vividly visible!
+    val coverLum = LocalCoverLuminance.current
+    val brightCoverBoost = ((coverLum - 0.38f).coerceAtLeast(0f) * 0.56f).coerceIn(0f, 0.34f)
     val legibilityScrim = when (mode) {
         BackdropMode.PLAIN -> 0.84f
-        BackdropMode.FLUID -> (0.28f - strength * 0.16f).coerceIn(0.10f, 0.36f)
-        BackdropMode.BLUR -> (0.56f - strength * 0.34f).coerceIn(0.18f, 0.62f)
+        BackdropMode.FLUID -> (0.28f - strength * 0.14f + brightCoverBoost * 0.7f).coerceIn(0.16f, 0.58f)
+        BackdropMode.BLUR -> (0.52f - strength * 0.28f + brightCoverBoost).coerceIn(0.26f, 0.78f)
     }
     Box(
         Modifier.fillMaxSize().drawWithCache {
@@ -2306,7 +2383,14 @@ private fun MaterialSurface(modifier: Modifier = Modifier, selected: Boolean = f
     val isPhone = LocalIsPhone.current
     val shape = RoundedCornerShape(if (isPhone) 22.dp else OptionCorner)
     val fill = optionFill(selected)
-    Box(Modifier.clip(shape).then(modifier).clip(shape).background(fill)) { content() }
+    Box(
+        modifier.adaptiveMaterialSurface(
+            shape = shape,
+            selected = selected,
+            fillColor = fill,
+            accentColor = MaterialTheme.colorScheme.primary,
+        ),
+    ) { content() }
 }
 
 @Composable
@@ -2327,21 +2411,36 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
         Icons.Rounded.SkipNext -> 10f
         else -> 0f
     }, pressSpring, label = "skip-press")
+    val isFrostedBtn = !LocalReducedMotion.current && customization.dockStyle == DockStyle.FROSTED && !primary && !mediaAction && !selected
+    val isLiquidBtn = !LocalReducedMotion.current && customization.dockStyle == DockStyle.LIQUID_GLASS && !primary && !mediaAction && !selected
     val colors = if (mediaAction) IconButtonDefaults.filledIconButtonColors(
         containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary
     ) else if (primary || selected) IconButtonDefaults.filledIconButtonColors(
         containerColor = Accent, contentColor = MaterialTheme.colorScheme.onPrimary
     ) else IconButtonDefaults.filledTonalIconButtonColors(
-        containerColor = LocalSurfaceTone.current.copy(alpha = 0.82f),
+        containerColor = if (isFrostedBtn) Color.Transparent else if (isLiquidBtn) LocalSurfaceTone.current.copy(alpha = 0.56f) else LocalSurfaceTone.current.copy(alpha = 0.82f),
         contentColor = Color.White,
     )
+    val glassMod = if (isFrostedBtn) {
+        Modifier.adaptiveMaterialSurface(
+            shape = CircleShape,
+            selected = selected,
+            fillColor = LocalSurfaceTone.current.copy(alpha = 0.45f),
+            accentColor = Accent,
+            isCircularButton = true,
+        )
+    } else if (isLiquidBtn) {
+        Modifier.border(0.65.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+    } else {
+        Modifier
+    }
     FilledIconButton(
         onClick = {
             haptics.tap()
             onClick()
         },
         enabled = enabled,
-        modifier = Modifier.size(size).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+        modifier = Modifier.size(size).graphicsLayer { scaleX = scale.value; scaleY = scale.value }.then(glassMod),
         interactionSource = interaction,
         shapes = IconButtonDefaults.animatedShapes(),
         colors = colors,
@@ -2387,6 +2486,25 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         if (reduced) snap() else tween(130, easing = FastOutSlowInEasing), label = "surface-selection")
     if (isPhone) {
         val phoneShape = RoundedCornerShape(if (songRow) 20.dp else 22.dp)
+        val useFrosted = !reduced && customization.dockStyle == DockStyle.FROSTED && LocalHazeState.current != null
+        val useLiquid = !reduced && customization.dockStyle == DockStyle.LIQUID_GLASS
+        val surfaceMod = if (useFrosted) {
+            Modifier.adaptiveMaterialSurface(
+                shape = phoneShape,
+                selected = selected || activePress || tapFlash,
+                fillColor = fillState.value,
+                accentColor = MaterialTheme.colorScheme.primary,
+            )
+        } else if (useLiquid) {
+            Modifier
+                .clip(phoneShape)
+                .drawBehind { drawRect(fillState.value.copy(alpha = if (selected) 0.74f else 0.60f)) }
+                .border(0.65.dp, Color.White.copy(alpha = if (selected) 0.28f else 0.14f), phoneShape)
+        } else {
+            Modifier
+                .clip(phoneShape)
+                .drawBehind { drawRect(fillState.value) }
+        }
         Row(
             modifier = modifier
                 .heightIn(min = if (songRow) 64.dp else 60.dp)
@@ -2395,8 +2513,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                     scaleX = s
                     scaleY = s
                 }
-                .clip(phoneShape)
-                .drawBehind { drawRect(fillState.value) }
+                .then(surfaceMod)
                 .clickable(
                     enabled = enabled,
                     interactionSource = interaction,
@@ -2420,6 +2537,21 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
     val corner by animateDpAsState(if (songRow) { if (activePress || tapFlash) SongPressedCorner else SongCorner }
         else { if (activePress || tapFlash) OptionPressedCorner else OptionCorner },
         cornerSpring, label = "surface-shape")
+    val watchShape = RoundedCornerShape(corner)
+    val watchFrosted = !reduced && customization.dockStyle == DockStyle.FROSTED && LocalHazeState.current != null
+    val watchLiquid = !reduced && customization.dockStyle == DockStyle.LIQUID_GLASS
+    val watchGlassMod = if (watchFrosted) {
+        Modifier.adaptiveMaterialSurface(
+            shape = watchShape,
+            selected = selected || activePress || tapFlash,
+            fillColor = fillState.value,
+            accentColor = MaterialTheme.colorScheme.primary,
+        )
+    } else if (watchLiquid) {
+        Modifier.border(0.65.dp, Color.White.copy(alpha = if (selected) 0.26f else 0.14f), watchShape)
+    } else {
+        Modifier
+    }
     FilledTonalButton(
         onClick = {
             haptics.tap()
@@ -2435,11 +2567,15 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                 scaleX = s
                 scaleY = s
             }
+            .then(watchGlassMod)
             .semantics { this.selected = selected },
-        shape = RoundedCornerShape(corner),
+        shape = watchShape,
         interactionSource = interaction,
         transformation = transformation,
-        colors = ButtonDefaults.filledTonalButtonColors(containerColor = fillState.value, contentColor = Foreground),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = if (watchFrosted) Color.Transparent else if (watchLiquid) fillState.value.copy(alpha = if (selected) 0.72f else 0.58f) else fillState.value,
+            contentColor = Foreground,
+        ),
         contentPadding = if (songRow) PaddingValues(horizontal = 10.dp, vertical = 7.dp) else OptionPadding,
         content = content,
     )
@@ -3432,6 +3568,7 @@ private fun PlaybackOptionsPage(
     onEnterAodMode: (() -> Unit)? = null,
     handoffPeers: List<HandoffPeer> = emptyList(),
     onHandoffToPeer: ((HandoffPeer) -> Unit)? = null,
+    onPushOfflineToPeer: ((HandoffPeer) -> Unit)? = null,
     onOpenSimilarSongs: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -3538,6 +3675,19 @@ private fun PlaybackOptionsPage(
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 )
+            }
+            if (isPhone && onPushOfflineToPeer != null) {
+                val watchPeers = handoffPeers.filter { !it.isPhone }
+                items(watchPeers, key = { "offline-push-${it.deviceId}" }) { peer ->
+                    MenuRow(
+                        icon = Icons.Rounded.DownloadForOffline,
+                        title = "推送当前队列离线到 ${peer.deviceName}",
+                        subtitle = "批量发送到手表后台缓存，脱离手机也能听",
+                        click = { onPushOfflineToPeer(peer) },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
             }
         }
         val hasPrimaryTools = onOpenQualityPicker != null || onOpenSleepTimer != null || onOpenAudioEffects != null ||
@@ -6218,26 +6368,26 @@ private fun SettingsSectionPage(
                         }
                     }
                 }
-                if (isPhone) {
-                    item { SectionTitle("Dock 栏外观") }
-                    items(DockStyle.entries, key = { it.name }) { style ->
-                        MenuRow(
-                            icon = when (style) {
-                                DockStyle.LIQUID_GLASS -> Icons.Rounded.AutoAwesome
-                                DockStyle.FROSTED -> Icons.Rounded.BlurOn
-                                DockStyle.SOLID_M3E -> Icons.Rounded.RoundedCorner
-                            },
-                            title = style.title,
-                            subtitle = if (reduced && style != DockStyle.SOLID_M3E) "省电模式下已自动切换为纯色胶囊" else style.subtitle,
-                            click = { customize(customization.copy(dockStyle = style)) },
-                            selected = customization.dockStyle == style,
-                            modifier = Modifier.transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        )
-                    }
+                item { SectionTitle("玻璃材质与半透明按钮") }
+                items(DockStyle.entries, key = { it.name }) { style ->
+                    MenuRow(
+                        icon = when (style) {
+                            DockStyle.LIQUID_GLASS -> Icons.Rounded.AutoAwesome
+                            DockStyle.FROSTED -> Icons.Rounded.BlurOn
+                            DockStyle.SOLID_M3E -> Icons.Rounded.RoundedCorner
+                        },
+                        title = style.title,
+                        subtitle = if (reduced && style != DockStyle.SOLID_M3E) "省电模式下已自动切换为纯色质感" else style.subtitle,
+                        click = { customize(customization.copy(dockStyle = style)) },
+                        selected = customization.dockStyle == style,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                if (isPhone || customization.dockStyle == DockStyle.FROSTED) {
                     item {
                         SliderAdjustmentRow(
-                            title = "Dock 透明度",
+                            title = "玻璃材质浓度",
                             valueLabel = "${customization.dockOpacity}%",
                             value = customization.dockOpacity,
                             range = 0..100,
@@ -6362,40 +6512,6 @@ private fun SettingsSectionPage(
                 item {
                     ToggleRow("繁体转简体", "繁体歌词默认显示为简体中文", lyricSimplify,
                         modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec)) { setLyricSimplify(!lyricSimplify) }
-                }
-                if (isPhone) {
-                    item {
-                        val ctx = LocalContext.current
-                        val floatingOn by com.cloudwrist.music.playback.FloatingLyricsOverlay.enabled.collectAsStateWithLifecycle()
-                        ToggleRow(
-                            title = "桌面悬浮歌词",
-                            subtitle = if (floatingOn) "已开启 · 可拖动位置，切换后台持续显示" else "在其他应用上方悬浮显示单句/双语歌词",
-                            checked = floatingOn,
-                            modifier = Modifier.transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            val ok = com.cloudwrist.music.playback.FloatingLyricsOverlay.setEnabled(ctx, !floatingOn)
-                            if (!ok) {
-                                Toast.makeText(ctx, "请先授予「悬浮窗」权限后再次开启", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                    item {
-                        val ctx = LocalContext.current
-                        val floatingOn by com.cloudwrist.music.playback.FloatingLyricsOverlay.enabled.collectAsStateWithLifecycle()
-                        val floatingLocked by com.cloudwrist.music.playback.FloatingLyricsOverlay.locked.collectAsStateWithLifecycle()
-                        if (floatingOn) {
-                            ToggleRow(
-                                title = "锁定悬浮歌词（点击穿透）",
-                                subtitle = if (floatingLocked) "已锁定 · 防止误触，点此解锁可拖动" else "未锁定 · 可拖动悬浮条或点右侧「锁」锁定",
-                                checked = floatingLocked,
-                                modifier = Modifier.transformedHeight(this, spec),
-                                transformation = SurfaceTransformation(spec),
-                            ) {
-                                com.cloudwrist.music.playback.FloatingLyricsOverlay.setLocked(ctx, !floatingLocked)
-                            }
-                        }
-                    }
                 }
                 item {
                     ToggleRow("歌词模糊", "柔化非当前句，可在下方自主调节深浅", lyricBlur,
@@ -6634,11 +6750,11 @@ private fun SettingsSectionPage(
                     )
                 }
                 if (!isPhone) {
-                    item { SectionTitle("音乐表盘与省电息屏") }
+                    item { SectionTitle("手表省电息屏 (AOD)") }
                     item {
                         ToggleRow(
-                            title = "音乐表盘 / 息屏模式",
-                            subtitle = "常规为封面模糊/流体质感表盘；开启省电模式自动切换纯黑 OLED 防烧屏样式",
+                            title = "省电息屏模式 (AOD)",
+                            subtitle = "纯黑 OLED 极简息屏显示，支持盲操切歌与防烧屏位移",
                             checked = customization.watchAodEnabled,
                             modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
@@ -6647,17 +6763,6 @@ private fun SettingsSectionPage(
                         }
                     }
                     if (customization.watchAodEnabled) {
-                        items(WatchFaceStyle.entries, key = { it.name }) { wfStyle ->
-                            MenuRow(
-                                icon = Icons.Rounded.Watch,
-                                title = "表盘背景 · ${wfStyle.title}",
-                                subtitle = wfStyle.subtitle,
-                                click = { customize(customization.copy(watchFaceStyle = wfStyle)) },
-                                selected = customization.watchFaceStyle == wfStyle,
-                                modifier = Modifier.transformedHeight(this, spec),
-                                transformation = SurfaceTransformation(spec),
-                            )
-                        }
                         item {
                             ToggleRow(
                                 title = "省电息屏防烧屏保护",

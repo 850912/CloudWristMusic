@@ -29,7 +29,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import com.cloudwrist.music.playback.FloatingLyricsOverlay
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -523,7 +522,6 @@ internal fun AppleLyricsPage(
             customization.showRomanization && cur.romanization.isNotBlank() -> cur.romanization
             else -> ""
         }
-        FloatingLyricsOverlay.updateLyric(mainText, subText, title)
     }
 
     // Monitor A-B / single-line repeat bounds and loop smoothly without extra timers

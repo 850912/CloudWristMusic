@@ -1,5 +1,7 @@
 package com.cloudwrist.music.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -102,7 +104,7 @@ internal fun SongInformationPage(
     requestPermission: () -> Unit,
     onOpenSongDetail: (String) -> Unit,
 ) {
-    val catalog by repository.catalog.collectAsState()
+    val catalog by repository.catalog.collectAsStateWithLifecycle()
     val state = scanner.state
     val savedSongs = remember(songs, catalog) { songs.filter { SongInfoMatch.key(it) in catalog.entries } }
 
@@ -151,7 +153,7 @@ internal fun SingleSongInfoPage(
     repository: SongInfoRepository,
     scanner: SongInfoScanner,
 ) {
-    val catalog by repository.catalog.collectAsState()
+    val catalog by repository.catalog.collectAsStateWithLifecycle()
     val state = scanner.state
     val selected = remember(songs, selectedKey) { songs.firstOrNull { SongInfoMatch.key(it) == selectedKey } }
     var confirmDelete by remember { mutableStateOf(false) }

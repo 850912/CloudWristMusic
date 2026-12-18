@@ -1,5 +1,7 @@
 package com.cloudwrist.music.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,7 +61,7 @@ internal fun ExternalMusicSearchPage(
     var results by remember { mutableStateOf<List<ExternalTrack>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    val downloadStatuses by downloadRepository.statuses.collectAsState()
+    val downloadStatuses by downloadRepository.statuses.collectAsStateWithLifecycle()
     val downloadQuality = LocalUiCustomization.current.downloadQuality
 
     fun runSearch(targetQuery: String = query, targetSource: ExternalMusicSource = selectedSource) {

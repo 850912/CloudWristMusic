@@ -23,9 +23,9 @@ internal enum class PowerSavingMode(val title: String) {
 }
 
 internal enum class DockStyle(val title: String, val subtitle: String) {
-    LIQUID_GLASS("液态玻璃", "光学折射与高光边缘，iOS 风格"),
-    FROSTED("磨砂玻璃", "柔焦毛玻璃，通透顺滑"),
-    SOLID_M3E("纯色胶囊", "Material 3 Expressive，最低功耗"),
+    LIQUID_GLASS("液态玻璃", "光学折射与高光边缘，底栏与按钮通透质感"),
+    FROSTED("磨砂玻璃", "开源 Haze 实时毛玻璃，按钮与底栏半透明"),
+    SOLID_M3E("纯色质感", "Material 3 Expressive 纯色卡片，最低功耗"),
 }
 
 internal enum class WatchInputMode(val title: String) {
@@ -33,11 +33,6 @@ internal enum class WatchInputMode(val title: String) {
 
     val rotaryStepDp get() = if (this == XIAOMI_WATCH5) 32f else 24f
     val maxSteps get() = if (this == XIAOMI_WATCH5) 1 else 4
-}
-
-internal enum class WatchFaceStyle(val title: String, val subtitle: String) {
-    COVER_BLUR("封面高斯模糊", "当前专辑封面柔光模糊背景"),
-    FLUID("流体氛围色场", "与 App 一致的封面动态流体背景"),
 }
 
 internal enum class RotaryAction(val title: String) { VOLUME("调节音量"), PROGRESS("调节进度") }
@@ -90,7 +85,6 @@ internal data class UiCustomization(
     val watchAodEnabled: Boolean = true,
     val watchAodBurnInProtection: Boolean = true,
     val watchAodBlindGestures: Boolean = true,
-    val watchFaceStyle: WatchFaceStyle = WatchFaceStyle.COVER_BLUR,
 ) {
     val animationsEnabled get() = animationMode != AnimationMode.OFF
     fun duration(value: Int) = if (animationsEnabled) value else 0
@@ -148,7 +142,6 @@ internal data class UiCustomization(
             .putBoolean("watch_aod_enabled", watchAodEnabled)
             .putBoolean("watch_aod_burn_in_protection", watchAodBurnInProtection)
             .putBoolean("watch_aod_blind_gestures", watchAodBlindGestures)
-            .putString("watch_face_style", watchFaceStyle.name)
             .apply()
     }
 
@@ -200,9 +193,6 @@ internal data class UiCustomization(
             watchAodEnabled = preferences.getBoolean("watch_aod_enabled", true),
             watchAodBurnInProtection = preferences.getBoolean("watch_aod_burn_in_protection", true),
             watchAodBlindGestures = preferences.getBoolean("watch_aod_blind_gestures", true),
-            watchFaceStyle = runCatching {
-                WatchFaceStyle.valueOf(preferences.getString("watch_face_style", WatchFaceStyle.COVER_BLUR.name)!!)
-            }.getOrDefault(WatchFaceStyle.COVER_BLUR),
         )
     }
 }
