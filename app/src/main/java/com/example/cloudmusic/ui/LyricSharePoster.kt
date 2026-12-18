@@ -810,9 +810,13 @@ internal fun LyricSharePosterPage(
         context.applicationContext.getSharedPreferences("lyric_poster_prefs", Context.MODE_PRIVATE)
     }
     var selectedIndices by remember(allLines) { mutableStateOf(defaultSelection) }
-    var exportMode by remember {
-        val saved = posterPrefs.getString("export_mode", PosterExportMode.STATIC_IMAGE.name)
-        mutableStateOf(PosterExportMode.entries.firstOrNull { it.name == saved } ?: PosterExportMode.STATIC_IMAGE)
+    val isPhoneDevice = LocalIsPhone.current
+    var exportMode by remember(isPhoneDevice) {
+        val saved = if (isPhoneDevice) posterPrefs.getString("export_mode", PosterExportMode.STATIC_IMAGE.name) else PosterExportMode.STATIC_IMAGE.name
+        mutableStateOf(
+            if (!isPhoneDevice) PosterExportMode.STATIC_IMAGE
+            else PosterExportMode.entries.firstOrNull { it.name == saved } ?: PosterExportMode.STATIC_IMAGE,
+        )
     }
     var bgStyle by remember {
         val saved = posterPrefs.getString("bg_style", PosterBackgroundStyle.BLUR_COVER.name)
@@ -974,33 +978,35 @@ internal fun LyricSharePosterPage(
             }
         }
 
-        // Export mode selector: Static Poster / Motion Photo (Live Photo) / Motion Video (MP4)
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                PosterExportMode.entries.forEach { mode ->
-                    val active = mode == exportMode
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainer,
+        // Export mode selector: Phone supports Static / Motion Photo / Motion Video; Watch is static image only
+        if (isPhoneDevice) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    PosterExportMode.entries.forEach { mode ->
+                        val active = mode == exportMode
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer,
+                                )
+                                .clickable(enabled = !saving) { exportMode = mode },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                mode.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                maxLines = 1,
                             )
-                            .clickable(enabled = !saving) { exportMode = mode },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            mode.label,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                            maxLines = 1,
-                        )
+                        }
                     }
                 }
             }

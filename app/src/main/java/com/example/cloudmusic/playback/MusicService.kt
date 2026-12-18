@@ -567,7 +567,7 @@ class MusicService : MediaSessionService() {
                     }
                 }
                 val songId = extractCloudSongId(mediaItem)
-                val dur = player.duration.coerceAtLeast(0L)
+                val dur = player.duration.takeIf { it > 0L } ?: (mediaItem?.mediaMetadata?.extras?.getLong("track_duration_ms", 0L) ?: 0L)
                 val completedPrev = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                 if (completedPrev) {
                     dispatchScrobble(scrobbleTracker.onTrackCompleted(willRepeatSameTrack = false))
@@ -589,6 +589,10 @@ class MusicService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     scrobbleTracker.updateDuration(player.duration.coerceAtLeast(0L))
+                    if (player.isPlaying) {
+                        scrobbleTracker.onIsPlayingChanged(true)
+                        appStatsTracker.onIsPlayingChanged(true)
+                    }
                     audioEffects.bindSession(player.audioSessionId)
                 }
                 if (playbackState == Player.STATE_ENDED) {
@@ -773,6 +777,7 @@ class MusicService : MediaSessionService() {
 
     internal fun playNetEaseQueue(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
         dispatchScrobble(scrobbleTracker.flush(completed = false))
+        dispatchAppStats(appStatsTracker.flush())
         clearExternalQueue()
         heartbeatAppendJob?.cancel()
         heartbeatModeActive = heartbeatMode
@@ -786,6 +791,7 @@ class MusicService : MediaSessionService() {
 
     internal fun clearNetEaseQueue() {
         dispatchScrobble(scrobbleTracker.flush(completed = false))
+        dispatchAppStats(appStatsTracker.flush())
         resolveJob?.cancel()
         prefetchNextJob?.cancel()
         resolveJob = null
@@ -804,6 +810,7 @@ class MusicService : MediaSessionService() {
         if (netEaseQueue.isEmpty()) return false
         val player = exoPlayer ?: return false
         dispatchScrobble(scrobbleTracker.flush(completed = false))
+        dispatchAppStats(appStatsTracker.flush())
         netEaseIndex = if (player.shuffleModeEnabled && netEaseQueue.size > 1) {
             netEaseQueue.indices.filter { it != netEaseIndex }.random()
         } else {
@@ -1182,10 +1189,16 @@ class MusicService : MediaSessionService() {
                 )
                 Uri.parse(resolved.url)
             }
+            val metaExtras = android.os.Bundle().apply {
+                putLong("cloud_id", track.id)
+                putLong("track_duration_ms", track.durationMs.coerceAtLeast(0L))
+                putBoolean("is_offline_download", localFile != null)
+            }
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artist)
                 .setAlbumTitle(track.album)
+                .setExtras(metaExtras)
                 .apply {
                     if (track.coverUrl.isNotBlank()) setArtworkUri(Uri.parse(track.coverUrl))
                 }
@@ -1403,7 +1416,17 @@ class MusicService : MediaSessionService() {
                 if (it > 0L) return it
             }
         }
-        return item.mediaMetadata.extras?.getLong("cloud_id", 0L)?.takeIf { it > 0L } ?: 0L
+        item.mediaMetadata.extras?.getLong("cloud_id", 0L)?.takeIf { it > 0L }?.let { return it }
+        // Match downloaded NetEase tracks even when played from local/watch downloaded list
+        val title = item.mediaMetadata.title?.toString()?.trim().orEmpty()
+        val artist = item.mediaMetadata.artist?.toString()?.trim().orEmpty()
+        if (title.isNotBlank()) {
+            netEaseDownloadRepository.tracks.value.firstOrNull { dl ->
+                dl.id > 0L && dl.title.equals(title, ignoreCase = true) &&
+                    (artist.isBlank() || dl.artist.equals(artist, ignoreCase = true))
+            }?.let { return it.id }
+        }
+        return 0L
     }
 
     private fun dispatchStartPlay(songId: Long) {
@@ -1422,15 +1445,56 @@ class MusicService : MediaSessionService() {
         val needStartPlay = startPlayReportedSongId != payload.songId
         if (!needStartPlay) startPlayReportedSongId = 0L
         scrobbleScope.launch {
-            runCatching {
+            val ok = runCatching {
                 netEaseRepository.scrobbleTrack(
                     songId = payload.songId,
                     playedSeconds = payload.playedSeconds,
                     completed = payload.completed,
                     sendStartPlay = needStartPlay,
                 )
+            }.getOrDefault(false)
+            if (ok) {
+                flushPendingOfflineScrobbles()
+            } else {
+                enqueueOfflineScrobble(payload)
             }
         }
+    }
+
+    private fun enqueueOfflineScrobble(payload: ScrobblePayload) {
+        val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
+        val arr = runCatching { org.json.JSONArray(prefs.getString("queue", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
+        arr.put(
+            org.json.JSONObject()
+                .put("songId", payload.songId)
+                .put("playedSeconds", payload.playedSeconds)
+                .put("completed", payload.completed),
+        )
+        // Keep last 60 offline scrobbles
+        val trimmed = org.json.JSONArray()
+        val start = (arr.length() - 60).coerceAtLeast(0)
+        for (i in start until arr.length()) trimmed.put(arr.get(i))
+        prefs.edit().putString("queue", trimmed.toString()).apply()
+    }
+
+    private suspend fun flushPendingOfflineScrobbles() {
+        val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
+        val raw = prefs.getString("queue", null) ?: return
+        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return
+        if (arr.length() == 0) return
+        val remaining = org.json.JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val sid = obj.optLong("songId", 0L)
+            val sec = obj.optLong("playedSeconds", 0L)
+            val comp = obj.optBoolean("completed", true)
+            if (sid <= 0L || sec < 10L) continue
+            val sent = runCatching {
+                netEaseRepository.scrobbleTrack(songId = sid, playedSeconds = sec, completed = comp, sendStartPlay = true)
+            }.getOrDefault(false)
+            if (!sent) remaining.put(obj)
+        }
+        prefs.edit().putString("queue", remaining.toString()).apply()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

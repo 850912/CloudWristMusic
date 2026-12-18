@@ -57,43 +57,63 @@ object ListeningStatsSync {
     internal fun buildSyncEnvelope(
         statsRepo: ListeningStatsRepository,
         favoritesRepo: UnifiedFavoritesRepository? = null,
+        includeStats: Boolean = true,
+        includeFavorites: Boolean = true,
+        uiPrefsJson: String? = null,
     ): String {
-        val statsJson = statsRepo.exportJson()
-        if (favoritesRepo == null) return statsJson
-        val statsValue: Any = when {
-            statsJson.trim().startsWith("{") -> JSONObject(statsJson)
-            statsJson.trim().startsWith("[") -> JSONArray(statsJson)
-            else -> statsJson
+        if (!includeFavorites && uiPrefsJson == null && includeStats && favoritesRepo == null) {
+            return statsRepo.exportJson()
         }
-        return JSONObject()
-            .put("version", 2)
-            .put("stats", statsValue)
-            .put("favorites", favoritesRepo.exportJson())
-            .toString()
+        val obj = JSONObject().put("version", 3)
+        if (includeStats) {
+            val statsJson = statsRepo.exportJson()
+            val statsValue: Any = when {
+                statsJson.trim().startsWith("{") -> JSONObject(statsJson)
+                statsJson.trim().startsWith("[") -> JSONArray(statsJson)
+                else -> statsJson
+            }
+            obj.put("stats", statsValue)
+        }
+        if (includeFavorites && favoritesRepo != null) {
+            obj.put("favorites", favoritesRepo.exportJson())
+        }
+        if (!uiPrefsJson.isNullOrBlank()) {
+            obj.put("uiPrefs", uiPrefsJson)
+        }
+        return obj.toString()
     }
 
     internal fun mergeSyncPayload(
         rawPayload: String,
         statsRepo: ListeningStatsRepository,
         favoritesRepo: UnifiedFavoritesRepository? = null,
+        applyStats: Boolean = true,
+        applyFavorites: Boolean = true,
+        onUiPrefsReceived: ((String) -> Unit)? = null,
     ): Pair<Int, Int> {
         val trimmed = rawPayload.trim()
         if (trimmed.isEmpty()) return 0 to 0
         if (trimmed.startsWith("{")) {
             val obj = runCatching { JSONObject(trimmed) }.getOrNull()
-            if (obj != null && obj.has("stats")) {
-                val statsRaw = obj.optJSONObject("stats")?.toString()
-                    ?: obj.optJSONArray("stats")?.toString()
-                    ?: obj.optString("stats")
+            if (obj != null && (obj.has("stats") || obj.has("favorites") || obj.has("uiPrefs") || obj.has("version"))) {
+                val statsRaw = if (applyStats && obj.has("stats")) {
+                    obj.optJSONObject("stats")?.toString()
+                        ?: obj.optJSONArray("stats")?.toString()
+                        ?: obj.optString("stats")
+                } else ""
                 val addedStats = if (statsRaw.isNotBlank()) statsRepo.mergeFromJson(statsRaw) else 0
-                val favRaw = obj.optString("favorites")
+                val favRaw = if (applyFavorites) obj.optString("favorites") else ""
                 val addedFavs = if (favoritesRepo != null && favRaw.isNotBlank()) {
                     favoritesRepo.importFromText(favRaw)
                 } else 0
+                val uiPrefs = obj.optString("uiPrefs")
+                if (uiPrefs.isNotBlank()) {
+                    onUiPrefsReceived?.invoke(uiPrefs)
+                }
                 return addedStats to addedFavs
             }
         }
-        return statsRepo.mergeFromJson(trimmed) to 0
+        return (if (applyStats) statsRepo.mergeFromJson(trimmed) else 0) to 0
     }
 
     internal fun startHost(
@@ -104,6 +124,10 @@ object ListeningStatsSync {
         port: Int = DEFAULT_PORT,
         onSynced: (Int) -> Unit = {},
         onTrackReceived: (String) -> Unit = {},
+        includeStatsProvider: () -> Boolean = { true },
+        includeFavoritesProvider: () -> Boolean = { true },
+        uiPrefsProvider: () -> String? = { null },
+        onUiPrefsReceived: ((String) -> Unit)? = null,
     ): Pair<ServerSocket?, Job?> {
         val server = runCatching {
             ServerSocket().apply {
@@ -170,15 +194,26 @@ object ListeningStatsSync {
                                 } else {
                                     val clampedLen = contentLength.coerceAtMost(MAX_JSON_BYTES)
                                     val bodyBytes = if (clampedLen > 0) readExact(input, clampedLen) else ByteArray(0)
+                                    val allowStats = includeStatsProvider()
+                                    val allowFavs = includeFavoritesProvider()
                                     val (addedStats, addedFavs) = if (bodyBytes.isNotEmpty()) {
                                         mergeSyncPayload(
                                             String(bodyBytes, Charsets.UTF_8),
                                             repository,
                                             favoritesRepository,
+                                            applyStats = allowStats,
+                                            applyFavorites = allowFavs,
+                                            onUiPrefsReceived = onUiPrefsReceived,
                                         )
                                     } else 0 to 0
                                     onSynced(addedStats + addedFavs)
-                                    val mergedPayload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
+                                    val mergedPayload = buildSyncEnvelope(
+                                        statsRepo = repository,
+                                        favoritesRepo = favoritesRepository,
+                                        includeStats = allowStats,
+                                        includeFavorites = allowFavs,
+                                        uiPrefsJson = uiPrefsProvider(),
+                                    ).toByteArray(Charsets.UTF_8)
                                     writeHttpResponse(out, 200, mergedPayload)
                                 }
                             }
@@ -197,11 +232,21 @@ object ListeningStatsSync {
         repository: ListeningStatsRepository,
         favoritesRepository: UnifiedFavoritesRepository? = null,
         socketFactory: javax.net.SocketFactory? = null,
+        includeStats: Boolean = true,
+        includeFavorites: Boolean = true,
+        uiPrefsJson: String? = null,
+        onUiPrefsReceived: ((String) -> Unit)? = null,
     ): StatsSyncResult = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput)
             ?: return@withContext StatsSyncResult(false, message = "请输入有效的局域网 IP 地址")
         try {
-            val payload = buildSyncEnvelope(repository, favoritesRepository).toByteArray(Charsets.UTF_8)
+            val payload = buildSyncEnvelope(
+                statsRepo = repository,
+                favoritesRepo = favoritesRepository,
+                includeStats = includeStats,
+                includeFavorites = includeFavorites,
+                uiPrefsJson = uiPrefsJson,
+            ).toByteArray(Charsets.UTF_8)
             (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 4_500)
                 sock.soTimeout = 7_000
@@ -231,7 +276,14 @@ object ListeningStatsSync {
                 }
                 val respBytes = if (respLen >= 0) readExact(input, respLen) else input.readBounded(MAX_JSON_BYTES)
                 val respText = String(respBytes, Charsets.UTF_8)
-                val (addedStats, addedFavs) = mergeSyncPayload(respText, repository, favoritesRepository)
+                val (addedStats, addedFavs) = mergeSyncPayload(
+                    rawPayload = respText,
+                    statsRepo = repository,
+                    favoritesRepo = favoritesRepository,
+                    applyStats = includeStats,
+                    applyFavorites = includeFavorites,
+                    onUiPrefsReceived = onUiPrefsReceived,
+                )
                 val msg = when {
                     addedStats > 0 && addedFavs > 0 -> "双向同步完成，新增 $addedStats 条记录、$addedFavs 首收藏"
                     addedStats > 0 -> "双向同步完成，新增 $addedStats 条播放记录"

@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.net.ServerSocket
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,6 +35,11 @@ import java.util.Locale
 internal data class DeviceSyncState(
     val syncing: Boolean = false,
     val autoSyncEnabled: Boolean = true,
+    val syncStats: Boolean = true,
+    val syncFavorites: Boolean = true,
+    val syncDownloads: Boolean = false,
+    val syncSettings: Boolean = false,
+    val uiPrefsRevision: Int = 0,
     val wifiConnected: Boolean = false,
     val bluetoothConnected: Boolean = false,
     val hostRunning: Boolean = false,
@@ -158,6 +164,10 @@ internal object DeviceSyncScheduler {
 
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedAuto = prefs.getBoolean("auto_sync_enabled", true)
+        val savedSyncStats = prefs.getBoolean("sync_stats", true)
+        val savedSyncFavs = prefs.getBoolean("sync_favorites", true)
+        val savedSyncDl = prefs.getBoolean("sync_downloads", false)
+        val savedSyncSettings = prefs.getBoolean("sync_settings", false)
         val savedIp = prefs.getString("last_peer_ip", "").orEmpty()
         val lastSync = prefs.getLong("last_sync_ms", 0L)
 
@@ -165,6 +175,10 @@ internal object DeviceSyncScheduler {
         _state.update {
             it.copy(
                 autoSyncEnabled = savedAuto,
+                syncStats = savedSyncStats,
+                syncFavorites = savedSyncFavs,
+                syncDownloads = savedSyncDl,
+                syncSettings = savedSyncSettings,
                 savedPeerIp = savedIp,
                 lastSyncTimeMs = lastSync,
                 localIp = ListeningStatsSync.localLanIp(),
@@ -239,6 +253,95 @@ internal object DeviceSyncScheduler {
         }
     }
 
+    fun setSyncStats(enabled: Boolean) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("sync_stats", enabled)?.apply()
+        _state.update { it.copy(syncStats = enabled) }
+    }
+
+    fun setSyncFavorites(enabled: Boolean) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("sync_favorites", enabled)?.apply()
+        _state.update { it.copy(syncFavorites = enabled) }
+    }
+
+    fun setSyncDownloads(enabled: Boolean) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("sync_downloads", enabled)?.apply()
+        _state.update { it.copy(syncDownloads = enabled) }
+    }
+
+    fun setSyncSettings(enabled: Boolean) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("sync_settings", enabled)?.apply()
+        _state.update { it.copy(syncSettings = enabled) }
+    }
+
+    private fun exportSyncableUiPrefs(): String? {
+        val ctx = appContext ?: return null
+        val p = ctx.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        val obj = JSONObject()
+        val stringKeys = listOf("animation_mode", "power_saving_mode", "download_quality")
+        val intKeys = listOf("lyric_spacing", "lyric_letter_spacing", "background_strength")
+        val boolKeys = listOf(
+            "show_translation",
+            "show_romanization",
+            "word_highlight",
+            "prefer_word_synced_lyrics",
+            "lyric_edge_fade",
+            "fluid_drift_v2",
+            "keep_lyrics_screen_on",
+            "use_system_font",
+        )
+        for (k in stringKeys) p.getString(k, null)?.let { obj.put(k, it) }
+        for (k in intKeys) if (p.contains(k)) obj.put(k, p.getInt(k, 0))
+        for (k in boolKeys) if (p.contains(k)) obj.put(k, p.getBoolean(k, true))
+        return obj.toString()
+    }
+
+    private fun applySyncedUiPrefs(jsonStr: String) {
+        val ctx = appContext ?: return
+        runCatching {
+            val obj = JSONObject(jsonStr)
+            val editor = ctx.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
+            val stringKeys = setOf("animation_mode", "power_saving_mode", "download_quality")
+            val intKeys = setOf("lyric_spacing", "lyric_letter_spacing", "background_strength")
+            val boolKeys = setOf(
+                "show_translation",
+                "show_romanization",
+                "word_highlight",
+                "prefer_word_synced_lyrics",
+                "lyric_edge_fade",
+                "fluid_drift_v2",
+                "keep_lyrics_screen_on",
+                "use_system_font",
+            )
+            var changed = false
+            for (k in stringKeys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    editor.putString(k, obj.getString(k))
+                    changed = true
+                }
+            }
+            for (k in intKeys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    editor.putInt(k, obj.getInt(k))
+                    changed = true
+                }
+            }
+            for (k in boolKeys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    editor.putBoolean(k, obj.getBoolean(k))
+                    changed = true
+                }
+            }
+            if (changed) {
+                editor.apply()
+                _state.update { it.copy(uiPrefsRevision = it.uiPrefsRevision + 1) }
+            }
+        }
+    }
+
     fun manualSync(manualIp: String? = null) {
         scope.launch {
             ensureHostRunning()
@@ -300,6 +403,10 @@ internal object DeviceSyncScheduler {
                 _state.update { it.copy(statusText = "已无线接收曲目：$title") }
                 onTrackReceivedCallback?.invoke(title)
             },
+            includeStatsProvider = { _state.value.syncStats },
+            includeFavoritesProvider = { _state.value.syncFavorites },
+            uiPrefsProvider = { if (_state.value.syncSettings) exportSyncableUiPrefs() else null },
+            onUiPrefsReceived = { json -> if (_state.value.syncSettings) applySyncedUiPrefs(json) },
         )
         hostSocket = sock
         hostJob = job
@@ -390,21 +497,68 @@ internal object DeviceSyncScheduler {
             return false
         }
 
+        if (!cur.syncStats && !cur.syncFavorites && !cur.syncDownloads && !cur.syncSettings) {
+            _state.update { it.copy(statusText = "请至少开启一项同步内容") }
+            return false
+        }
+
         _state.update { it.copy(syncing = true, statusText = "$triggerLabel（$targetIp）…") }
-        val res = ListeningStatsSync.syncWithHost(targetIp, sRepo, fRepo, socketFactory = activeWifiSocketFactory())
-        if (res.success) {
+        val needJsonSync = cur.syncStats || cur.syncFavorites || cur.syncSettings
+        val res = if (needJsonSync) {
+            ListeningStatsSync.syncWithHost(
+                hostInput = targetIp,
+                repository = sRepo,
+                favoritesRepository = fRepo,
+                socketFactory = activeWifiSocketFactory(),
+                includeStats = cur.syncStats,
+                includeFavorites = cur.syncFavorites,
+                uiPrefsJson = if (cur.syncSettings) exportSyncableUiPrefs() else null,
+                onUiPrefsReceived = { json -> if (_state.value.syncSettings) applySyncedUiPrefs(json) },
+            )
+        } else {
+            StatsSyncResult(success = true, message = "跳过元数据同步")
+        }
+
+        var transferredTracks = 0
+        var trackErrors = 0
+        if (res.success && cur.syncDownloads) {
+            val tracks = downloadRepo?.tracks?.value.orEmpty().take(20)
+            if (tracks.isNotEmpty()) {
+                for ((idx, tr) in tracks.withIndex()) {
+                    _state.update {
+                        it.copy(statusText = "正在同步已下载歌曲 (${idx + 1}/${tracks.size})：${tr.title}")
+                    }
+                    val (ok, _) = ListeningStatsSync.sendTrackToHost(
+                        hostInput = targetIp,
+                        track = tr,
+                        socketFactory = activeWifiSocketFactory(),
+                    )
+                    if (ok) transferredTracks++ else trackErrors++
+                }
+            }
+        }
+
+        val overallSuccess = res.success && (transferredTracks > 0 || trackErrors == 0)
+        if (overallSuccess) {
             val now = System.currentTimeMillis()
             appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
                 ?.putString("last_peer_ip", targetIp)
                 ?.putLong("last_sync_ms", now)
                 ?.apply()
+            val dlSuffix = when {
+                !cur.syncDownloads -> ""
+                transferredTracks > 0 && trackErrors == 0 -> " · 已传 $transferredTracks 首离线歌曲"
+                transferredTracks > 0 -> " · 已传 $transferredTracks 首（$trackErrors 首失败）"
+                else -> " · 暂无本地已下载歌曲"
+            }
+            val baseMsg = if (needJsonSync) res.message else "已下载歌曲同步完成"
             _state.update {
                 it.copy(
                     syncing = false,
                     savedPeerIp = targetIp,
                     lastSyncTimeMs = now,
                     retryCount = 0,
-                    statusText = res.message,
+                    statusText = "$baseMsg$dlSuffix",
                 )
             }
             return true
@@ -412,7 +566,7 @@ internal object DeviceSyncScheduler {
             _state.update {
                 it.copy(
                     syncing = false,
-                    statusText = res.message,
+                    statusText = if (!res.success) res.message else "已下载歌曲传输失败（共 $trackErrors 首）",
                 )
             }
             return false

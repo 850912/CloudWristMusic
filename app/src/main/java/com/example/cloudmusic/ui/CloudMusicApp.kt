@@ -445,6 +445,12 @@ fun CloudMusicApp(
         }
     }
     var customization by remember { mutableStateOf(UiCustomization.load(preferences)) }
+    val syncUiPrefsRevision by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+    LaunchedEffect(syncUiPrefsRevision.uiPrefsRevision) {
+        if (syncUiPrefsRevision.uiPrefsRevision > 0) {
+            customization = UiCustomization.load(preferences)
+        }
+    }
     DisposableEffect(handoffIsPhone) {
         PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
             scope.launch(Dispatchers.Main) {
@@ -1389,6 +1395,7 @@ fun CloudMusicApp(
 
                         composable("stats") {
                             DestinationScreen(BackdropSurface.LIST) {
+                                LaunchedEffect(Unit) { listeningStats.reload() }
                                 ListeningStatsPage(repository = listeningStats, favoritesRepository = unifiedFavorites, localSongs = songs)
                             }
                         }
@@ -1758,7 +1765,7 @@ fun CloudMusicApp(
                                                 audioEffectsActive = eqPreset != com.cloudwrist.music.playback.EqPreset.OFF || kotlin.math.abs(playbackSpeed - 1.0f) >= 0.02f,
                                                 onOpenAudioEffects = if (!isRemote) ({ playerOverlay = PlayerOverlay.AUDIO_EFFECTS }) else null,
                                                 onOpenComments = if (hasPlayableTitle) ({ playerOverlay = PlayerOverlay.COMMENTS }) else null,
-                                                onOpenLyricPoster = if (isPhone && hasPlayableTitle) ({ playerOverlay = PlayerOverlay.LYRIC_POSTER }) else null,
+                                                onOpenLyricPoster = if (hasPlayableTitle) ({ playerOverlay = PlayerOverlay.LYRIC_POSTER }) else null,
                                                 onOpenEarbudController = { playerOverlay = PlayerOverlay.EARBUD_CONTROLLER },
                                                 onEnterAodMode = if (!isPhone && customization.watchAodEnabled) ({
                                                     playerOverlay = PlayerOverlay.NONE
@@ -2371,16 +2378,7 @@ private fun MaterialSurface(modifier: Modifier = Modifier, selected: Boolean = f
     val isPhone = LocalIsPhone.current
     val shape = RoundedCornerShape(if (isPhone) 22.dp else OptionCorner)
     val fill = optionFill(selected)
-    val useLiquid = !LocalReducedMotion.current && LocalUiCustomization.current.dockStyle == DockStyle.LIQUID_GLASS
-    val mod = if (useLiquid) {
-        modifier
-            .clip(shape)
-            .background(fill.copy(alpha = if (selected) 0.72f else 0.62f))
-            .border(0.65.dp, Color.White.copy(alpha = if (selected) 0.28f else 0.15f), shape)
-    } else {
-        Modifier.clip(shape).then(modifier).clip(shape).background(fill)
-    }
-    Box(mod) { content() }
+    Box(Modifier.clip(shape).then(modifier).clip(shape).background(fill)) { content() }
 }
 
 @Composable
@@ -2401,27 +2399,21 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
         Icons.Rounded.SkipNext -> 10f
         else -> 0f
     }, pressSpring, label = "skip-press")
-    val isLiquidBtn = !LocalReducedMotion.current && customization.dockStyle == DockStyle.LIQUID_GLASS && !primary && !mediaAction && !selected
     val colors = if (mediaAction) IconButtonDefaults.filledIconButtonColors(
         containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary
     ) else if (primary || selected) IconButtonDefaults.filledIconButtonColors(
         containerColor = Accent, contentColor = MaterialTheme.colorScheme.onPrimary
     ) else IconButtonDefaults.filledTonalIconButtonColors(
-        containerColor = if (isLiquidBtn) LocalSurfaceTone.current.copy(alpha = 0.56f) else LocalSurfaceTone.current.copy(alpha = 0.82f),
+        containerColor = LocalSurfaceTone.current.copy(alpha = 0.82f),
         contentColor = Color.White,
     )
-    val glassMod = if (isLiquidBtn) {
-        Modifier.border(0.65.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-    } else {
-        Modifier
-    }
     FilledIconButton(
         onClick = {
             haptics.tap()
             onClick()
         },
         enabled = enabled,
-        modifier = Modifier.size(size).graphicsLayer { scaleX = scale.value; scaleY = scale.value }.then(glassMod),
+        modifier = Modifier.size(size).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
         interactionSource = interaction,
         shapes = IconButtonDefaults.animatedShapes(),
         colors = colors,
@@ -2467,17 +2459,6 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         if (reduced) snap() else tween(130, easing = FastOutSlowInEasing), label = "surface-selection")
     if (isPhone) {
         val phoneShape = RoundedCornerShape(if (songRow) 20.dp else 22.dp)
-        val useLiquid = !reduced && customization.dockStyle == DockStyle.LIQUID_GLASS
-        val surfaceMod = if (useLiquid) {
-            Modifier
-                .clip(phoneShape)
-                .drawBehind { drawRect(fillState.value.copy(alpha = if (selected) 0.74f else 0.60f)) }
-                .border(0.65.dp, Color.White.copy(alpha = if (selected) 0.28f else 0.14f), phoneShape)
-        } else {
-            Modifier
-                .clip(phoneShape)
-                .drawBehind { drawRect(fillState.value) }
-        }
         Row(
             modifier = modifier
                 .heightIn(min = if (songRow) 64.dp else 60.dp)
@@ -2486,7 +2467,8 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                     scaleX = s
                     scaleY = s
                 }
-                .then(surfaceMod)
+                .clip(phoneShape)
+                .drawBehind { drawRect(fillState.value) }
                 .clickable(
                     enabled = enabled,
                     interactionSource = interaction,
@@ -2510,13 +2492,6 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
     val corner by animateDpAsState(if (songRow) { if (activePress || tapFlash) SongPressedCorner else SongCorner }
         else { if (activePress || tapFlash) OptionPressedCorner else OptionCorner },
         cornerSpring, label = "surface-shape")
-    val watchShape = RoundedCornerShape(corner)
-    val watchLiquid = !reduced && customization.dockStyle == DockStyle.LIQUID_GLASS
-    val watchGlassMod = if (watchLiquid) {
-        Modifier.border(0.65.dp, Color.White.copy(alpha = if (selected) 0.26f else 0.14f), watchShape)
-    } else {
-        Modifier
-    }
     FilledTonalButton(
         onClick = {
             haptics.tap()
@@ -2532,15 +2507,11 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                 scaleX = s
                 scaleY = s
             }
-            .then(watchGlassMod)
             .semantics { this.selected = selected },
-        shape = watchShape,
+        shape = RoundedCornerShape(corner),
         interactionSource = interaction,
         transformation = transformation,
-        colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = if (watchLiquid) fillState.value.copy(alpha = if (selected) 0.72f else 0.58f) else fillState.value,
-            contentColor = Foreground,
-        ),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = fillState.value, contentColor = Foreground),
         contentPadding = if (songRow) PaddingValues(horizontal = 10.dp, vertical = 7.dp) else OptionPadding,
         content = content,
     )
@@ -3727,8 +3698,8 @@ private fun PlaybackOptionsPage(
             item {
                 MenuRow(
                     icon = Icons.Rounded.PhotoLibrary,
-                    title = "歌词海报与实况",
-                    subtitle = "静态图 / 动态实况图 / MP4",
+                    title = if (isPhone) "歌词海报与实况" else "歌词海报分享",
+                    subtitle = if (isPhone) "静态图 / 动态实况图 / MP4" else "生成静态歌词海报图片",
                     click = onOpenLyricPoster,
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
@@ -6333,25 +6304,25 @@ private fun SettingsSectionPage(
                         }
                     }
                 }
-                item { SectionTitle("玻璃材质与半透明按钮") }
-                items(DockStyle.entries, key = { it.name }) { style ->
-                    MenuRow(
-                        icon = when (style) {
-                            DockStyle.LIQUID_GLASS -> Icons.Rounded.AutoAwesome
-                            DockStyle.SOLID_M3E -> Icons.Rounded.RoundedCorner
-                        },
-                        title = style.title,
-                        subtitle = if (reduced && style != DockStyle.SOLID_M3E) "省电模式下已自动切换为纯色质感" else style.subtitle,
-                        click = { customize(customization.copy(dockStyle = style)) },
-                        selected = customization.dockStyle == style,
-                        modifier = Modifier.transformedHeight(this, spec),
-                        transformation = SurfaceTransformation(spec),
-                    )
-                }
                 if (isPhone) {
+                    item { SectionTitle("Dock 栏外观") }
+                    items(DockStyle.entries, key = { it.name }) { style ->
+                        MenuRow(
+                            icon = when (style) {
+                                DockStyle.LIQUID_GLASS -> Icons.Rounded.AutoAwesome
+                                DockStyle.SOLID_M3E -> Icons.Rounded.RoundedCorner
+                            },
+                            title = style.title,
+                            subtitle = if (reduced && style != DockStyle.SOLID_M3E) "省电模式下已自动切换为纯色胶囊" else style.subtitle,
+                            click = { customize(customization.copy(dockStyle = style)) },
+                            selected = customization.dockStyle == style,
+                            modifier = Modifier.transformedHeight(this, spec),
+                            transformation = SurfaceTransformation(spec),
+                        )
+                    }
                     item {
                         SliderAdjustmentRow(
-                            title = "玻璃材质浓度",
+                            title = "Dock 透明度",
                             valueLabel = "${customization.dockOpacity}%",
                             value = customization.dockOpacity,
                             range = 0..100,
@@ -6701,6 +6672,55 @@ private fun SettingsSectionPage(
                         transformation = SurfaceTransformation(spec),
                     ) {
                         DeviceSyncScheduler.setAutoSyncEnabled(!syncState.autoSyncEnabled)
+                    }
+                }
+                item { SectionTitle("同步内容选择") }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    ToggleRow(
+                        title = "同步听歌统计",
+                        subtitle = "听歌时长、播放次数、最常听歌曲与每日热力图",
+                        checked = syncState.syncStats,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        DeviceSyncScheduler.setSyncStats(!syncState.syncStats)
+                    }
+                }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    ToggleRow(
+                        title = "同步聚合收藏",
+                        subtitle = "本地与网易云红心收藏列表双向合并",
+                        checked = syncState.syncFavorites,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        DeviceSyncScheduler.setSyncFavorites(!syncState.syncFavorites)
+                    }
+                }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    ToggleRow(
+                        title = "同步已下载的歌曲",
+                        subtitle = "通过局域网 Wi-Fi 将已下载的离线音频同步至对端设备（单次最多20首）",
+                        checked = syncState.syncDownloads,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        DeviceSyncScheduler.setSyncDownloads(!syncState.syncDownloads)
+                    }
+                }
+                item {
+                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
+                    ToggleRow(
+                        title = "同步外观与歌词偏好",
+                        subtitle = "翻译/罗马音、逐字高亮、背景流光与下载音质偏好",
+                        checked = syncState.syncSettings,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        DeviceSyncScheduler.setSyncSettings(!syncState.syncSettings)
                     }
                 }
                 item {

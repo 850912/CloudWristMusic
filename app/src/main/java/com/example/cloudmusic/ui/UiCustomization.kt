@@ -23,8 +23,8 @@ internal enum class PowerSavingMode(val title: String) {
 }
 
 internal enum class DockStyle(val title: String, val subtitle: String) {
-    LIQUID_GLASS("液态玻璃", "光学折射与高光边缘，底栏与按钮通透质感"),
-    SOLID_M3E("纯色质感", "Material 3 Expressive 纯色卡片，最低功耗"),
+    LIQUID_GLASS("液态玻璃", "光学折射与高光边缘，仅用于底部 Dock 栏"),
+    SOLID_M3E("纯色胶囊", "Material 3 Expressive，最低功耗"),
 }
 
 internal enum class WatchInputMode(val title: String) {
