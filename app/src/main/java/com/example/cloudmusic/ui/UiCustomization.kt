@@ -24,7 +24,6 @@ internal enum class PowerSavingMode(val title: String) {
 
 internal enum class DockStyle(val title: String, val subtitle: String) {
     LIQUID_GLASS("液态玻璃", "光学折射与高光边缘，底栏与按钮通透质感"),
-    FROSTED("磨砂玻璃", "开源 Haze 实时毛玻璃，按钮与底栏半透明"),
     SOLID_M3E("纯色质感", "Material 3 Expressive 纯色卡片，最低功耗"),
 }
 

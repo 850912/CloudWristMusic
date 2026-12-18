@@ -1,10 +1,9 @@
 # CloudWristMusic Baseline Profile — Hot paths for ART AOT pre-compilation
-# Cold start, main Compose UI, AGSL fluid shader, Haze frosted glass, lyrics sync, and media playback
+# Cold start, main Compose UI, AGSL fluid shader, lyrics sync, and media playback
 HSPLcom/cloudwrist/music/MainActivity;->**(**)**
 HSPLcom/cloudwrist/music/ui/CloudMusicAppKt;->**(**)**
 HSPLcom/cloudwrist/music/ui/AppleMusicLyricsPageKt;->**(**)**
 HSPLcom/cloudwrist/music/ui/PhoneLiquidGlassKt;->**(**)**
-HSPLcom/cloudwrist/music/ui/FrostedGlassMaterialKt;->**(**)**
 HSPLcom/cloudwrist/music/ui/MediaPlaybackButtonKt;->**(**)**
 HSPLcom/cloudwrist/music/ui/ArtworkThemeKt;->**(**)**
 HSPLcom/cloudwrist/music/ui/ArtworkThemes;->**(**)**
@@ -22,7 +21,6 @@ Lcom/cloudwrist/music/MainActivity;
 Lcom/cloudwrist/music/ui/CloudMusicAppKt;
 Lcom/cloudwrist/music/ui/AppleMusicLyricsPageKt;
 Lcom/cloudwrist/music/ui/PhoneLiquidGlassKt;
-Lcom/cloudwrist/music/ui/FrostedGlassMaterialKt;
 Lcom/cloudwrist/music/ui/ArtworkTheme;
 Lcom/cloudwrist/music/ui/UiCustomization;
 Lcom/cloudwrist/music/playback/MusicService;

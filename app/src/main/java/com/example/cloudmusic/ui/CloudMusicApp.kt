@@ -25,8 +25,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -681,8 +679,6 @@ fun CloudMusicApp(
     val accent = colors.primary
 
     val isPhone = rememberIsPhoneDevice()
-    val rootHazeState = remember { HazeState() }
-    val activeHazeState = if (!reduced && customization.dockStyle == DockStyle.FROSTED) rootHazeState else null
 
     CompositionLocalProvider(
         LocalIsPhone provides isPhone,
@@ -691,7 +687,6 @@ fun CloudMusicApp(
         LocalCoverTone provides coverTone,
         LocalCoverLuminance provides coverLuminance,
         LocalSecondaryCoverTone provides secondaryCoverTone,
-        LocalHazeState provides activeHazeState,
         LocalAccent provides accent,
         LocalSurfaceTone provides colors.surfaceContainer,
         LocalBackdropMode provides backdropMode,
@@ -855,14 +850,7 @@ fun CloudMusicApp(
                             drawRect(base)
                         },
                     ) {
-                        val hazeState = LocalHazeState.current
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier),
-                        ) {
-                            Backdrop(backdropImage, surface, sharedAuroraPhase)
-                        }
+                        Backdrop(backdropImage, surface, sharedAuroraPhase)
                         content()
                     }
                 }
@@ -2383,14 +2371,16 @@ private fun MaterialSurface(modifier: Modifier = Modifier, selected: Boolean = f
     val isPhone = LocalIsPhone.current
     val shape = RoundedCornerShape(if (isPhone) 22.dp else OptionCorner)
     val fill = optionFill(selected)
-    Box(
-        modifier.adaptiveMaterialSurface(
-            shape = shape,
-            selected = selected,
-            fillColor = fill,
-            accentColor = MaterialTheme.colorScheme.primary,
-        ),
-    ) { content() }
+    val useLiquid = !LocalReducedMotion.current && LocalUiCustomization.current.dockStyle == DockStyle.LIQUID_GLASS
+    val mod = if (useLiquid) {
+        modifier
+            .clip(shape)
+            .background(fill.copy(alpha = if (selected) 0.72f else 0.62f))
+            .border(0.65.dp, Color.White.copy(alpha = if (selected) 0.28f else 0.15f), shape)
+    } else {
+        Modifier.clip(shape).then(modifier).clip(shape).background(fill)
+    }
+    Box(mod) { content() }
 }
 
 @Composable
@@ -2411,25 +2401,16 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
         Icons.Rounded.SkipNext -> 10f
         else -> 0f
     }, pressSpring, label = "skip-press")
-    val isFrostedBtn = !LocalReducedMotion.current && customization.dockStyle == DockStyle.FROSTED && !primary && !mediaAction && !selected
     val isLiquidBtn = !LocalReducedMotion.current && customization.dockStyle == DockStyle.LIQUID_GLASS && !primary && !mediaAction && !selected
     val colors = if (mediaAction) IconButtonDefaults.filledIconButtonColors(
         containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary
     ) else if (primary || selected) IconButtonDefaults.filledIconButtonColors(
         containerColor = Accent, contentColor = MaterialTheme.colorScheme.onPrimary
     ) else IconButtonDefaults.filledTonalIconButtonColors(
-        containerColor = if (isFrostedBtn) Color.Transparent else if (isLiquidBtn) LocalSurfaceTone.current.copy(alpha = 0.56f) else LocalSurfaceTone.current.copy(alpha = 0.82f),
+        containerColor = if (isLiquidBtn) LocalSurfaceTone.current.copy(alpha = 0.56f) else LocalSurfaceTone.current.copy(alpha = 0.82f),
         contentColor = Color.White,
     )
-    val glassMod = if (isFrostedBtn) {
-        Modifier.adaptiveMaterialSurface(
-            shape = CircleShape,
-            selected = selected,
-            fillColor = LocalSurfaceTone.current.copy(alpha = 0.45f),
-            accentColor = Accent,
-            isCircularButton = true,
-        )
-    } else if (isLiquidBtn) {
+    val glassMod = if (isLiquidBtn) {
         Modifier.border(0.65.dp, Color.White.copy(alpha = 0.16f), CircleShape)
     } else {
         Modifier
@@ -2486,16 +2467,8 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         if (reduced) snap() else tween(130, easing = FastOutSlowInEasing), label = "surface-selection")
     if (isPhone) {
         val phoneShape = RoundedCornerShape(if (songRow) 20.dp else 22.dp)
-        val useFrosted = !reduced && customization.dockStyle == DockStyle.FROSTED && LocalHazeState.current != null
         val useLiquid = !reduced && customization.dockStyle == DockStyle.LIQUID_GLASS
-        val surfaceMod = if (useFrosted) {
-            Modifier.adaptiveMaterialSurface(
-                shape = phoneShape,
-                selected = selected || activePress || tapFlash,
-                fillColor = fillState.value,
-                accentColor = MaterialTheme.colorScheme.primary,
-            )
-        } else if (useLiquid) {
+        val surfaceMod = if (useLiquid) {
             Modifier
                 .clip(phoneShape)
                 .drawBehind { drawRect(fillState.value.copy(alpha = if (selected) 0.74f else 0.60f)) }
@@ -2538,16 +2511,8 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         else { if (activePress || tapFlash) OptionPressedCorner else OptionCorner },
         cornerSpring, label = "surface-shape")
     val watchShape = RoundedCornerShape(corner)
-    val watchFrosted = !reduced && customization.dockStyle == DockStyle.FROSTED && LocalHazeState.current != null
     val watchLiquid = !reduced && customization.dockStyle == DockStyle.LIQUID_GLASS
-    val watchGlassMod = if (watchFrosted) {
-        Modifier.adaptiveMaterialSurface(
-            shape = watchShape,
-            selected = selected || activePress || tapFlash,
-            fillColor = fillState.value,
-            accentColor = MaterialTheme.colorScheme.primary,
-        )
-    } else if (watchLiquid) {
+    val watchGlassMod = if (watchLiquid) {
         Modifier.border(0.65.dp, Color.White.copy(alpha = if (selected) 0.26f else 0.14f), watchShape)
     } else {
         Modifier
@@ -2573,7 +2538,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         interactionSource = interaction,
         transformation = transformation,
         colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = if (watchFrosted) Color.Transparent else if (watchLiquid) fillState.value.copy(alpha = if (selected) 0.72f else 0.58f) else fillState.value,
+            containerColor = if (watchLiquid) fillState.value.copy(alpha = if (selected) 0.72f else 0.58f) else fillState.value,
             contentColor = Foreground,
         ),
         contentPadding = if (songRow) PaddingValues(horizontal = 10.dp, vertical = 7.dp) else OptionPadding,
@@ -6373,7 +6338,6 @@ private fun SettingsSectionPage(
                     MenuRow(
                         icon = when (style) {
                             DockStyle.LIQUID_GLASS -> Icons.Rounded.AutoAwesome
-                            DockStyle.FROSTED -> Icons.Rounded.BlurOn
                             DockStyle.SOLID_M3E -> Icons.Rounded.RoundedCorner
                         },
                         title = style.title,
@@ -6384,7 +6348,7 @@ private fun SettingsSectionPage(
                         transformation = SurfaceTransformation(spec),
                     )
                 }
-                if (isPhone || customization.dockStyle == DockStyle.FROSTED) {
+                if (isPhone) {
                     item {
                         SliderAdjustmentRow(
                             title = "玻璃材质浓度",

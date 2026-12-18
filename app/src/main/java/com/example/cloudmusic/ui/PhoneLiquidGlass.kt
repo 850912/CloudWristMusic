@@ -89,24 +89,6 @@ internal fun Modifier.phoneDockSurface(
                 )
                 .border(0.75.dp, DockOuterContourBrush, shape)
         }
-        DockStyle.FROSTED -> {
-            val frostedTint = Color(0xFF141822).copy(alpha = (0.22f + alpha * 0.42f).coerceIn(0.18f, 0.64f))
-            this.drawBackdrop(
-                backdrop = backdrop!!,
-                shape = { shape },
-                effects = {
-                    vibrancy()
-                    blur(24f.dp.toPx())
-                },
-                highlight = { Highlight.Default },
-                shadow = { Shadow.Default },
-                onDrawSurface = {
-                    drawRect(frostedTint)
-                    drawRect(Color.White.copy(alpha = 0.05f))
-                },
-            )
-            .border(0.8.dp, DockOuterContourBrush, shape)
-        }
         DockStyle.SOLID_M3E -> {
             val solidAlpha = (0.64f + alpha * 0.36f).coerceIn(0.60f, 1.0f)
             this
@@ -221,31 +203,6 @@ internal fun Modifier.phoneDockSelectionBubble(
                         shape = shape,
                     )
             }
-        }
-        DockStyle.FROSTED -> {
-            val topAlpha = if (dragging) 0.24f else 0.17f
-            val bottomAlpha = if (dragging) 0.11f else 0.08f
-            val rimTop = if (dragging) 0.40f else 0.28f
-            this
-                .clip(shape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = topAlpha),
-                            Color.White.copy(alpha = bottomAlpha),
-                        ),
-                    ),
-                )
-                .border(
-                    width = 0.65.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = rimTop),
-                            Color.White.copy(alpha = 0.06f),
-                        ),
-                    ),
-                    shape = shape,
-                )
         }
         DockStyle.SOLID_M3E -> {
             this

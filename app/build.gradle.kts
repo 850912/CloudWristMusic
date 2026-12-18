@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudwrist.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 169
-        versionName = "1.1.0.0-beta44"
+        versionCode = 170
+        versionName = "1.1.0.0-beta45"
         testInstrumentationRunner = "com.cloudwrist.music.LyricsVerification"
     }
 
@@ -77,8 +77,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("io.github.kyant0:backdrop:2.0.1")
-    implementation("dev.chrisbanes.haze:haze:1.7.3")
-    implementation("dev.chrisbanes.haze:haze-materials:1.7.3")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.graphics:graphics-shapes:1.0.1")
     implementation("com.google.android.material:material:1.13.0")
