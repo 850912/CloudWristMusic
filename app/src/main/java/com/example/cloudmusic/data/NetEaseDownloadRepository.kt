@@ -658,4 +658,33 @@ class NetEaseDownloadRepository(context: Context) {
         }.getOrNull()
     }
 
+    suspend fun attachTransferredCover(id: Long, coverBytes: ByteArray): Boolean = withContext(Dispatchers.IO) {
+        if (id == 0L || coverBytes.isEmpty() || coverBytes.size > 4 * 1024 * 1024) return@withContext false
+        runCatching {
+            coversDir.mkdirs()
+            val coverFile = File(coversDir, "cover_${id}.jpg")
+            coverFile.writeBytes(coverBytes)
+            indexMutex.withLock {
+                val cur = _tracks.value
+                val idx = cur.indexOfFirst { it.id == id }
+                if (idx < 0) return@withContext false
+                val updated = cur.toMutableList()
+                updated[idx] = cur[idx].copy(coverPath = coverFile.absolutePath)
+                _tracks.value = updated
+                val arr = JSONArray()
+                updated.forEach { arr.put(it.toJson()) }
+                val af = AtomicFile(indexFile)
+                val fos = af.startWrite()
+                try {
+                    fos.write(arr.toString().toByteArray(Charsets.UTF_8))
+                    af.finishWrite(fos)
+                } catch (t: Throwable) {
+                    af.failWrite(fos)
+                    throw t
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
 }

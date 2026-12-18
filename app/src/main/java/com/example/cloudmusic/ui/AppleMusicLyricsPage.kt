@@ -292,6 +292,7 @@ internal fun AppleLyricsPage(
     onToggleRomanization: (() -> Unit)? = null,
 ) {
     val haptics = rememberWatchHaptics()
+    var rotaryTickAccum by remember { mutableFloatStateOf(0f) }
     val isPhoneForBars = LocalIsPhone.current
     val hostView = LocalView.current
     DisposableEffect(isPhoneForBars, visible, immersive, hostView) {
@@ -757,6 +758,11 @@ internal fun AppleLyricsPage(
                         if (delta != 0f) {
                             following = false
                             lastManualBrowseMs = SystemClock.uptimeMillis()
+                            rotaryTickAccum += kotlin.math.abs(delta)
+                            if (rotaryTickAccum >= 36f) {
+                                rotaryTickAccum %= 36f
+                                haptics.step()
+                            }
                             scope.launch { state.scrollBy(delta) }
                         }
                         true

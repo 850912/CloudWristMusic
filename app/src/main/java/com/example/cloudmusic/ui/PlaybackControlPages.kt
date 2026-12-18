@@ -64,6 +64,7 @@ internal fun Modifier.rotaryControl(enabled: Boolean, onActivate: (() -> Unit)? 
     val accumulator = remember(threshold, mode) { RotarySteps(threshold, mode.maxSteps) }
     val callback by rememberUpdatedState(onSteps)
     val activation by rememberUpdatedState(onActivate)
+    val haptics = rememberWatchHaptics()
     var activated by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -76,8 +77,15 @@ internal fun Modifier.rotaryControl(enabled: Boolean, onActivate: (() -> Unit)? 
     fun dispatch(steps: Int) {
         val open = activation
         if (open != null) {
-            if (!activated) { activated = true; open() }
-        } else if (steps != 0) callback(steps)
+            if (!activated) {
+                activated = true
+                haptics.step()
+                open()
+            }
+        } else if (steps != 0) {
+            haptics.step()
+            callback(steps)
+        }
     }
     return onPreRotaryScrollEvent { event ->
         if (!active) false else {
@@ -98,10 +106,10 @@ internal fun Modifier.rotaryControl(enabled: Boolean, onActivate: (() -> Unit)? 
     }.focusRequester(focus).focusable()
 }
 
-internal fun adjustedSeek(position: Long, steps: Int, duration: Long): Long {
+internal fun adjustedSeek(position: Long, steps: Int, duration: Long, stepMs: Long = 5_000L): Long {
     if (duration <= 0) return 0L
     val current = position.coerceIn(0, duration)
-    val delta = steps.coerceIn(-4, 4) * 5_000L
+    val delta = steps.coerceIn(-4, 4) * stepMs.coerceIn(1_000L, 15_000L)
     return if (delta >= 0) current + minOf(delta, duration - current) else current - minOf(-delta, current)
 }
 
@@ -121,7 +129,7 @@ internal class SeekAdjustment(private val now: () -> Long = SystemClock::uptimeM
         draft = value.coerceIn(0, duration)
         lastInput = now()
     }
-    fun adjust(steps: Int) = set(adjustedSeek(display, steps, duration))
+    fun adjust(steps: Int, stepMs: Long = 5_000L) = set(adjustedSeek(display, steps, duration, stepMs))
     fun commit(seek: (Long) -> Unit) { draft?.takeIf { it != sent }?.let { seek(it); sent = it } }
     fun clear() { draft = null; sent = null }
 }
@@ -276,6 +284,7 @@ internal fun ProgressPage(
     swipeState: SwipeToDismissBoxState,
     seek: (Long) -> Unit,
 ) {
+    val customization = LocalUiCustomization.current
     val enabled = canSeek && duration > 0
     val adjustment = rememberSeekAdjustment(track, position, duration, active && enabled, seek)
     DisposableEffect(enabled, adjustment) {
@@ -288,7 +297,12 @@ internal fun ProgressPage(
         Modifier
             .fillMaxSize()
             .then(if (isPhone) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
-            .rotaryControl(active) { if (enabled) adjustment.adjust(it) },
+            .rotaryControl(active) {
+                if (enabled) {
+                    val stepMs = if (customization.rotaryAction == RotaryAction.FINE_SEEK) 2_000L else 5_000L
+                    adjustment.adjust(it, stepMs)
+                }
+            },
     ) {
         val compact = maxHeight < 192.dp
         ControlArc(fraction)

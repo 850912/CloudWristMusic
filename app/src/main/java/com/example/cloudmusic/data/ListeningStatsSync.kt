@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -60,11 +61,12 @@ object ListeningStatsSync {
         includeStats: Boolean = true,
         includeFavorites: Boolean = true,
         uiPrefsJson: String? = null,
+        audioAndOffsetsJson: String? = null,
     ): String {
-        if (!includeFavorites && uiPrefsJson == null && includeStats && favoritesRepo == null) {
+        if (!includeFavorites && uiPrefsJson == null && audioAndOffsetsJson == null && includeStats && favoritesRepo == null) {
             return statsRepo.exportJson()
         }
-        val obj = JSONObject().put("version", 3)
+        val obj = JSONObject().put("version", 4)
         if (includeStats) {
             val statsJson = statsRepo.exportJson()
             val statsValue: Any = when {
@@ -80,6 +82,9 @@ object ListeningStatsSync {
         if (!uiPrefsJson.isNullOrBlank()) {
             obj.put("uiPrefs", uiPrefsJson)
         }
+        if (!audioAndOffsetsJson.isNullOrBlank()) {
+            obj.put("audioAndOffsets", audioAndOffsetsJson)
+        }
         return obj.toString()
     }
 
@@ -90,12 +95,13 @@ object ListeningStatsSync {
         applyStats: Boolean = true,
         applyFavorites: Boolean = true,
         onUiPrefsReceived: ((String) -> Unit)? = null,
+        onAudioAndOffsetsReceived: ((String) -> Unit)? = null,
     ): Pair<Int, Int> {
         val trimmed = rawPayload.trim()
         if (trimmed.isEmpty()) return 0 to 0
         if (trimmed.startsWith("{")) {
             val obj = runCatching { JSONObject(trimmed) }.getOrNull()
-            if (obj != null && (obj.has("stats") || obj.has("favorites") || obj.has("uiPrefs") || obj.has("version"))) {
+            if (obj != null && (obj.has("stats") || obj.has("favorites") || obj.has("uiPrefs") || obj.has("audioAndOffsets") || obj.has("version"))) {
                 val statsRaw = if (applyStats && obj.has("stats")) {
                     obj.optJSONObject("stats")?.toString()
                         ?: obj.optJSONArray("stats")?.toString()
@@ -109,6 +115,10 @@ object ListeningStatsSync {
                 val uiPrefs = obj.optString("uiPrefs")
                 if (uiPrefs.isNotBlank()) {
                     onUiPrefsReceived?.invoke(uiPrefs)
+                }
+                val audioAndOffsets = obj.optString("audioAndOffsets")
+                if (audioAndOffsets.isNotBlank()) {
+                    onAudioAndOffsetsReceived?.invoke(audioAndOffsets)
                 }
                 return addedStats to addedFavs
             }
@@ -128,6 +138,9 @@ object ListeningStatsSync {
         includeFavoritesProvider: () -> Boolean = { true },
         uiPrefsProvider: () -> String? = { null },
         onUiPrefsReceived: ((String) -> Unit)? = null,
+        audioAndOffsetsProvider: () -> String? = { null },
+        onAudioAndOffsetsReceived: ((String) -> Unit)? = null,
+        onLyricAssetReceived: ((Long, String, String, String, Long, String) -> Unit)? = null,
     ): Pair<ServerSocket?, Job?> {
         val server = runCatching {
             ServerSocket().apply {
@@ -164,7 +177,35 @@ object ListeningStatsSync {
                                 }
 
                                 val out = BufferedOutputStream(s.getOutputStream())
-                                if (path.startsWith("/upload-track")) {
+                                if (path.startsWith("/downloaded-ids")) {
+                                    val idsArr = JSONArray()
+                                    downloadRepository?.tracks?.value?.forEach { idsArr.put(it.id) }
+                                    val resp = JSONObject().put("ids", idsArr).toString().toByteArray(Charsets.UTF_8)
+                                    writeHttpResponse(out, 200, resp)
+                                } else if (path.startsWith("/upload-track-assets")) {
+                                    val clampedLen = contentLength.coerceAtMost(8 * 1024 * 1024)
+                                    val bodyBytes = if (clampedLen > 0) readExact(input, clampedLen) else ByteArray(0)
+                                    val ok = runCatching {
+                                        val obj = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                                        val id = obj.optLong("id", 0L)
+                                        val title = obj.optString("title")
+                                        val artist = obj.optString("artist")
+                                        val album = obj.optString("album")
+                                        val durationMs = obj.optLong("durationMs", 0L)
+                                        val coverB64 = obj.optString("coverBase64")
+                                        if (id != 0L && coverB64.isNotBlank() && downloadRepository != null) {
+                                            val cBytes = Base64.decode(coverB64, Base64.DEFAULT)
+                                            downloadRepository.attachTransferredCover(id, cBytes)
+                                        }
+                                        val lyricJson = obj.optString("lyricJson")
+                                        if (lyricJson.isNotBlank()) {
+                                            onLyricAssetReceived?.invoke(id, title, artist, album, durationMs, lyricJson)
+                                        }
+                                        true
+                                    }.getOrDefault(false)
+                                    val respBody = JSONObject().put("ok", ok).toString().toByteArray(Charsets.UTF_8)
+                                    writeHttpResponse(out, if (ok) 200 else 400, respBody)
+                                } else if (path.startsWith("/upload-track")) {
                                     if (downloadRepository == null || contentLength <= 0) {
                                         writeHttpResponse(out, 400, """{"ok":false,"error":"empty"}""".toByteArray())
                                         return@use
@@ -204,6 +245,7 @@ object ListeningStatsSync {
                                             applyStats = allowStats,
                                             applyFavorites = allowFavs,
                                             onUiPrefsReceived = onUiPrefsReceived,
+                                            onAudioAndOffsetsReceived = onAudioAndOffsetsReceived,
                                         )
                                     } else 0 to 0
                                     onSynced(addedStats + addedFavs)
@@ -213,6 +255,7 @@ object ListeningStatsSync {
                                         includeStats = allowStats,
                                         includeFavorites = allowFavs,
                                         uiPrefsJson = uiPrefsProvider(),
+                                        audioAndOffsetsJson = audioAndOffsetsProvider(),
                                     ).toByteArray(Charsets.UTF_8)
                                     writeHttpResponse(out, 200, mergedPayload)
                                 }
@@ -236,6 +279,8 @@ object ListeningStatsSync {
         includeFavorites: Boolean = true,
         uiPrefsJson: String? = null,
         onUiPrefsReceived: ((String) -> Unit)? = null,
+        audioAndOffsetsJson: String? = null,
+        onAudioAndOffsetsReceived: ((String) -> Unit)? = null,
     ): StatsSyncResult = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput)
             ?: return@withContext StatsSyncResult(false, message = "请输入有效的局域网 IP 地址")
@@ -246,6 +291,7 @@ object ListeningStatsSync {
                 includeStats = includeStats,
                 includeFavorites = includeFavorites,
                 uiPrefsJson = uiPrefsJson,
+                audioAndOffsetsJson = audioAndOffsetsJson,
             ).toByteArray(Charsets.UTF_8)
             (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 4_500)
@@ -283,6 +329,7 @@ object ListeningStatsSync {
                     applyStats = includeStats,
                     applyFavorites = includeFavorites,
                     onUiPrefsReceived = onUiPrefsReceived,
+                    onAudioAndOffsetsReceived = onAudioAndOffsetsReceived,
                 )
                 val msg = when {
                     addedStats > 0 && addedFavs > 0 -> "双向同步完成，新增 $addedStats 条记录、$addedFavs 首收藏"
@@ -308,7 +355,90 @@ object ListeningStatsSync {
     /**
      * Transfers a downloaded local audio file from Phone to Watch over Wi-Fi LAN TCP.
      */
-    internal suspend fun sendTrackToHost(
+    internal suspend fun fetchPeerDownloadedIds(
+        hostInput: String,
+        socketFactory: javax.net.SocketFactory? = null,
+    ): Set<Long>? = withContext(Dispatchers.IO) {
+        val (host, port) = parseHostPort(hostInput) ?: return@withContext null
+        runCatching {
+            (socketFactory?.createSocket() ?: Socket()).use { sock ->
+                sock.connect(InetSocketAddress(host, port), 3_500)
+                sock.soTimeout = 5_000
+                val out = BufferedOutputStream(sock.getOutputStream())
+                val reqHeader = "GET /downloaded-ids HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                out.flush()
+
+                val input = BufferedInputStream(sock.getInputStream())
+                val statusLine = readAsciiLine(input).orEmpty()
+                val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                var respLen = -1
+                while (true) {
+                    val line = readAsciiLine(input) ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                        respLen = line.substringAfter(':').trim().toIntOrNull() ?: -1
+                    }
+                }
+                if (code !in 200..299) return@withContext null
+                val respBytes = if (respLen >= 0) readExact(input, respLen.coerceAtMost(MAX_JSON_BYTES)) else input.readBytes()
+                val obj = JSONObject(String(respBytes, Charsets.UTF_8))
+                val arr = obj.optJSONArray("ids") ?: return@withContext emptySet()
+                val set = LinkedHashSet<Long>(arr.length())
+                for (i in 0 until arr.length()) {
+                    set.add(arr.optLong(i))
+                }
+                set
+            }
+        }.getOrNull()
+    }
+
+    internal suspend fun sendTrackAssetsToHost(
+        hostInput: String,
+        track: DownloadedNetEaseTrack,
+        coverBytes: ByteArray?,
+        lyricJson: String?,
+        socketFactory: javax.net.SocketFactory? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if ((coverBytes == null || coverBytes.isEmpty()) && lyricJson.isNullOrBlank()) return@withContext true
+        val (host, port) = parseHostPort(hostInput) ?: return@withContext false
+        runCatching {
+            val obj = JSONObject()
+                .put("id", track.id)
+                .put("title", track.title)
+                .put("artist", track.artist)
+                .put("album", track.album)
+                .put("durationMs", track.durationMs)
+            if (coverBytes != null && coverBytes.isNotEmpty() && coverBytes.size <= 3 * 1024 * 1024) {
+                obj.put("coverBase64", Base64.encodeToString(coverBytes, Base64.NO_WRAP))
+            }
+            if (!lyricJson.isNullOrBlank()) {
+                obj.put("lyricJson", lyricJson)
+            }
+            val payload = obj.toString().toByteArray(Charsets.UTF_8)
+            (socketFactory?.createSocket() ?: Socket()).use { sock ->
+                sock.connect(InetSocketAddress(host, port), 4_000)
+                sock.soTimeout = 10_000
+                val out = BufferedOutputStream(sock.getOutputStream())
+                val reqHeader = "POST /upload-track-assets HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${payload.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                out.write(payload)
+                out.flush()
+                val input = BufferedInputStream(sock.getInputStream())
+                val statusLine = readAsciiLine(input).orEmpty()
+                val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                code in 200..299
+            }
+        }.getOrDefault(false)
+    }
+
+        internal suspend fun sendTrackToHost(
         hostInput: String,
         track: DownloadedNetEaseTrack,
         socketFactory: javax.net.SocketFactory? = null,

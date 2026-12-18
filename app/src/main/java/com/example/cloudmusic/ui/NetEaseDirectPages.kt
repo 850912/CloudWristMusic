@@ -1128,6 +1128,7 @@ internal fun NetEaseDirectRootPage(
                 {
                     val nextQ = if (!isPhone && quality == NetEaseQuality.LOSSLESS) NetEaseQuality.STANDARD else quality.next()
                     repository.setQuality(nextQ)
+                    com.cloudwrist.music.playback.ExternalPlaybackHost.switchQuality(nextQ)
                 },
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),

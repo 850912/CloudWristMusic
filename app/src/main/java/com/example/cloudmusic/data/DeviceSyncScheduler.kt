@@ -27,7 +27,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.net.ServerSocket
+import java.util.concurrent.ConcurrentHashMap
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,7 +41,9 @@ internal data class DeviceSyncState(
     val syncFavorites: Boolean = true,
     val syncDownloads: Boolean = false,
     val syncSettings: Boolean = false,
+    val syncAudioAndOffsets: Boolean = true,
     val uiPrefsRevision: Int = 0,
+    val audioPrefsRevision: Int = 0,
     val wifiConnected: Boolean = false,
     val bluetoothConnected: Boolean = false,
     val hostRunning: Boolean = false,
@@ -98,15 +102,42 @@ internal object DeviceSyncScheduler {
     private var loopJob: Job? = null
     private var peerObserverJob: Job? = null
     private var startupSyncTriggered = false
+    private var lyricsRepo: LyricsRepository? = null
     @Volatile private var activeWifiNetwork: Network? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var passiveWifiCallback: ConnectivityManager.NetworkCallback? = null
+    private val trackedWifiNetworks = ConcurrentHashMap.newKeySet<Network>()
 
     fun activeWifiSocketFactory(): javax.net.SocketFactory? {
         activeWifiNetwork?.let { return it.socketFactory }
+        trackedWifiNetworks.firstOrNull()?.let { return it.socketFactory }
         val cm = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-        return cm.allNetworks.firstOrNull { net ->
-            cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        }?.socketFactory
+        val active = cm.activeNetwork
+        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            return active.socketFactory
+        }
+        return null
+    }
+
+    private fun ensurePassiveWifiObserver(ctx: Context) {
+        if (passiveWifiCallback != null) return
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                trackedWifiNetworks.add(network)
+                refreshConnectivity()
+            }
+
+            override fun onLost(network: Network) {
+                trackedWifiNetworks.remove(network)
+                refreshConnectivity()
+            }
+        }
+        passiveWifiCallback = cb
+        runCatching { cm.registerNetworkCallback(req, cb) }
     }
 
     /**
@@ -168,8 +199,11 @@ internal object DeviceSyncScheduler {
         val savedSyncFavs = prefs.getBoolean("sync_favorites", true)
         val savedSyncDl = prefs.getBoolean("sync_downloads", false)
         val savedSyncSettings = prefs.getBoolean("sync_settings", false)
+        val savedSyncAudioOffsets = prefs.getBoolean("sync_audio_offsets", true)
         val savedIp = prefs.getString("last_peer_ip", "").orEmpty()
         val lastSync = prefs.getLong("last_sync_ms", 0L)
+        if (lyricsRepo == null) lyricsRepo = LyricsRepository(ctx)
+        ensurePassiveWifiObserver(ctx)
 
         refreshConnectivity()
         _state.update {
@@ -179,6 +213,7 @@ internal object DeviceSyncScheduler {
                 syncFavorites = savedSyncFavs,
                 syncDownloads = savedSyncDl,
                 syncSettings = savedSyncSettings,
+                syncAudioAndOffsets = savedSyncAudioOffsets,
                 savedPeerIp = savedIp,
                 lastSyncTimeMs = lastSync,
                 localIp = ListeningStatsSync.localLanIp(),
@@ -277,6 +312,68 @@ internal object DeviceSyncScheduler {
         _state.update { it.copy(syncSettings = enabled) }
     }
 
+    fun setSyncAudioAndOffsets(enabled: Boolean) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("sync_audio_offsets", enabled)?.apply()
+        _state.update { it.copy(syncAudioAndOffsets = enabled) }
+    }
+
+    private fun exportAudioAndOffsetsJson(): String? {
+        val ctx = appContext ?: return null
+        val audioPrefs = ctx.getSharedPreferences("audio_effects", Context.MODE_PRIVATE)
+        val offsetPrefs = ctx.getSharedPreferences("song_lyric_offsets", Context.MODE_PRIVATE)
+        val audioObj = JSONObject()
+        audioPrefs.all.forEach { (k, v) -> if (v != null) audioObj.put(k, v) }
+        val offsetObj = JSONObject()
+        offsetPrefs.all.forEach { (k, v) ->
+            if (v is Number) offsetObj.put(k, v.toInt().coerceIn(-10_000, 10_000))
+        }
+        return JSONObject()
+            .put("audio", audioObj)
+            .put("offsets", offsetObj)
+            .toString()
+    }
+
+    private fun applyAudioAndOffsetsJson(jsonStr: String) {
+        val ctx = appContext ?: return
+        runCatching {
+            val root = JSONObject(jsonStr)
+            var changed = false
+            root.optJSONObject("audio")?.let { audioObj ->
+                val ed = ctx.getSharedPreferences("audio_effects", Context.MODE_PRIVATE).edit()
+                val keys = audioObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = audioObj.opt(k)
+                    when (v) {
+                        is Boolean -> { ed.putBoolean(k, v); changed = true }
+                        is Int -> { ed.putInt(k, v); changed = true }
+                        is Long -> { ed.putLong(k, v); changed = true }
+                        is Double -> { ed.putFloat(k, v.toFloat()); changed = true }
+                        is String -> { ed.putString(k, v); changed = true }
+                    }
+                }
+                ed.apply()
+            }
+            root.optJSONObject("offsets")?.let { offsetObj ->
+                val ed = ctx.getSharedPreferences("song_lyric_offsets", Context.MODE_PRIVATE).edit()
+                val keys = offsetObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = offsetObj.optInt(k, Int.MIN_VALUE)
+                    if (v != Int.MIN_VALUE) {
+                        ed.putInt(k, v.coerceIn(-10_000, 10_000))
+                        changed = true
+                    }
+                }
+                ed.apply()
+            }
+            if (changed) {
+                _state.update { it.copy(audioPrefsRevision = it.audioPrefsRevision + 1) }
+            }
+        }
+    }
+
     private fun exportSyncableUiPrefs(): String? {
         val ctx = appContext ?: return null
         val p = ctx.getSharedPreferences("appearance", Context.MODE_PRIVATE)
@@ -373,7 +470,24 @@ internal object DeviceSyncScheduler {
             ?: _state.value.discoveredPeerIp
             ?: _state.value.savedPeerIp.takeIf { it.isNotBlank() }
             ?: return false to "未发现手表，请确认手表与手机连同一 Wi-Fi 且已打开云腕音乐"
-        return ListeningStatsSync.sendTrackToHost(finalIp, track, socketFactory = activeWifiSocketFactory())
+        val (ok, msg) = ListeningStatsSync.sendTrackToHost(finalIp, track, socketFactory = activeWifiSocketFactory())
+        if (ok) {
+            val coverBytes = track.coverPath.takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.isFile && it.length() in 1L..(3 * 1024 * 1024L) }
+                ?.let { runCatching { it.readBytes() }.getOrNull() }
+            val lyricJson = lyricsRepo?.exportRawCachedLyricJson(
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                duration = track.durationMs,
+                id = track.id.takeIf { it > 0L },
+            )
+            if (coverBytes != null || !lyricJson.isNullOrBlank()) {
+                ListeningStatsSync.sendTrackAssetsToHost(finalIp, track, coverBytes, lyricJson, activeWifiSocketFactory())
+            }
+        }
+        return ok to msg
     }
 
     fun ensureHostRunning() {
@@ -407,6 +521,18 @@ internal object DeviceSyncScheduler {
             includeFavoritesProvider = { _state.value.syncFavorites },
             uiPrefsProvider = { if (_state.value.syncSettings) exportSyncableUiPrefs() else null },
             onUiPrefsReceived = { json -> if (_state.value.syncSettings) applySyncedUiPrefs(json) },
+            audioAndOffsetsProvider = { if (_state.value.syncAudioAndOffsets) exportAudioAndOffsetsJson() else null },
+            onAudioAndOffsetsReceived = { json -> if (_state.value.syncAudioAndOffsets) applyAudioAndOffsetsJson(json) },
+            onLyricAssetReceived = { id, title, artist, album, durationMs, lyricJson ->
+                lyricsRepo?.importRawCachedLyricJson(
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    duration = durationMs,
+                    id = id.takeIf { it > 0L },
+                    rawJson = lyricJson,
+                )
+            },
         )
         hostSocket = sock
         hostJob = job
@@ -497,13 +623,13 @@ internal object DeviceSyncScheduler {
             return false
         }
 
-        if (!cur.syncStats && !cur.syncFavorites && !cur.syncDownloads && !cur.syncSettings) {
+        if (!cur.syncStats && !cur.syncFavorites && !cur.syncDownloads && !cur.syncSettings && !cur.syncAudioAndOffsets) {
             _state.update { it.copy(statusText = "请至少开启一项同步内容") }
             return false
         }
 
         _state.update { it.copy(syncing = true, statusText = "$triggerLabel（$targetIp）…") }
-        val needJsonSync = cur.syncStats || cur.syncFavorites || cur.syncSettings
+        val needJsonSync = cur.syncStats || cur.syncFavorites || cur.syncSettings || cur.syncAudioAndOffsets
         val res = if (needJsonSync) {
             ListeningStatsSync.syncWithHost(
                 hostInput = targetIp,
@@ -514,26 +640,57 @@ internal object DeviceSyncScheduler {
                 includeFavorites = cur.syncFavorites,
                 uiPrefsJson = if (cur.syncSettings) exportSyncableUiPrefs() else null,
                 onUiPrefsReceived = { json -> if (_state.value.syncSettings) applySyncedUiPrefs(json) },
+                audioAndOffsetsJson = if (cur.syncAudioAndOffsets) exportAudioAndOffsetsJson() else null,
+                onAudioAndOffsetsReceived = { json -> if (_state.value.syncAudioAndOffsets) applyAudioAndOffsetsJson(json) },
             )
         } else {
             StatsSyncResult(success = true, message = "跳过元数据同步")
         }
 
         var transferredTracks = 0
+        var skippedExisting = 0
         var trackErrors = 0
         if (res.success && cur.syncDownloads) {
-            val tracks = downloadRepo?.tracks?.value.orEmpty().take(20)
-            if (tracks.isNotEmpty()) {
-                for ((idx, tr) in tracks.withIndex()) {
+            val allLocal = downloadRepo?.tracks?.value.orEmpty()
+            if (allLocal.isNotEmpty()) {
+                val peerIds = ListeningStatsSync.fetchPeerDownloadedIds(targetIp, activeWifiSocketFactory()).orEmpty()
+                val missing = allLocal.filterNot { it.id in peerIds }
+                skippedExisting = allLocal.size - missing.size
+                val toSend = missing.take(20)
+                for ((idx, tr) in toSend.withIndex()) {
                     _state.update {
-                        it.copy(statusText = "正在同步已下载歌曲 (${idx + 1}/${tracks.size})：${tr.title}")
+                        it.copy(statusText = "增量同步歌曲 (${idx + 1}/${toSend.size})：${tr.title}")
                     }
                     val (ok, _) = ListeningStatsSync.sendTrackToHost(
                         hostInput = targetIp,
                         track = tr,
                         socketFactory = activeWifiSocketFactory(),
                     )
-                    if (ok) transferredTracks++ else trackErrors++
+                    if (ok) {
+                        transferredTracks++
+                        val coverBytes = tr.coverPath.takeIf { it.isNotBlank() }
+                            ?.let { File(it) }
+                            ?.takeIf { it.isFile && it.length() in 1L..(3 * 1024 * 1024L) }
+                            ?.let { runCatching { it.readBytes() }.getOrNull() }
+                        val lyricJson = lyricsRepo?.exportRawCachedLyricJson(
+                            title = tr.title,
+                            artist = tr.artist,
+                            album = tr.album,
+                            duration = tr.durationMs,
+                            id = tr.id.takeIf { it > 0L },
+                        )
+                        if (coverBytes != null || !lyricJson.isNullOrBlank()) {
+                            ListeningStatsSync.sendTrackAssetsToHost(
+                                hostInput = targetIp,
+                                track = tr,
+                                coverBytes = coverBytes,
+                                lyricJson = lyricJson,
+                                socketFactory = activeWifiSocketFactory(),
+                            )
+                        }
+                    } else {
+                        trackErrors++
+                    }
                 }
             }
         }
@@ -547,8 +704,11 @@ internal object DeviceSyncScheduler {
                 ?.apply()
             val dlSuffix = when {
                 !cur.syncDownloads -> ""
-                transferredTracks > 0 && trackErrors == 0 -> " · 已传 $transferredTracks 首离线歌曲"
-                transferredTracks > 0 -> " · 已传 $transferredTracks 首（$trackErrors 首失败）"
+                transferredTracks > 0 && trackErrors == 0 ->
+                    if (skippedExisting > 0) " · 新增 $transferredTracks 首（跳过 $skippedExisting 首已有，含封面/歌词）"
+                    else " · 已传 $transferredTracks 首离线歌曲（含封面/歌词）"
+                transferredTracks > 0 -> " · 新增 $transferredTracks 首（$trackErrors 首失败）"
+                skippedExisting > 0 -> " · 离线歌曲已是最新（跳过 $skippedExisting 首）"
                 else -> " · 暂无本地已下载歌曲"
             }
             val baseMsg = if (needJsonSync) res.message else "已下载歌曲同步完成"
@@ -577,10 +737,10 @@ internal object DeviceSyncScheduler {
     fun refreshConnectivity() {
         val ctx = appContext ?: return
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val activeNet = cm?.activeNetwork
         val wifi = PlaybackHandoffManager.hasWifiOrLanInterface() ||
-            (cm?.allNetworks?.any { net ->
-                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            } == true)
+            trackedWifiNetworks.isNotEmpty() ||
+            (activeNet != null && cm.getNetworkCapabilities(activeNet)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
 
         val bt = runCatching {
             val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

@@ -508,6 +508,52 @@ class LyricsRepository(context: Context) {
         return rec.manualOverride || LyricTimeline.hasSyncedTimeline(rec.result)
     }
 
+    fun exportRawCachedLyricJson(
+        title: String,
+        artist: String,
+        album: String = "",
+        duration: Long = 0L,
+        id: Long? = null,
+    ): String? = runCatching {
+        val keys = LyricsIdentity.lookupKeys(title, artist, album, duration, id)
+        for (k in keys) {
+            val f = lyricFile(k)
+            if (f.isFile && f.length() in 1L..512_000L) {
+                return@runCatching String(AtomicFile(f).readFully(), Charsets.UTF_8)
+            }
+        }
+        null
+    }.getOrNull()
+
+    fun importRawCachedLyricJson(
+        title: String,
+        artist: String,
+        album: String = "",
+        duration: Long = 0L,
+        id: Long? = null,
+        rawJson: String,
+    ): Boolean = runCatching {
+        if (rawJson.isBlank() || rawJson.length > 512_000) return@runCatching false
+        val parsed = parseSavedJson(rawJson) ?: return@runCatching false
+        lyricsDir.mkdirs()
+        val keys = LyricsIdentity.lookupKeys(title, artist, album, duration, id).distinct().take(3)
+        if (keys.isEmpty()) return@runCatching false
+        val bytes = rawJson.toByteArray(Charsets.UTF_8)
+        for (k in keys) {
+            cache[k] = parsed
+            val atomic = AtomicFile(lyricFile(k))
+            val fos = atomic.startWrite()
+            try {
+                fos.write(bytes)
+                atomic.finishWrite(fos)
+            } catch (t: Throwable) {
+                atomic.failWrite(fos)
+                throw t
+            }
+        }
+        true
+    }.getOrDefault(false)
+
     fun cachedCount(): Int =
         lyricsDir.listFiles()?.count { it.isFile && it.name.endsWith(".json") } ?: 0
 

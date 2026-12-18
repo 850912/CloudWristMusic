@@ -1151,7 +1151,11 @@ class MusicService : MediaSessionService() {
         }
     }
 
-    private fun resolveAndPlayCurrent(seekToMs: Long = 0L) {
+    private fun resolveAndPlayCurrent(
+        seekToMs: Long = 0L,
+        explicitQuality: NetEaseQuality? = null,
+        bypassLocalFile: Boolean = false,
+    ) {
         val player = exoPlayer ?: return
         val track = netEaseQueue.getOrNull(netEaseIndex) ?: return
         resolveJob?.cancel()
@@ -1161,7 +1165,7 @@ class MusicService : MediaSessionService() {
         NetEasePlaybackHost.updateLoading(track)
         resolveJob = serviceScope.launch {
             netEaseDownloadRepository.reload()
-            val localFile = netEaseDownloadRepository.findDownloadedFile(track.id)
+            val localFile = if (bypassLocalFile) null else netEaseDownloadRepository.findDownloadedFile(track.id)
             val playbackUri = if (localFile != null) {
                 val extLower = localFile.extension.lowercase()
                 NetEasePlaybackHost.updateAudioBadge(
@@ -1173,7 +1177,11 @@ class MusicService : MediaSessionService() {
                 )
                 Uri.fromFile(localFile)
             } else {
-                val resolved = netEaseRepository.resolveTrackAudio(track.id)
+                val resolved = netEaseRepository.resolveTrackAudio(
+                    songId = track.id,
+                    preferred = explicitQuality ?: netEaseRepository.quality.value,
+                    ignoreCellularDowngrade = explicitQuality != null,
+                )
                 if (resolved == null || resolved.url.isBlank()) {
                     NetEasePlaybackHost.updateLoading(null)
                     NetEasePlaybackHost.updateError("「${track.title}」暂无可用音源（需 VIP 或受版权限制）")
@@ -1303,16 +1311,26 @@ class MusicService : MediaSessionService() {
         val currentNe = netEaseQueue.getOrNull(netEaseIndex)
         if (currentNe != null) {
             netEaseRepository.invalidateTrackUrl(currentNe.id)
-            resolveAndPlayCurrent(seekToMs = resumePos)
+            resolveAndPlayCurrent(
+                seekToMs = resumePos,
+                explicitQuality = quality,
+                bypassLocalFile = true,
+            )
             return
         }
         val currentExt = externalQueue.getOrNull(externalIndex)
         if (currentExt != null) {
-            resolveAndPlayCurrentExternal(seekToMs = resumePos)
+            resolveAndPlayCurrentExternal(
+                seekToMs = resumePos,
+                explicitQuality = quality,
+            )
         }
     }
 
-    private fun resolveAndPlayCurrentExternal(seekToMs: Long = 0L) {
+    private fun resolveAndPlayCurrentExternal(
+        seekToMs: Long = 0L,
+        explicitQuality: NetEaseQuality? = null,
+    ) {
         val player = exoPlayer ?: return
         val track = externalQueue.getOrNull(externalIndex) ?: return
         resolveJob?.cancel()
@@ -1324,14 +1342,14 @@ class MusicService : MediaSessionService() {
             val coverUrl = externalRepository.resolveCoverUrl(track)
             val resolvedTrack = if (coverUrl.isNotBlank()) track.copy(coverUrl = coverUrl) else track
             if (coverUrl.isNotBlank()) ExternalPlaybackHost.updateCurrent(resolvedTrack)
-            val targetQuality = netEaseRepository.effectiveQuality()
+            val targetQuality = explicitQuality ?: netEaseRepository.effectiveQuality()
             val directNetEaseDolby = if (
                 targetQuality == NetEaseQuality.DOLBY &&
                 resolvedTrack.source == ExternalMusicSource.NETEASE
             ) {
                 val sid = resolvedTrack.id.toLongOrNull() ?: 0L
                 if (sid > 0L) {
-                    runCatching { netEaseRepository.resolveTrackAudio(sid, NetEaseQuality.DOLBY) }
+                    runCatching { netEaseRepository.resolveTrackAudio(sid, NetEaseQuality.DOLBY, ignoreCellularDowngrade = explicitQuality != null) }
                         .getOrNull()
                         ?.takeIf { it.isDolbyAtmos && it.url.isNotBlank() }
                 } else null

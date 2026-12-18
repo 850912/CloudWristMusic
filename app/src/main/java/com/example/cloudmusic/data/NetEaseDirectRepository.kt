@@ -1,6 +1,7 @@
 package com.cloudwrist.music.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -140,8 +141,9 @@ class NetEaseDirectRepository(context: Context) {
     private val _account = MutableStateFlow(loadSavedAccount())
     val account: StateFlow<NetEaseAccount?> = _account.asStateFlow()
 
-    private val _quality = MutableStateFlow(loadSavedQuality())
-    val quality: StateFlow<NetEaseQuality> = _quality.asStateFlow()
+    val quality: StateFlow<NetEaseQuality> = sharedQualityFlow(prefs)
+    private val _quality: MutableStateFlow<NetEaseQuality>
+        get() = sharedQualityFlow(prefs)
 
     private val _likedSongIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedSongIds: StateFlow<Set<Long>> = _likedSongIds.asStateFlow()
@@ -1418,6 +1420,20 @@ class NetEaseDirectRepository(context: Context) {
 
     companion object {
         @Volatile
+        private var sharedQuality: MutableStateFlow<NetEaseQuality>? = null
+
+        private fun sharedQualityFlow(prefs: SharedPreferences): MutableStateFlow<NetEaseQuality> {
+            sharedQuality?.let { return it }
+            return synchronized(this) {
+                sharedQuality ?: MutableStateFlow(
+                    runCatching {
+                        NetEaseQuality.valueOf(prefs.getString("quality", NetEaseQuality.EXHIGH.name)!!)
+                    }.getOrDefault(NetEaseQuality.EXHIGH),
+                ).also { sharedQuality = it }
+            }
+        }
+
+        @Volatile
         private var sharedInstance: NetEaseDirectRepository? = null
 
         fun getInstance(context: Context): NetEaseDirectRepository {
@@ -1824,8 +1840,9 @@ class NetEaseDirectRepository(context: Context) {
         preferred: NetEaseQuality = _quality.value,
         rejectTrial: Boolean = false,
         expectedDurationMs: Long = 0L,
+        ignoreCellularDowngrade: Boolean = false,
     ): ResolvedTrackAudio? = withContext(Dispatchers.IO) {
-        val targetQuality = effectiveQuality(preferred)
+        val targetQuality = if (ignoreCellularDowngrade) preferred else effectiveQuality(preferred)
         val cacheKey = "$songId:${targetQuality.level}:$rejectTrial"
         val now = System.currentTimeMillis()
         resolvedUrlCache[cacheKey]?.let { (cachedAudio, expiresAt) ->

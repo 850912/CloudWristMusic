@@ -34,7 +34,7 @@ internal enum class WatchInputMode(val title: String) {
     val maxSteps get() = if (this == XIAOMI_WATCH5) 1 else 4
 }
 
-internal enum class RotaryAction(val title: String) { VOLUME("调节音量"), PROGRESS("调节进度") }
+internal enum class RotaryAction(val title: String) { VOLUME("调节音量"), PROGRESS("调节进度 (5秒)"), FINE_SEEK("快进微调 (2秒)") }
 
 internal enum class UiFontWeight(val title: String, val weightValue: Int) {
     LIGHT("纤细", 300),
