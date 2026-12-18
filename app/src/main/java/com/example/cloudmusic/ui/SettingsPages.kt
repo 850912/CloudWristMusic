@@ -1066,6 +1066,19 @@ internal fun SettingsSectionPage(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
+                item { SectionTitle("蓝牙与音频联动") }
+                item {
+                    val btAutoResume by com.cloudwrist.music.playback.PlaybackExtrasHost.btAutoResume.collectAsStateWithLifecycle()
+                    ToggleRow(
+                        title = "连接蓝牙耳机自动续播",
+                        subtitle = "连上 A2DP 蓝牙耳机或车载蓝牙时自动恢复上次播放",
+                        checked = btAutoResume,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        com.cloudwrist.music.playback.PlaybackExtrasHost.setBtAutoResume(!btAutoResume)
+                    }
+                }
                 if (!isPhone) {
                     item { SectionTitle("手表省电息屏 (AOD)") }
                     item {

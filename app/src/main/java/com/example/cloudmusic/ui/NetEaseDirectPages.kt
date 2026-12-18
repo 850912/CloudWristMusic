@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -1359,7 +1360,7 @@ internal fun NetEaseTrackListPage(
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.PlaylistAdd, "下一首播放", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "下一首播放", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Spacer(Modifier.width(4.dp))
                         }
@@ -1460,7 +1461,7 @@ internal fun NetEaseTrackListPage(
             if (onPlayNext != null) {
                 add(
                     QuickMenuAction(
-                        icon = Icons.Rounded.PlaylistAdd,
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                         label = "下一首",
                         onClick = {
                             watchActionTrack = null
@@ -1958,13 +1959,53 @@ internal fun NetEaseDownloadsPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val dlQualityTag = when (dl.quality.lowercase()) {
+                            "dolby" -> "杜比"
+                            "lossless", "hires" -> "FLAC"
+                            "exhigh" -> "320k"
+                            "standard" -> "128k"
+                            else -> dl.quality.uppercase()
+                        }
                         Text(
-                            "${dl.artist} · ${formatBytes(dl.fileSizeBytes)}",
+                            "${dl.artist} · $dlQualityTag · ${formatBytes(dl.fileSizeBytes)}",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    val targetUpgradeQuality = directRepository?.quality?.collectAsStateWithLifecycle()?.value
+                    if (directRepository != null && targetUpgradeQuality != null && !dl.quality.equals(targetUpgradeQuality.level, ignoreCase = true) && dl.id > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    haptics.tap()
+                                    Toast.makeText(context, "正在按 ${targetUpgradeQuality.label} 重新下载《${dl.title}》…", Toast.LENGTH_SHORT).show()
+                                    scope.launch {
+                                        val res = downloadRepository.downloadTrack(
+                                            track = track,
+                                            directRepo = directRepository,
+                                            quality = targetUpgradeQuality,
+                                        )
+                                        if (res.isSuccess) {
+                                            Toast.makeText(context, "已升级《${dl.title}》为 ${targetUpgradeQuality.label}", Toast.LENGTH_SHORT).show()
+                                            onDownloadsChanged()
+                                        } else {
+                                            Toast.makeText(context, res.exceptionOrNull()?.message ?: "升级下载失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.HighQuality,
+                                "按当前音质重新下载",
+                                Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
                     }
                     if (LocalIsPhone.current) {
                         Box(

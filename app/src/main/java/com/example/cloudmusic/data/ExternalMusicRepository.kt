@@ -442,6 +442,9 @@ class ExternalMusicRepository {
         return parseVkeysNetEaseSearchJson(raw)
     }
 
+    internal suspend fun resolveDolbyNetEaseFallback(songId: Long): ResolvedExternalAudio? =
+        resolveVkeysNetEaseStreamAudio(songId.toString(), NetEaseQuality.DOLBY, dolbyOnly = true)
+
     private suspend fun resolveVkeysNetEaseStreamAudio(
         id: String,
         quality: NetEaseQuality,

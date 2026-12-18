@@ -293,9 +293,9 @@ internal object PlaybackHandoffManager {
         val ctx = appContextRef
         if (ctx != null) {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val hasWifiNet = cm?.allNetworks?.any { net ->
-                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            } == true
+            val activeNet = cm?.activeNetwork
+            val hasWifiNet = activeNet != null &&
+                cm.getNetworkCapabilities(activeNet)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             if (hasWifiNet) return true
         }
         return runCatching {

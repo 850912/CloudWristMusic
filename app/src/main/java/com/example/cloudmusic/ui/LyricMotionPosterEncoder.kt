@@ -1023,7 +1023,7 @@ internal object LyricMotionPosterEncoder {
                 }
             }
 
-            val swCanvas = Canvas(frameBitmap!!)
+            val swCanvas = Canvas(frameBitmap)
             val blitPaint = Paint(Paint.DITHER_FLAG)
             for (frame in 0 until totalFrames) {
                 val songMs = window.startMs + (frame * 1000L) / FPS

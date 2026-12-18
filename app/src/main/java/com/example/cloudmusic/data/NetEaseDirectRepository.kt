@@ -1528,7 +1528,7 @@ class NetEaseDirectRepository(context: Context) {
             val l = level.lowercase()
             val e = encodeType.lowercase()
             val u = url.lowercase()
-            return l == "dolby" || l.contains("atmos") ||
+            return l == "dolby" || l == "sky" || l.contains("atmos") ||
                 e.contains("eac3") || e.contains("ec-3") || e.contains("ec3") ||
                 e.contains("dolby") || e.contains("joc") || e.contains("ac4") || e.contains("ac-4") ||
                 u.contains("dolby") || u.contains("eac3")
@@ -1849,18 +1849,29 @@ class NetEaseDirectRepository(context: Context) {
             if (now < expiresAt) return@withContext cachedAudio
             resolvedUrlCache.remove(cacheKey)
         }
-        val levels = buildList {
-            add(targetQuality.level)
-            if (targetQuality == NetEaseQuality.DOLBY) add(NetEaseQuality.LOSSLESS.level)
-            if (targetQuality != NetEaseQuality.EXHIGH) add(NetEaseQuality.EXHIGH.level)
-            if (targetQuality != NetEaseQuality.STANDARD) add(NetEaseQuality.STANDARD.level)
+        val attempts = buildList {
+            if (targetQuality == NetEaseQuality.DOLBY) {
+                add(Triple("dolby", "mp4", "c51"))
+                add(Triple("dolby", "aac", "c51"))
+                add(Triple("sky", "mp4", "c51"))
+                add(Triple(NetEaseQuality.LOSSLESS.level, "flac", ""))
+            } else {
+                add(Triple(targetQuality.level, if (targetQuality == NetEaseQuality.LOSSLESS) "flac" else "aac", ""))
+            }
+            if (targetQuality != NetEaseQuality.EXHIGH) add(Triple(NetEaseQuality.EXHIGH.level, "aac", ""))
+            if (targetQuality != NetEaseQuality.STANDARD) add(Triple(NetEaseQuality.STANDARD.level, "aac", ""))
         }
-        for (level in levels) {
+        var bestFallback: ResolvedTrackAudio? = null
+        for ((level, enc, immerse) in attempts) {
             val payload = JSONObject()
                 .put("ids", "[$songId]")
                 .put("level", level)
-                .put("encodeType", if (level == NetEaseQuality.DOLBY.level) "mp4" else "aac")
-            val response = if (level == NetEaseQuality.DOLBY.level) {
+                .put("encodeType", enc)
+            if (immerse.isNotBlank()) {
+                payload.put("immerseType", immerse)
+            }
+            val isSpatialAttempt = level == "dolby" || level == "sky"
+            val response = if (isSpatialAttempt) {
                 postEapi(
                     apiPath = "/api/song/enhance/player/url/v1",
                     payload = payload,
@@ -1881,15 +1892,27 @@ class NetEaseDirectRepository(context: Context) {
             val finalUrl = if (rawUrl.startsWith("http://")) "https://${rawUrl.removePrefix("http://")}" else rawUrl
             val actualLevel = item.optString("level").ifBlank { level }
             val actualEncode = item.optString("encodeType").ifBlank { item.optString("type") }
+            val dolbyMatched = isDolbyAudio(actualLevel, actualEncode, finalUrl)
             val resolved = ResolvedTrackAudio(
                 url = finalUrl,
                 level = actualLevel,
                 encodeType = actualEncode,
-                isDolbyAtmos = isDolbyAudio(actualLevel, actualEncode, finalUrl),
+                isDolbyAtmos = dolbyMatched,
             )
+            // If user specifically requested Dolby but NetEase downgraded this attempt to lossless/exhigh,
+            // keep it as fallback and continue trying remaining Dolby/spatial candidates first.
+            if (targetQuality == NetEaseQuality.DOLBY && isSpatialAttempt && !dolbyMatched) {
+                if (bestFallback == null) bestFallback = resolved
+                continue
+            }
             pruneResolvedUrlCache(now)
             resolvedUrlCache[cacheKey] = resolved to (now + 10 * 60_000L)
             return@withContext resolved
+        }
+        bestFallback?.let { fb ->
+            pruneResolvedUrlCache(now)
+            resolvedUrlCache[cacheKey] = fb to (now + 5 * 60_000L)
+            return@withContext fb
         }
         null
     }

@@ -209,6 +209,7 @@ internal object PlaybackExtrasHost {
     }
 }
 
+@Suppress("DEPRECATION")
 internal class AudioEffectsManager(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("audio_effects", Context.MODE_PRIVATE)
     private var equalizer: Equalizer? = null
@@ -484,6 +485,7 @@ internal object WidgetStateStore {
             .apply()
         runCatching { CloudMusicWidgetProvider.requestUpdate(app) }
         runCatching { CloudMusicTileService.requestTileUpdate(app) }
+        runCatching { com.cloudwrist.music.widget.CloudMusicQsTileService.requestListeningState(app) }
     }
 
     fun saveCoverAndNotify(context: Context, cover: Bitmap?) {

@@ -15,6 +15,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -689,7 +690,7 @@ internal fun NetEaseCommentsPage(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                Icons.Rounded.Send,
+                                Icons.AutoMirrored.Rounded.Send,
                                 "发表评论",
                                 Modifier.size(18.dp),
                                 tint = if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -756,7 +757,7 @@ internal fun NetEaseCommentsPage(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Send,
+                                        Icons.AutoMirrored.Rounded.Send,
                                         "发送",
                                         Modifier.size(16.dp),
                                         tint = if (draftComment.isNotBlank() && !postingComment) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,

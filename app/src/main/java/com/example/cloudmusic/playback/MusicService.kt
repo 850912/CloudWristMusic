@@ -1,7 +1,14 @@
 package com.cloudwrist.music.playback
 
 import android.app.PendingIntent
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.wear.ongoing.OngoingActivity
+import androidx.wear.ongoing.Status
 import android.net.Uri
 import android.os.SystemClock
 import androidx.annotation.OptIn
@@ -54,6 +61,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -488,6 +496,10 @@ class MusicService : MediaSessionService() {
                 scrobbleTracker.onIsPlayingChanged(isPlaying)
                 appStatsTracker.onIsPlayingChanged(isPlaying)
                 publishWidgetSnapshot(player)
+                updateWearOngoingActivity(
+                    isPlaying = isPlaying,
+                    title = player.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
+                )
                 if (isPlaying) {
                     startCrossfadeMonitorIfNeeded(player)
                     if (audioEffects.smoothFade && sleepTimerJob?.isActive != true && crossfadeRampJob?.isActive != true) {
@@ -747,6 +759,60 @@ class MusicService : MediaSessionService() {
             }
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun updateWearOngoingActivity(isPlaying: Boolean, title: String) {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)) return
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val notifId = 41088
+            if (!isPlaying) {
+                nm.cancel(notifId)
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val channelId = "wear_ongoing_playback"
+            if (nm.getNotificationChannel(channelId) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(channelId, "手表正在播放", NotificationManager.IMPORTANCE_LOW).apply {
+                        setShowBadge(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                    },
+                )
+            }
+            val launchIntent = Intent(this, com.cloudwrist.music.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val touchPi = PendingIntent.getActivity(
+                this,
+                notifId,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val statusText = if (title.isNotBlank()) "正在播放 $title" else "云腕音乐正在播放"
+            val builder = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(com.cloudwrist.music.R.mipmap.ic_launcher_round)
+                .setContentTitle("云腕音乐")
+                .setContentText(statusText)
+                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setContentIntent(touchPi)
+            val ongoingStatus = Status.Builder().addTemplate(statusText).build()
+            OngoingActivity.Builder(applicationContext, notifId, builder)
+                .setStaticIcon(com.cloudwrist.music.R.mipmap.ic_launcher_round)
+                .setTouchIntent(touchPi)
+                .setStatus(ongoingStatus)
+                .build()
+                .apply(applicationContext)
+            nm.notify(notifId, builder.build())
+        }
     }
 
     private fun publishWidgetSnapshot(player: ExoPlayer) {
@@ -1177,25 +1243,47 @@ class MusicService : MediaSessionService() {
                 )
                 Uri.fromFile(localFile)
             } else {
-                val resolved = netEaseRepository.resolveTrackAudio(
+                val requestedQuality = explicitQuality ?: netEaseRepository.quality.value
+                val resolvedDirect = netEaseRepository.resolveTrackAudio(
                     songId = track.id,
-                    preferred = explicitQuality ?: netEaseRepository.quality.value,
+                    preferred = requestedQuality,
                     ignoreCellularDowngrade = explicitQuality != null,
                 )
-                if (resolved == null || resolved.url.isBlank()) {
-                    NetEasePlaybackHost.updateLoading(null)
-                    NetEasePlaybackHost.updateError("「${track.title}」暂无可用音源（需 VIP 或受版权限制）")
-                    return@launch
+                val vkeysDolby = if (
+                    requestedQuality == NetEaseQuality.DOLBY &&
+                    (resolvedDirect == null || !resolvedDirect.isDolbyAtmos)
+                ) {
+                    runCatching { externalRepository.resolveDolbyNetEaseFallback(track.id) }
+                        .getOrNull()
+                        ?.takeIf { it.isDolbyAtmos && it.url.isNotBlank() }
+                } else null
+
+                if (vkeysDolby != null) {
+                    NetEasePlaybackHost.updateAudioBadge(AudioQualityBadge.DOLBY_ATMOS)
+                    Uri.parse(vkeysDolby.url)
+                } else {
+                    if (resolvedDirect == null || resolvedDirect.url.isBlank()) {
+                        NetEasePlaybackHost.updateLoading(null)
+                        NetEasePlaybackHost.updateError("「${track.title}」暂无可用音源（需 VIP 或受版权限制）")
+                        return@launch
+                    }
+                    if (explicitQuality == NetEaseQuality.DOLBY && !resolvedDirect.isDolbyAtmos) {
+                        android.widget.Toast.makeText(
+                            applicationContext,
+                            "当前账号暂无法获取该曲目杜比全景声（需黑胶 SVIP），已自动回退至可用最高音质",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    NetEasePlaybackHost.updateAudioBadge(
+                        when {
+                            resolvedDirect.isDolbyAtmos -> AudioQualityBadge.DOLBY_ATMOS
+                            resolvedDirect.level.equals("lossless", true) || resolvedDirect.level.equals("hires", true) -> AudioQualityBadge.LOSSLESS
+                            resolvedDirect.level.equals("exhigh", true) -> AudioQualityBadge.EXHIGH
+                            else -> AudioQualityBadge.STANDARD
+                        },
+                    )
+                    Uri.parse(resolvedDirect.url)
                 }
-                NetEasePlaybackHost.updateAudioBadge(
-                    when {
-                        resolved.isDolbyAtmos -> AudioQualityBadge.DOLBY_ATMOS
-                        resolved.level.equals("lossless", true) || resolved.level.equals("hires", true) -> AudioQualityBadge.LOSSLESS
-                        resolved.level.equals("exhigh", true) -> AudioQualityBadge.EXHIGH
-                        else -> AudioQualityBadge.STANDARD
-                    },
-                )
-                Uri.parse(resolved.url)
             }
             val metaExtras = android.os.Bundle().apply {
                 putLong("cloud_id", track.id)
@@ -1524,6 +1612,7 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        updateWearOngoingActivity(isPlaying = false, title = "")
         exoPlayer?.let { p -> runCatching { publishWidgetSnapshot(p) } }
         saveQueueSnapshot()
         btReceiver?.let { runCatching { unregisterReceiver(it) } }
