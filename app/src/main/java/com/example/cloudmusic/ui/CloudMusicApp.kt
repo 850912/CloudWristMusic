@@ -793,12 +793,17 @@ fun CloudMusicApp(
             } else {
                 BackdropSurface.LIST
             }
+            var activeDestinationCount by remember { mutableIntStateOf(0) }
             @Composable
             fun DestinationScreen(
                 surface: BackdropSurface = BackdropSurface.LIST,
                 showPhoneBack: Boolean = currentRoute != "home",
                 content: @Composable BoxScope.() -> Unit,
             ) {
+                DisposableEffect(Unit) {
+                    activeDestinationCount++
+                    onDispose { activeDestinationCount = (activeDestinationCount - 1).coerceAtLeast(0) }
+                }
                 val backAction: (() -> Unit)? = if (isPhone && showPhoneBack) {
                     { navController.popBackStack() }
                 } else {
@@ -818,10 +823,12 @@ fun CloudMusicApp(
             }
 
             // Transition-only underlay live Backdrop behind SwipeDismissableNavHost:
-            // - At rest: 0 double shader (only the active opaque DestinationScreen draws Backdrop, so previous
-            //   pages NEVER ghost/linger through incoming pages!).
-            // - On frame 0 of navigation/swipe/overlay: seamlessly fills the container behind SwipeDismissableNavHost
-            //   with the exact same live AGSL/Blur Backdrop (zero unrendered dark borders during transitions!).
+            // - At rest: activeDestinationCount == 1 -> 0 double shader (only the active opaque DestinationScreen
+            //   draws Backdrop, so previous pages NEVER ghost/linger through incoming pages!).
+            // - On frame 0 of predictive back gesture (PredictiveBackNavHost mounts previousEntry at progress=0f),
+            //   in-app navigation, Wear swipe-to-dismiss drag, or overlay: activeDestinationCount > 1 / swipeDragging
+            //   flips immediately so the container behind SwipeDismissableNavHost renders the live AGSL/Blur Backdrop
+            //   with zero unrendered edges on both system back gestures and in-app back buttons!
             val overlayOpen = playerOverlay != PlayerOverlay.NONE
             var lastSettledRoute by remember { mutableStateOf(currentRoute) }
             val routeChanging = currentRoute != lastSettledRoute
@@ -831,8 +838,16 @@ fun CloudMusicApp(
                     lastSettledRoute = currentRoute
                 }
             }
-            val showUnderlayBackdrop = routeChanging ||
+            val swipeDragging by remember(swipeDismissState) {
+                derivedStateOf {
+                    val off = swipeDismissState.offset
+                    !off.isNaN() && off > 0.5f
+                }
+            }
+            val showUnderlayBackdrop = activeDestinationCount > 1 ||
+                routeChanging ||
                 overlayOpen ||
+                swipeDragging ||
                 swipeDismissState.isAnimationRunning ||
                 swipeDismissState.currentValue != SwipeToDismissValue.Default ||
                 swipeDismissState.targetValue != SwipeToDismissValue.Default
