@@ -284,23 +284,62 @@ internal class AudioEffectsManager(context: Context) {
         EqPreset.valueOf(prefs.getString("eq_preset", EqPreset.OFF.name) ?: EqPreset.OFF.name)
     }.getOrDefault(EqPreset.OFF)
 
+    private var dolbyBypassActive: Boolean = false
+    private var lastKnownSessionId: Int = 0
+
+    fun setDolbyBypass(bypass: Boolean) {
+        if (dolbyBypassActive == bypass) return
+        dolbyBypassActive = bypass
+        if (bypass) {
+            // Detach ALL session-level stereo AudioEffects so Android Spatializer & Samsung Dolby DAP
+            // process the native E-AC-3 JOC / AC-4 multichannel stream without downmix clipping or muddiness.
+            val savedSession = boundSessionId.takeIf { it > 0 } ?: lastKnownSessionId
+            releaseEffects()
+            lastKnownSessionId = savedSession
+        } else {
+            val restoreSession = lastKnownSessionId
+            if (restoreSession > 0) {
+                bindSession(restoreSession)
+            }
+        }
+    }
+
     fun bindSession(audioSessionId: Int) {
-        if (audioSessionId <= 0 || audioSessionId == boundSessionId) return
+        if (audioSessionId <= 0) return
+        lastKnownSessionId = audioSessionId
+        if (dolbyBypassActive) {
+            releaseEffects()
+            lastKnownSessionId = audioSessionId
+            return
+        }
+        if (audioSessionId == boundSessionId) {
+            applyPresetInternal(currentPreset)
+            return
+        }
         releaseEffects()
         boundSessionId = audioSessionId
-        runCatching {
-            equalizer = Equalizer(0, audioSessionId)
-        }
-        runCatching {
-            bassBoost = BassBoost(0, audioSessionId)
-        }
-        runCatching {
-            loudnessEnhancer = LoudnessEnhancer(audioSessionId)
-        }
-        runCatching {
-            virtualizer = Virtualizer(0, audioSessionId)
-        }
+        lastKnownSessionId = audioSessionId
         applyPresetInternal(currentPreset)
+    }
+
+    private fun ensureEqualizer(): Equalizer? {
+        if (dolbyBypassActive || boundSessionId <= 0) return null
+        return equalizer ?: runCatching { Equalizer(0, boundSessionId) }.getOrNull()?.also { equalizer = it }
+    }
+
+    private fun ensureBassBoost(): BassBoost? {
+        if (dolbyBypassActive || boundSessionId <= 0) return null
+        return bassBoost ?: runCatching { BassBoost(0, boundSessionId) }.getOrNull()?.also { bassBoost = it }
+    }
+
+    private fun ensureLoudnessEnhancer(): LoudnessEnhancer? {
+        if (dolbyBypassActive || boundSessionId <= 0) return null
+        return loudnessEnhancer ?: runCatching { LoudnessEnhancer(boundSessionId) }.getOrNull()?.also { loudnessEnhancer = it }
+    }
+
+    private fun ensureVirtualizer(): Virtualizer? {
+        if (dolbyBypassActive || boundSessionId <= 0) return null
+        return virtualizer ?: runCatching { Virtualizer(0, boundSessionId) }.getOrNull()?.also { virtualizer = it }
     }
 
     fun setPreset(preset: EqPreset) {
@@ -326,11 +365,14 @@ internal class AudioEffectsManager(context: Context) {
     }
 
     private fun applyPresetInternal(preset: EqPreset) {
+        if (dolbyBypassActive) return
         runCatching {
-            val eq = equalizer ?: return@runCatching
             if (preset == EqPreset.OFF) {
-                eq.enabled = false
+                equalizer?.enabled = false
+                equalizer?.release()
+                equalizer = null
             } else {
+                val eq = ensureEqualizer() ?: return@runCatching
                 eq.enabled = true
                 val bands = eq.numberOfBands.toInt().coerceAtLeast(1)
                 val range = eq.bandLevelRange
@@ -346,10 +388,12 @@ internal class AudioEffectsManager(context: Context) {
             }
         }
         runCatching {
-            val bb = bassBoost ?: return@runCatching
             if (preset == EqPreset.OFF || preset.bassStrength <= 0) {
-                bb.enabled = false
+                bassBoost?.enabled = false
+                bassBoost?.release()
+                bassBoost = null
             } else {
+                val bb = ensureBassBoost() ?: return@runCatching
                 bb.enabled = true
                 if (bb.strengthSupported) {
                     bb.setStrength(preset.bassStrength.coerceIn(0, 1000))
@@ -361,28 +405,34 @@ internal class AudioEffectsManager(context: Context) {
     }
 
     private fun applyLoudnessInternal() {
+        if (dolbyBypassActive) return
         runCatching {
-            val le = loudnessEnhancer ?: return@runCatching
             if (loudnessNorm) {
-                // Gentle +2.2 dB dynamic loudness normalization without clipping
-                le.setTargetGain(220)
+                val le = ensureLoudnessEnhancer() ?: return@runCatching
+                // Gentle +1.8 dB dynamic loudness normalization with clean headroom
+                le.setTargetGain(180)
                 le.enabled = true
             } else {
-                le.enabled = false
+                loudnessEnhancer?.enabled = false
+                loudnessEnhancer?.release()
+                loudnessEnhancer = null
             }
         }
     }
 
     private fun applySpatialAudioInternal() {
+        if (dolbyBypassActive) return
         runCatching {
-            val v = virtualizer ?: return@runCatching
             if (spatialAudio) {
+                val v = ensureVirtualizer() ?: return@runCatching
                 if (v.strengthSupported) {
-                    v.setStrength(750.toShort())
+                    v.setStrength(650.toShort())
                 }
                 v.enabled = true
             } else {
-                v.enabled = false
+                virtualizer?.enabled = false
+                virtualizer?.release()
+                virtualizer = null
             }
         }
     }

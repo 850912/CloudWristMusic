@@ -27,6 +27,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.CommandButton
@@ -438,8 +440,16 @@ class MusicService : MediaSessionService() {
         )
         restoreQueueSnapshotIfNeeded()
         registerBtAutoResumeReceiver()
-        val renderersFactory = DefaultRenderersFactory(this)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(true)
+                .setEnableAudioTrackPlaybackParams(true)
+                .build()
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         val trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setConstrainAudioChannelCountToDeviceCapabilities(false)
@@ -453,6 +463,7 @@ class MusicService : MediaSessionService() {
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
                     .build(),
                 true,
             )
@@ -483,6 +494,8 @@ class MusicService : MediaSessionService() {
                         }
                     }
                 }
+                val isDolbyTrack = detected == AudioQualityBadge.DOLBY_ATMOS
+                audioEffects.setDolbyBypass(isDolbyTrack)
                 if (detected == AudioQualityBadge.DOLBY_ATMOS || detected == AudioQualityBadge.LOSSLESS) {
                     NetEasePlaybackHost.updateAudioBadge(detected)
                 }
@@ -1259,6 +1272,7 @@ class MusicService : MediaSessionService() {
                 } else null
 
                 if (vkeysDolby != null) {
+                    audioEffects.setDolbyBypass(true)
                     NetEasePlaybackHost.updateAudioBadge(AudioQualityBadge.DOLBY_ATMOS)
                     Uri.parse(vkeysDolby.url)
                 } else {

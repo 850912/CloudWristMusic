@@ -3263,47 +3263,96 @@ private fun PhoneSeekBar(
 
 @Composable
 private fun AppleMusicDolbyAtmosBadge(onClick: (() -> Unit)? = null) {
+    val tint = Color.White.copy(alpha = 0.92f)
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.White.copy(alpha = 0.10f))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else Modifier,
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        // Authentic Dolby Double-D geometric vector mark
-        Canvas(modifier = Modifier.size(width = 14.dp, height = 10.dp)) {
+        // Official Dolby Double-D geometric mark (borderless, true semicircular arcs)
+        Canvas(modifier = Modifier.size(width = 16.dp, height = 10.5.dp)) {
             val w = size.width
             val h = size.height
-            val gap = w * 0.08f
-            val halfW = (w - gap) / 2f
             val r = h / 2f
-            val c = Color.White.copy(alpha = 0.88f)
+            val centerGap = (w * 0.085f).coerceAtLeast(1f)
+            val halfW = (w - centerGap) / 2f
+            val stemW = (halfW - r).coerceAtLeast(0.6f)
             val leftPath = androidx.compose.ui.graphics.Path().apply {
                 moveTo(0f, 0f)
-                lineTo(halfW - r * 0.45f, 0f)
-                cubicTo(halfW + r * 0.15f, 0f, halfW + r * 0.15f, h, halfW - r * 0.45f, h)
+                lineTo(stemW, 0f)
+                arcTo(
+                    rect = androidx.compose.ui.geometry.Rect(
+                        left = stemW - r,
+                        top = 0f,
+                        right = stemW + r,
+                        bottom = h,
+                    ),
+                    startAngleDegrees = -90f,
+                    sweepAngleDegrees = 180f,
+                    forceMoveTo = false,
+                )
                 lineTo(0f, h)
                 close()
             }
-            val rightStart = halfW + gap
+            val rightInnerX = w - stemW
             val rightPath = androidx.compose.ui.graphics.Path().apply {
                 moveTo(w, 0f)
-                lineTo(rightStart + r * 0.45f, 0f)
-                cubicTo(rightStart - r * 0.15f, 0f, rightStart - r * 0.15f, h, rightStart + r * 0.45f, h)
+                lineTo(rightInnerX, 0f)
+                arcTo(
+                    rect = androidx.compose.ui.geometry.Rect(
+                        left = rightInnerX - r,
+                        top = 0f,
+                        right = rightInnerX + r,
+                        bottom = h,
+                    ),
+                    startAngleDegrees = -90f,
+                    sweepAngleDegrees = -180f,
+                    forceMoveTo = false,
+                )
                 lineTo(w, h)
                 close()
             }
-            drawPath(leftPath, color = c)
-            drawPath(rightPath, color = c)
+            drawPath(leftPath, color = tint)
+            drawPath(rightPath, color = tint)
         }
         Text(
-            text = "Dolby Atmos",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.2.sp,
-            color = Color.White.copy(alpha = 0.88f),
+            text = androidx.compose.ui.text.buildAnnotatedString {
+                pushStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.25.sp,
+                    ),
+                )
+                append("Dolby ")
+                pop()
+                pushStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.2.sp,
+                    ),
+                )
+                append("Atmos")
+                pop()
+            },
+            fontSize = 11.sp,
+            color = tint,
+            style = androidx.compose.ui.text.TextStyle(
+                shadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black.copy(alpha = 0.32f),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 3f,
+                ),
+            ),
             maxLines = 1,
         )
     }
