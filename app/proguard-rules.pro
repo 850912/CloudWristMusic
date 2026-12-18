@@ -42,3 +42,6 @@
     public static void checkParameterIsNotNull(java.lang.Object, java.lang.String);
     public static void checkNotNullParameter(java.lang.Object, java.lang.String);
 }
+
+# Keep Jellyfin Media3 FFmpeg decoder classes (loaded via reflection by DefaultRenderersFactory & JNI)
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
