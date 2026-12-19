@@ -888,6 +888,56 @@ internal fun NetEaseDirectRootPage(
                         onClick = onOpenDaily,
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    var fmLoading by remember { mutableStateOf(false) }
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.Radio,
+                        label = if (fmLoading) "加载中…" else "私人漫游",
+                        active = fmLoading,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (!fmLoading) {
+                                fmLoading = true
+                                scope.launch {
+                                    val fm = runCatching { repository.fetchPersonalFmBatch(targetCount = 12) }.getOrDefault(emptyList())
+                                    fmLoading = false
+                                    if (fm.isNotEmpty()) {
+                                        NetEasePlaybackHost.play(fm.first(), fm, personalFmMode = true)
+                                    } else {
+                                        Toast.makeText(context, "暂无私人漫游曲目", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    var jjLoading by remember { mutableStateOf(false) }
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.MusicNote,
+                        label = if (jjLoading) "加载中…" else "林俊杰",
+                        active = jjLoading,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (!jjLoading) {
+                                jjLoading = true
+                                scope.launch {
+                                    val jjTracks = runCatching {
+                                        repository.fetchArtistTopTracks(artistId = 3684L, artistName = "林俊杰", shuffle = true)
+                                    }.getOrDefault(emptyList())
+                                    jjLoading = false
+                                    if (jjTracks.isNotEmpty()) {
+                                        NetEasePlaybackHost.play(jjTracks.first(), jjTracks)
+                                        Toast.makeText(context, "开始播放林俊杰 · 共 ${jjTracks.size} 首", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "林俊杰歌曲加载失败，请重试", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
                 NetEaseQuickPill(
                     icon = if (showMoreTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     label = if (showMoreTools) "收起功能" else "更多功能",
@@ -910,27 +960,6 @@ internal fun NetEaseDirectRootPage(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            var fmLoading by remember { mutableStateOf(false) }
-                            NetEaseQuickPill(
-                                icon = Icons.Rounded.Radio,
-                                label = if (fmLoading) "加载中…" else "私人漫游",
-                                active = fmLoading,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (!fmLoading) {
-                                        fmLoading = true
-                                        scope.launch {
-                                            val fm = runCatching { repository.fetchPersonalFmTracks() }.getOrDefault(emptyList())
-                                            fmLoading = false
-                                            if (fm.isNotEmpty()) {
-                                                NetEasePlaybackHost.play(fm.first(), fm)
-                                            } else {
-                                                Toast.makeText(context, "暂无私人漫游曲目", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                },
-                            )
                             NetEaseQuickPill(
                                 icon = Icons.Rounded.Leaderboard,
                                 label = "音乐榜",
@@ -938,11 +967,6 @@ internal fun NetEaseDirectRootPage(
                                 modifier = Modifier.weight(1f),
                                 onClick = onOpenToplists,
                             )
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
                             NetEaseQuickPill(
                                 icon = Icons.Rounded.Person,
                                 label = "个人主页",
@@ -950,14 +974,14 @@ internal fun NetEaseDirectRootPage(
                                 modifier = Modifier.weight(1f),
                                 onClick = onOpenProfile,
                             )
-                            NetEaseQuickPill(
-                                icon = Icons.Rounded.DownloadDone,
-                                label = "离线缓存",
-                                active = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = onOpenDownloads,
-                            )
                         }
+                        NetEaseQuickPill(
+                            icon = Icons.Rounded.DownloadDone,
+                            label = "离线缓存",
+                            active = false,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onOpenDownloads,
+                        )
                     }
                 }
             }
@@ -1665,7 +1689,8 @@ internal fun NetEaseHeartbeatPage(
             loading = true
             errorMessage = null
             try {
-                val batch = repository.fetchHeartbeatTracks(seedSongId = seedId)
+                val prevIds = if (seedId == null) tracks.mapTo(HashSet()) { it.id } else emptySet()
+                val batch = repository.fetchHeartbeatTracks(seedSongId = seedId, excludeIds = prevIds)
                 tracks = batch.tracks
                 sourceLabel = batch.sourceLabel
                 if (tracks.isEmpty()) {

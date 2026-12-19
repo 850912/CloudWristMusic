@@ -32,6 +32,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -62,6 +63,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.pager.HorizontalPager as FoundationHorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults as FoundationPagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState as rememberFoundationPagerState
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -2392,19 +2395,14 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
                         selected: Boolean = false, enabled: Boolean = true,
                         mediaAction: Boolean = false) {
     val size = if (primary) 56.dp else 48.dp
-    val iconFade = motionDuration(LocalUiCustomization.current.fadeDuration)
     val haptics = rememberWatchHaptics()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val customization = LocalUiCustomization.current
-    val activePress = pressed && enabled && !LocalReducedMotion.current && customization.animationsEnabled
-    val pressSpring = if (LocalReducedMotion.current) snap<Float>() else spring(dampingRatio = 0.52f, stiffness = 580f)
-    val scale = animateFloatAsState(if (activePress) 0.87f else 1f, pressSpring, label = "icon-press")
-    val rotation = animateFloatAsState(if (!activePress) 0f else when (icon) {
-        Icons.Rounded.SkipPrevious -> -10f
-        Icons.Rounded.SkipNext -> 10f
-        else -> 0f
-    }, pressSpring, label = "skip-press")
+    val reduced = LocalReducedMotion.current
+    val activePress = pressed && enabled && !reduced && customization.animationsEnabled
+    val pressSpec: FiniteAnimationSpec<Float> = if (reduced) snap() else tween(95, easing = FastOutSlowInEasing)
+    val scale = animateFloatAsState(if (activePress) 0.89f else 1f, pressSpec, label = "icon-press")
     val colors = if (mediaAction) IconButtonDefaults.filledIconButtonColors(
         containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary
     ) else if (primary || selected) IconButtonDefaults.filledIconButtonColors(
@@ -2419,17 +2417,22 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
             onClick()
         },
         enabled = enabled,
-        modifier = Modifier.size(size).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+        modifier = Modifier.size(size).graphicsLayer {
+            val s = scale.value
+            scaleX = s
+            scaleY = s
+        },
         interactionSource = interaction,
-        shapes = IconButtonDefaults.animatedShapes(),
         colors = colors,
         border = null,
     ) {
-        AnimatedContent(icon, transitionSpec = { fadeIn(tween(iconFade)) togetherWith fadeOut(tween(iconFade)) }, label = "icon") {
-            Icon(it, label, Modifier.size(if (primary) 30.dp else 23.dp).graphicsLayer { rotationZ = rotation.value },
-                tint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
-                    else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White)
-        }
+        Icon(
+            icon,
+            label,
+            Modifier.size(if (primary) 30.dp else 23.dp),
+            tint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
+                else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+        )
     }
 }
 
@@ -2494,10 +2497,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         )
         return
     }
-    val cornerSpring = if (reduced) snap<androidx.compose.ui.unit.Dp>() else spring(dampingRatio = 0.58f, stiffness = 520f)
-    val corner by animateDpAsState(if (songRow) { if (activePress || tapFlash) SongPressedCorner else SongCorner }
-        else { if (activePress || tapFlash) OptionPressedCorner else OptionCorner },
-        cornerSpring, label = "surface-shape")
+    val fixedCorner = if (songRow) SongCorner else OptionCorner
     FilledTonalButton(
         onClick = {
             haptics.tap()
@@ -2514,7 +2514,7 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                 scaleY = s
             }
             .semantics { this.selected = selected },
-        shape = RoundedCornerShape(corner),
+        shape = RoundedCornerShape(fixedCorner),
         interactionSource = interaction,
         transformation = transformation,
         colors = ButtonDefaults.filledTonalButtonColors(containerColor = fillState.value, contentColor = Foreground),
@@ -2803,9 +2803,9 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
         val optInteraction = remember { MutableInteractionSource() }
         val volPressed by volInteraction.collectIsPressedAsState()
         val optPressed by optInteraction.collectIsPressedAsState()
-        val widthSpring = if (reduced) snap<Float>() else MaterialTheme.motionScheme.fastSpatialSpec<Float>()
-        val volWeight by animateFloatAsState(if (volPressed && !reduced) 1.28f else 1f, widthSpring, label = "vol-w")
-        val optWeight by animateFloatAsState(if (optPressed && !reduced) 1.28f else 1f, widthSpring, label = "opt-w")
+        val btnScaleSpec: FiniteAnimationSpec<Float> = if (reduced) snap() else tween(95, easing = FastOutSlowInEasing)
+        val volScale = animateFloatAsState(if (volPressed && !reduced) 0.91f else 1f, btnScaleSpec, label = "vol-s")
+        val optScale = animateFloatAsState(if (optPressed && !reduced) 0.91f else 1f, btnScaleSpec, label = "opt-s")
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -2817,9 +2817,12 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
         ) {
             FilledIconButton(
                 onClick = openVolume,
-                modifier = Modifier.weight(volWeight).height(46.dp),
+                modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
+                    val s = volScale.value
+                    scaleX = s
+                    scaleY = s
+                },
                 interactionSource = volInteraction,
-                shapes = IconButtonDefaults.animatedShapes(),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -2829,9 +2832,12 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
             }
             FilledIconButton(
                 onClick = openOptions,
-                modifier = Modifier.weight(optWeight).height(46.dp),
+                modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
+                    val s = optScale.value
+                    scaleX = s
+                    scaleY = s
+                },
                 interactionSource = optInteraction,
-                shapes = IconButtonDefaults.animatedShapes(),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -3606,8 +3612,14 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
         CompositionLocalProvider(LocalPhoneBottomBarInset provides 86.dp) {
             Box(Modifier.fillMaxSize()) {
                 // Full-bleed rectangular FoundationHorizontalPager — zero circular watch mask!
+                val phoneFling = FoundationPagerDefaults.flingBehavior(
+                    state = foundationPager,
+                    pagerSnapDistance = PagerSnapDistance.atMost(1),
+                    snapPositionalThreshold = 0.48f,
+                )
                 FoundationHorizontalPager(
                     state = foundationPager,
+                    flingBehavior = phoneFling,
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (dockBackdrop != null) Modifier.layerBackdrop(dockBackdrop) else Modifier),
@@ -3753,7 +3765,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
     val snapFling = PagerDefaults.snapFlingBehavior(
         state = pagerState,
         maxFlingPages = 1,
-        snapPositionalThreshold = 0.26f,
+        snapPositionalThreshold = 0.48f,
         snapAnimationSpec = if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 420f),
     )
 

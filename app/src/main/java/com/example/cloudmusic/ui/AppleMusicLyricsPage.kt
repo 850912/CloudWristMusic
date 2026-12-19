@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
@@ -503,6 +504,7 @@ internal fun AppleLyricsPage(
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val dragged by state.interactionSource.collectIsDraggedAsState()
+    var userTouching by remember { mutableStateOf(false) }
     var following by remember(trackKey) { mutableStateOf(true) }
     var lastManualBrowseMs by remember { mutableLongStateOf(0L) }
     var viewportHeight by remember { mutableIntStateOf(0) }
@@ -588,7 +590,7 @@ internal fun AppleLyricsPage(
         animationsOff,
         hasIntroGap,
     ) {
-        if (visible && following && lines.isNotEmpty() && viewportHeight > 0) {
+        if (visible && following && !userTouching && lines.isNotEmpty() && viewportHeight > 0) {
             val itemOffset = if (hasIntroGap) 1 else 0
             val listIndex = if (hasIntroGap && scrollActive < 0) 0 else (scrollActive.coerceAtLeast(0) + itemOffset)
             val visibleItem = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIndex }
@@ -674,20 +676,24 @@ internal fun AppleLyricsPage(
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
+            .pointerInput(isPhone) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val anyPressed = event.changes.any { it.pressed }
+                        if (anyPressed != userTouching) {
+                            userTouching = anyPressed
+                        }
+                        if (isPhone && event.type == PointerEventType.Press) {
+                            lastInteractionMs = SystemClock.uptimeMillis()
+                            currentOnImmersiveChange(false)
+                        }
+                    }
+                }
+            }
             .then(
                 if (isPhone) {
                     Modifier
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.changes.any { it.pressed }) {
-                                        lastInteractionMs = SystemClock.uptimeMillis()
-                                        currentOnImmersiveChange(false)
-                                    }
-                                }
-                            }
-                        }
                         .padding(top = stableStatusTopDp)
                         .navigationBarsPadding()
                 } else {
@@ -1370,71 +1376,68 @@ private fun AppleInterludeDotsSlot(
     val reduced = LocalReducedMotion.current
     val visibilityAlpha = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = if (reduced) snap() else tween(360, easing = FastOutSlowInEasing),
+        animationSpec = if (reduced) snap() else tween(320, easing = FastOutSlowInEasing),
         label = "dots-alpha",
     )
     val visibilityScale = animateFloatAsState(
-        targetValue = if (visible) 1f else 0.55f,
-        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 240f),
+        targetValue = if (visible) 1f else 0.65f,
+        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.88f, stiffness = 320f),
         label = "dots-scale",
     )
 
-    val breath = if (animate && visible) {
-        rememberInfiniteTransition(label = "apple-interlude-dots").animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(2_600, easing = LinearEasing), RepeatMode.Restart),
-            label = "apple-dot-breath",
-        )
-    } else remember { mutableFloatStateOf(0f) }
-
     val durationMs = (rangeEndMs - rangeStartMs).coerceAtLeast(1L).toFloat()
-
     val isPhone = LocalIsPhone.current
     val slotH = if (isPhone) 46.dp else 34.dp
-    val dotSize = if (isPhone) 13.5.dp else 8.5.dp
-    val dotHPad = if (isPhone) 7.dp else 4.5.dp
-    Row(
+    val baseRadiusDp = if (isPhone) 6.75.dp else 4.25.dp
+    val dotStepDp = if (isPhone) 27.5.dp else 17.5.dp
+
+    // Pure draw-phase Canvas driven directly by VSync drawClockState — zero per-frame recomposition
+    // and zero offscreen CircleShape clipping layers on both 120Hz Phone and 60Hz Watch.
+    androidx.compose.foundation.Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(slotH)
-            .padding(horizontal = 4.dp)
-            .graphicsLayer {
-                alpha = visibilityAlpha.value
-                scaleX = visibilityScale.value
-                scaleY = visibilityScale.value
-                transformOrigin = TransformOrigin(if (centered) 0.5f else 0f, 0.5f)
-            },
-        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 4.dp),
     ) {
-        if (visible || visibilityAlpha.value > 0.01f) {
-            repeat(3) { index ->
-                Box(
-                    Modifier
-                        .padding(horizontal = dotHPad)
-                        .size(dotSize)
-                        .graphicsLayer {
-                            if (animate) {
-                                val progress = ((clock() - rangeStartMs).toFloat() / durationMs).coerceIn(0f, 1f)
-                                val anticipate = if (progress > 0.86f) {
-                                    val t = ((progress - 0.86f) / 0.14f).coerceIn(0f, 1f)
-                                    sin(t * PI).toFloat() * 0.16f
-                                } else 0f
-                                val segStart = index * 0.30f
-                                val segProgress = ((progress - segStart) / 0.36f).coerceIn(0f, 1f)
-                                val smoothSeg = (0.5f - 0.5f * cos(segProgress * PI)).toFloat()
-                                val wave = (0.5f + 0.5f * sin(breath.value.toDouble() - index * 0.75)).toFloat()
-                                val dotScale = 0.84f + smoothSeg * 0.16f + wave * 0.10f + anticipate
-                                scaleX = dotScale
-                                scaleY = dotScale
-                                alpha = (0.24f + smoothSeg * 0.62f + wave * 0.14f).coerceIn(0.20f, 1.0f)
-                            } else {
-                                alpha = 0.45f
-                            }
-                        }
-                        .clip(CircleShape)
-                        .background(Color.White),
+        val groupAlpha = visibilityAlpha.value
+        if (groupAlpha <= 0.005f) return@Canvas
+        val groupScale = visibilityScale.value
+        val baseRadius = baseRadiusDp.toPx() * groupScale
+        val step = dotStepDp.toPx() * groupScale
+        val cy = size.height * 0.5f
+        val startX = if (centered) {
+            size.width * 0.5f - step
+        } else {
+            baseRadius + 7.dp.toPx()
+        }
+
+        val nowMs = if (animate) clock() else rangeStartMs
+        val progress = if (animate) ((nowMs - rangeStartMs).toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        val breathPhase = (nowMs.toDouble() / 2_600.0) * (2.0 * PI)
+        val anticipate = if (animate && progress > 0.86f) {
+            val t = ((progress - 0.86f) / 0.14f).coerceIn(0f, 1f)
+            sin(t * PI).toFloat() * 0.14f
+        } else 0f
+
+        for (index in 0..2) {
+            val cx = startX + index * step
+            if (animate) {
+                val segStart = index * 0.30f
+                val segProgress = ((progress - segStart) / 0.36f).coerceIn(0f, 1f)
+                val smoothSeg = (0.5f - 0.5f * cos(segProgress * PI)).toFloat()
+                val wave = (0.5f + 0.5f * sin(breathPhase - index * 0.78)).toFloat()
+                val dotScale = 0.84f + smoothSeg * 0.16f + wave * 0.10f + anticipate
+                val dotAlpha = ((0.24f + smoothSeg * 0.62f + wave * 0.14f) * groupAlpha).coerceIn(0f, 1f)
+                drawCircle(
+                    color = Color.White.copy(alpha = dotAlpha),
+                    radius = baseRadius * dotScale,
+                    center = Offset(cx, cy),
+                )
+            } else {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.45f * groupAlpha),
+                    radius = baseRadius,
+                    center = Offset(cx, cy),
                 )
             }
         }
@@ -1591,11 +1594,18 @@ internal fun AppleLyricRow(
             .heightIn(min = if (isBg) 32.dp else 44.dp)
             .then(
                 if (synced) {
-                    Modifier.combinedClickable(
-                        role = Role.Button,
-                        onClick = seek,
-                        onLongClick = onLongPress,
-                    )
+                    if (onLongPress != null) {
+                        Modifier.combinedClickable(
+                            role = Role.Button,
+                            onClick = seek,
+                            onLongClick = onLongPress,
+                        )
+                    } else {
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClick = seek,
+                        )
+                    }
                 } else Modifier
             )
             .padding(

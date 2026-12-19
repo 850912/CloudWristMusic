@@ -148,6 +148,9 @@ class NetEaseDirectRepository(context: Context) {
     private val _likedSongIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedSongIds: StateFlow<Set<Long>> = _likedSongIds.asStateFlow()
     private val recentLikeOverrides = ConcurrentHashMap<Long, Pair<Boolean, Long>>()
+    private val heartbeatHistoryLock = Any()
+    private val recentHeartbeatSeedIds = LinkedHashSet<Long>()
+    private val recentHeartbeatTrackIds = LinkedHashSet<Long>()
 
     val isLoggedIn: Boolean get() = !musicU().isNullOrBlank() && _account.value != null
 
@@ -283,6 +286,10 @@ class NetEaseDirectRepository(context: Context) {
     fun logout() {
         cachedLikedPlaylistId = null
         recentLikeOverrides.clear()
+        synchronized(heartbeatHistoryLock) {
+            recentHeartbeatSeedIds.clear()
+            recentHeartbeatTrackIds.clear()
+        }
         resolvedUrlCache.clear()
         _likedSongIds.value = emptySet()
         prefs.edit()
@@ -780,7 +787,7 @@ class NetEaseDirectRepository(context: Context) {
         }
         val now = System.currentTimeMillis()
         recentLikeOverrides.entries.removeIf { now >= it.value.second }
-        if (ids.isNotEmpty() || resp != null) {
+        if (ids.isNotEmpty() || (resp != null && _likedSongIds.value.isEmpty())) {
             _likedSongIds.value = mergeLikedSongIds(ids.toSet(), recentLikeOverrides, now)
         }
         ids
@@ -805,8 +812,12 @@ class NetEaseDirectRepository(context: Context) {
             .put("trackIds", "[$songId]")
             .put("imme", "true")
         fun isAccepted(resp: WeapiResponse?): Boolean {
-            val code = resp?.json?.optInt("code", -1) ?: -1
-            return code == 200 || (add && code == 502)
+            val json = resp?.json ?: return false
+            val code = json.optInt("code", -1)
+            val bodyCode = json.optJSONObject("body")?.optInt("code", 200) ?: 200
+            val topOk = code == 200 || (add && code == 502)
+            val bodyOk = bodyCode == 200 || (add && bodyCode == 502)
+            return topOk && bodyOk
         }
         val ok = isAccepted(postEapi("/api/playlist/manipulate/tracks", payload, useAuthCookie = true, mobileProfile = true)) ||
             isAccepted(postEapi("/api/playlist/manipulate/tracks", payload, useAuthCookie = true, mobileProfile = false)) ||
@@ -816,40 +827,34 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     /**
-     * Likes or unlikes a song in NetEase Cloud Music by writing directly to the user's
-     * "我喜欢的音乐" playlist (`/api/playlist/manipulate/tracks` with `imme=true`), which
-     * genuinely persists on NetEase's backend (unlike `/api/radio/like` alone, which is the
-     * Private FM endpoint and often silently drops tracks on subsequent server syncs).
+     * Likes or unlikes a song in NetEase Cloud Music by syncing BOTH the official `/api/radio/like`
+     * endpoint (which updates `/api/song/like/get`) AND the user's "我喜欢的音乐" playlist
+     * (`/api/playlist/manipulate/tracks` with `imme=true`), plus a 10-minute local override window
+     * so NetEase's server-side cache lag never reverts the user's red heart.
      */
     suspend fun toggleLikeSong(songId: Long, like: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
         val likedPlaylistId = fetchLikedPlaylistId()
+        val radioPayload = JSONObject()
+            .put("alg", "itembased")
+            .put("trackId", songId)
+            .put("like", like)
+            .put("time", 3)
+        val radioOk = postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = true)
+            ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+            postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = false)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+            postWatchEapi("/api/radio/like", radioPayload, useAuthCookie = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+            postWeapi("/weapi/radio/like", radioPayload, useAuthCookie = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null
         val playlistOk = if (likedPlaylistId != null && likedPlaylistId > 0L) {
             manipulatePlaylistTrack(likedPlaylistId, songId, add = like)
         } else {
             false
         }
-        val radioPayload = JSONObject()
-            .put("alg", "itembased")
-            .put("trackId", songId)
-            .put("like", like)
-            .put("time", 25)
-        val radioOk = if (!playlistOk) {
-            postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = true)
-                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-                postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = false)
-                    ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-                postWeapi("/weapi/radio/like", radioPayload, useAuthCookie = true)
-                    ?.takeIf { it.json.optInt("code", -1) == 200 } != null
-        } else {
-            // Best-effort sync to radio/like cache so /api/song/like/get reflects immediately
-            runCatching {
-                postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = true)
-            }
-            true
-        }
-        if (playlistOk || radioOk) {
-            recentLikeOverrides[songId] = like to (System.currentTimeMillis() + 60_000L)
+        if (radioOk || playlistOk) {
+            recentLikeOverrides[songId] = like to (System.currentTimeMillis() + 600_000L)
             _likedSongIds.value = if (like) _likedSongIds.value + songId else _likedSongIds.value - songId
             true
         } else {
@@ -959,13 +964,101 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     /**
+     * NetEase `/api/v1/radio/get` returns only 3 tracks per request. Fetches multiple rounds
+     * and deduplicates against [excludeIds] so Personal FM immediately starts with a rich queue
+     * and auto-refills cleanly without repeating.
+     */
+    suspend fun fetchPersonalFmBatch(
+        targetCount: Int = 12,
+        excludeIds: Set<Long> = emptySet(),
+    ): List<NetEaseTrack> = withContext(Dispatchers.IO) {
+        val result = ArrayList<NetEaseTrack>(targetCount)
+        val seen = HashSet<Long>(excludeIds)
+        val maxRounds = ((targetCount + 2) / 3).coerceIn(2, 6)
+        for (round in 0 until maxRounds) {
+            coroutineContext.ensureActive()
+            val batch = fetchPersonalFmTracks()
+            if (batch.isEmpty()) break
+            var addedThisRound = 0
+            for (tr in batch) {
+                if (seen.add(tr.id)) {
+                    result.add(tr)
+                    addedThisRound++
+                }
+            }
+            if (result.size >= targetCount) break
+            if (addedThisRound == 0 && round >= 1) break
+        }
+        result
+    }
+
+    /**
+     * Fetches official top/hot songs for a specific artist (e.g. JJ Lin / 林俊杰 artistId = 3684L)
+     * with automatic fallback to NetEase artist-filtered search.
+     */
+    suspend fun fetchArtistTopTracks(
+        artistId: Long,
+        artistName: String,
+        shuffle: Boolean = true,
+    ): List<NetEaseTrack> = withContext(Dispatchers.IO) {
+        val collected = ArrayList<NetEaseTrack>()
+        val seen = HashSet<Long>()
+
+        val topPayload = JSONObject().put("id", artistId)
+        val topResp = postEapi("/api/v1/artist/top/song", topPayload, useAuthCookie = true, mobileProfile = true)
+            ?.takeIf { it.json.optInt("code", -1) == 200 }
+            ?: postWeapi("/weapi/v1/artist/top/song", topPayload)
+                ?.takeIf { it.json.optInt("code", -1) == 200 }
+        topResp?.json?.optJSONArray("songs")?.let(::parseTracks).orEmpty().forEach { tr ->
+            if (seen.add(tr.id)) collected.add(tr)
+        }
+
+        val allPayload = JSONObject()
+            .put("id", artistId)
+            .put("order", "hot")
+            .put("limit", 100)
+            .put("offset", 0)
+        val allResp = postEapi("/api/v1/artist/songs", allPayload, useAuthCookie = true, mobileProfile = true)
+            ?.takeIf { it.json.optInt("code", -1) == 200 }
+            ?: postWeapi("/weapi/v1/artist/songs", allPayload)
+                ?.takeIf { it.json.optInt("code", -1) == 200 }
+        allResp?.json?.optJSONArray("songs")?.let(::parseTracks).orEmpty().forEach { tr ->
+            if (seen.add(tr.id)) collected.add(tr)
+        }
+
+        if (collected.size < 15 && artistName.isNotBlank()) {
+            val searched = searchTracks(artistName, limit = 60, offset = 0)
+            val filtered = searched.filter { tr ->
+                tr.artist.contains(artistName, ignoreCase = true) ||
+                    (artistId == 3684L && tr.artist.contains("JJ Lin", ignoreCase = true))
+            }.ifEmpty { searched }
+            for (tr in filtered) {
+                if (seen.add(tr.id)) collected.add(tr)
+            }
+        }
+
+        if (!shuffle || collected.size <= 2) {
+            collected
+        } else {
+            // Keep one random top-10 classic first for instant recognition, then shuffle the rest
+            val topPoolSize = minOf(10, collected.size)
+            val openerIndex = (0 until topPoolSize).random()
+            val opener = collected[openerIndex]
+            val rest = collected.filterIndexed { idx, _ -> idx != openerIndex }.shuffled()
+            listOf(opener) + rest
+        }
+    }
+
+    /**
      * Fetches personalized Heartbeat Mode (心动模式) recommendations using NetEase's official
-     * `/api/playmode/intelligence/list` (EAPI) and `/weapi/playmode/intelligence/list` (WEAPI).
-     * Falls back to official Personal FM + Daily Recommend if the user has no liked songs yet.
+     * `/api/playmode/intelligence/list` (EAPI) and `/weapi/playmode/intelligence/list` (WEAPI),
+     * rotating across unvisited liked seeds, deduplicating recent recommendations, and mixing
+     * fresh order so refreshing or infinite playback never gets stuck on the same few songs.
      */
     suspend fun fetchHeartbeatTracks(
         seedSongId: Long? = null,
         playlistId: Long? = null,
+        excludeIds: Set<Long> = emptySet(),
     ): NetEaseHeartbeatBatch = withContext(Dispatchers.IO) {
         val uid = _account.value?.uid ?: refreshAccountInternal()?.uid
             ?: return@withContext NetEaseHeartbeatBatch(emptyList(), "请先登录网易云账号", false)
@@ -975,7 +1068,7 @@ class NetEaseDirectRepository(context: Context) {
         if (likedIds.isEmpty() && targetPlaylistId != null) {
             val detail = postWeapi(
                 path = "/weapi/v6/playlist/detail",
-                payload = JSONObject().put("id", targetPlaylistId).put("n", 50).put("s", 0),
+                payload = JSONObject().put("id", targetPlaylistId).put("n", 200).put("s", 0),
             )
             val trackIds = detail?.json?.optJSONObject("playlist")?.optJSONArray("trackIds")
             if (trackIds != null) {
@@ -988,23 +1081,38 @@ class NetEaseDirectRepository(context: Context) {
             }
         }
 
+        val recentSeedsSnapshot: Set<Long>
+        val recentTracksSnapshot: Set<Long>
+        synchronized(heartbeatHistoryLock) {
+            if (likedIds.isNotEmpty() && recentHeartbeatSeedIds.size >= likedIds.size) {
+                recentHeartbeatSeedIds.clear()
+            }
+            recentSeedsSnapshot = recentHeartbeatSeedIds.toSet()
+            recentTracksSnapshot = recentHeartbeatTrackIds.toSet()
+        }
+
         val candidateSeeds = buildList {
             if (seedSongId != null && seedSongId > 0L) add(seedSongId)
             if (likedIds.isNotEmpty()) {
-                val randomLiked = likedIds.random()
-                if (randomLiked !in this) add(randomLiked)
-                val firstLiked = likedIds.first()
-                if (firstLiked !in this) add(firstLiked)
+                val freshSeeds = likedIds.filter { it !in recentSeedsSnapshot && it !in this }.shuffled()
+                for (s in freshSeeds.take(2)) add(s)
+                if (size < 2) {
+                    for (s in likedIds.filter { it !in this }.shuffled().take(2 - size)) add(s)
+                }
             }
         }
 
-        for (candidateSeed in candidateSeeds) {
+        val pool = ArrayList<NetEaseTrack>()
+        val poolSeen = HashSet<Long>()
+        val usedSeeds = ArrayList<Long>()
+
+        for (candidateSeed in candidateSeeds.take(2)) {
             coroutineContext.ensureActive()
             val payload = JSONObject()
                 .put("songId", candidateSeed)
                 .put("type", "fromPlayOne")
                 .put("startMusicId", candidateSeed)
-                .put("count", 1)
+                .put("count", 2)
             if (targetPlaylistId != null && targetPlaylistId > 0L) {
                 payload.put("playlistId", targetPlaylistId)
             }
@@ -1021,21 +1129,55 @@ class NetEaseDirectRepository(context: Context) {
                 val data = resp.json.optJSONArray("data") ?: continue
                 val parsed = parseIntelligenceTracks(data)
                 if (parsed.isNotEmpty()) {
-                    return@withContext NetEaseHeartbeatBatch(
-                        tracks = parsed,
-                        sourceLabel = "官方心动模式 · 根据红心喜好推送",
-                        isOfficialIntelligence = true,
-                    )
+                    usedSeeds.add(candidateSeed)
+                    for (tr in parsed) {
+                        if (poolSeen.add(tr.id)) pool.add(tr)
+                    }
+                    break
                 }
             }
         }
 
+        if (pool.isNotEmpty()) {
+            val freshTracks = pool.filter { it.id !in excludeIds && it.id !in recentTracksSnapshot }.shuffled()
+            val nonExcludedRepeat = pool.filter { it.id !in excludeIds && it.id in recentTracksSnapshot }.shuffled()
+            val ordered = when {
+                freshTracks.size >= 12 -> freshTracks
+                freshTracks.isNotEmpty() -> freshTracks + nonExcludedRepeat
+                nonExcludedRepeat.isNotEmpty() -> nonExcludedRepeat
+                else -> pool.shuffled()
+            }
+            val finalTracks = if (seedSongId != null && seedSongId > 0L) {
+                val explicit = ordered.firstOrNull { it.id == seedSongId }
+                if (explicit != null) listOf(explicit) + ordered.filter { it.id != seedSongId } else ordered
+            } else {
+                ordered
+            }
+            synchronized(heartbeatHistoryLock) {
+                usedSeeds.forEach { recentHeartbeatSeedIds.add(it) }
+                while (recentHeartbeatSeedIds.size > 40) {
+                    val first = recentHeartbeatSeedIds.firstOrNull() ?: break
+                    recentHeartbeatSeedIds.remove(first)
+                }
+                finalTracks.take(30).forEach { recentHeartbeatTrackIds.add(it.id) }
+                while (recentHeartbeatTrackIds.size > 140) {
+                    val first = recentHeartbeatTrackIds.firstOrNull() ?: break
+                    recentHeartbeatTrackIds.remove(first)
+                }
+            }
+            return@withContext NetEaseHeartbeatBatch(
+                tracks = finalTracks,
+                sourceLabel = "官方心动模式 · 已按红心多源轮换推荐",
+                isOfficialIntelligence = true,
+            )
+        }
+
         // Official fallback when account has no liked songs or intelligence endpoint returned empty
         val fallbackTracks = coroutineScope {
-            val fmDeferred = async { fetchPersonalFmTracks() }
+            val fmDeferred = async { fetchPersonalFmBatch(targetCount = 9, excludeIds = excludeIds) }
             val dailyDeferred = async { fetchDailyRecommend() }
-            val seen = HashSet<Long>()
-            (fmDeferred.await() + dailyDeferred.await()).filter { seen.add(it.id) }
+            val seen = HashSet<Long>(excludeIds)
+            (fmDeferred.await() + dailyDeferred.await().shuffled()).filter { seen.add(it.id) }
         }
         if (fallbackTracks.isNotEmpty()) {
             NetEaseHeartbeatBatch(

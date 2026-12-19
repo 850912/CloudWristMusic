@@ -160,7 +160,8 @@ internal enum class AudioQualityBadge {
 
 internal object NetEasePlaybackHost {
     private var service: MusicService? = null
-    private var pending: Triple<NetEaseTrack, List<NetEaseTrack>, Boolean>? = null
+    private var pending: QuadPendingNetEase? = null
+    private data class QuadPendingNetEase(val track: NetEaseTrack, val queue: List<NetEaseTrack>, val heartbeatMode: Boolean, val personalFmMode: Boolean)
 
     private val _loadingTrack = MutableStateFlow<NetEaseTrack?>(null)
     val loadingTrack: StateFlow<NetEaseTrack?> = _loadingTrack.asStateFlow()
@@ -186,9 +187,9 @@ internal object NetEasePlaybackHost {
 
     fun attach(target: MusicService) {
         service = target
-        pending?.let { (track, queue, hb) ->
+        pending?.let { p ->
             pending = null
-            target.playNetEaseQueue(track, queue, hb)
+            target.playNetEaseQueue(p.track, p.queue, p.heartbeatMode, p.personalFmMode)
         }
     }
 
@@ -196,15 +197,20 @@ internal object NetEasePlaybackHost {
         if (service === target) service = null
     }
 
-    fun play(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
+    fun play(
+        track: NetEaseTrack,
+        queue: List<NetEaseTrack>,
+        heartbeatMode: Boolean = false,
+        personalFmMode: Boolean = false,
+    ) {
         _error.value = null
         _currentTrack.value = track
         _heartbeatActive.value = heartbeatMode
         val target = service
         if (target != null) {
-            target.playNetEaseQueue(track, queue, heartbeatMode)
+            target.playNetEaseQueue(track, queue, heartbeatMode, personalFmMode)
         } else {
-            pending = Triple(track, queue, heartbeatMode)
+            pending = QuadPendingNetEase(track, queue, heartbeatMode, personalFmMode)
             _loadingTrack.value = track
         }
     }
@@ -401,6 +407,7 @@ class MusicService : MediaSessionService() {
     private var netEaseQueue: List<NetEaseTrack> = emptyList()
     private var netEaseIndex: Int = -1
     private var heartbeatModeActive: Boolean = false
+    private var personalFmModeActive: Boolean = false
     private var heartbeatAppendJob: Job? = null
     private var externalQueue: List<ExternalTrack> = emptyList()
     private var externalIndex: Int = -1
@@ -855,12 +862,18 @@ class MusicService : MediaSessionService() {
         }
     }
 
-    internal fun playNetEaseQueue(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
+    internal fun playNetEaseQueue(
+        track: NetEaseTrack,
+        queue: List<NetEaseTrack>,
+        heartbeatMode: Boolean = false,
+        personalFmMode: Boolean = false,
+    ) {
         dispatchScrobble(scrobbleTracker.flush(completed = false))
         dispatchAppStats(appStatsTracker.flush())
         clearExternalQueue()
         heartbeatAppendJob?.cancel()
         heartbeatModeActive = heartbeatMode
+        personalFmModeActive = personalFmMode
         NetEasePlaybackHost.updateHeartbeatActive(heartbeatMode)
         netEaseQueue = queue.ifEmpty { listOf(track) }
         netEaseIndex = netEaseQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
@@ -878,6 +891,7 @@ class MusicService : MediaSessionService() {
         heartbeatAppendJob?.cancel()
         heartbeatAppendJob = null
         heartbeatModeActive = false
+        personalFmModeActive = false
         NetEasePlaybackHost.updateHeartbeatActive(false)
         netEaseQueue = emptyList()
         netEaseIndex = -1
@@ -946,19 +960,35 @@ class MusicService : MediaSessionService() {
     }
 
     private fun maybeAppendHeartbeatTracks() {
-        if (!heartbeatModeActive || netEaseQueue.isEmpty()) return
-        if (netEaseIndex < netEaseQueue.size - 2) return
+        if ((!heartbeatModeActive && !personalFmModeActive) || netEaseQueue.isEmpty()) return
+        if (netEaseIndex < netEaseQueue.size - 3) return
         if (heartbeatAppendJob?.isActive == true) return
-        val seedId = netEaseQueue.getOrNull(netEaseIndex)?.id ?: return
+        val isFm = personalFmModeActive
+        val existingIds = netEaseQueue.mapTo(HashSet()) { it.id }
         heartbeatAppendJob = serviceScope.launch {
-            val batch = runCatching { netEaseRepository.fetchHeartbeatTracks(seedSongId = seedId) }.getOrNull()
-                ?: return@launch
-            if (!heartbeatModeActive || batch.tracks.isEmpty()) return@launch
-            val existingIds = netEaseQueue.mapTo(HashSet()) { it.id }
-            val fresh = batch.tracks.filter { it.id !in existingIds }
-            if (fresh.isNotEmpty()) {
-                netEaseQueue = netEaseQueue + fresh
-                NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+            if (isFm) {
+                val fresh = runCatching {
+                    netEaseRepository.fetchPersonalFmBatch(targetCount = 9, excludeIds = existingIds)
+                }.getOrDefault(emptyList())
+                if (!personalFmModeActive || fresh.isEmpty()) return@launch
+                val currentIds = netEaseQueue.mapTo(HashSet()) { it.id }
+                val deduped = fresh.filter { it.id !in currentIds }
+                if (deduped.isNotEmpty()) {
+                    netEaseQueue = netEaseQueue + deduped
+                    NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+                }
+            } else {
+                // Pass seedSongId = null so repository rotates across fresh unvisited liked seeds
+                val batch = runCatching {
+                    netEaseRepository.fetchHeartbeatTracks(seedSongId = null, excludeIds = existingIds)
+                }.getOrNull() ?: return@launch
+                if (!heartbeatModeActive || batch.tracks.isEmpty()) return@launch
+                val currentIds = netEaseQueue.mapTo(HashSet()) { it.id }
+                val fresh = batch.tracks.filter { it.id !in currentIds }
+                if (fresh.isNotEmpty()) {
+                    netEaseQueue = netEaseQueue + fresh
+                    NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+                }
             }
         }
     }
