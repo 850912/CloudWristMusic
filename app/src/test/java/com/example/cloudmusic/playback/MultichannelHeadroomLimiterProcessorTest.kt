@@ -16,7 +16,7 @@ class MultichannelHeadroomLimiterProcessorTest {
 
     @Test
     fun stereoInputIsBypassedCompletely() {
-        val processor = MultichannelHeadroomLimiterProcessor()
+        val processor = MultichannelHeadroomLimiterProcessor { true }
         processor.configure(AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         processor.flush()
         assertFalse(processor.isActive)
@@ -24,34 +24,42 @@ class MultichannelHeadroomLimiterProcessorTest {
 
     @Test
     fun multichannelFullScalePeakIsAttenuatedWithoutClipping() {
-        val processor = MultichannelHeadroomLimiterProcessor()
-        processor.configure(AudioFormat(48_000, 6, C.ENCODING_PCM_16BIT))
-        processor.flush()
-        assertTrue(processor.isActive)
+        val processorOff = MultichannelHeadroomLimiterProcessor { false }
+        processorOff.configure(AudioFormat(48_000, 6, C.ENCODING_PCM_16BIT))
+        processorOff.flush()
+        assertTrue(processorOff.isActive)
 
-        val frames = 128
-        val input = ByteBuffer.allocateDirect(frames * 6 * 2).order(ByteOrder.nativeOrder())
-        for (f in 0 until frames) {
-            input.putShort(32767)
-            input.putShort(-32767)
-            input.putShort(32767)
-            input.putShort(16384)
-            input.putShort(32767)
-            input.putShort(-16384)
+        val processorOn = MultichannelHeadroomLimiterProcessor { true }
+        processorOn.configure(AudioFormat(48_000, 6, C.ENCODING_PCM_16BIT))
+        processorOn.flush()
+        assertTrue(processorOn.isActive)
+
+        fun runPeak(proc: MultichannelHeadroomLimiterProcessor): Int {
+            val frames = 128
+            val input = ByteBuffer.allocateDirect(frames * 6 * 2).order(ByteOrder.nativeOrder())
+            for (f in 0 until frames) {
+                input.putShort(32767)
+                input.putShort(-32767)
+                input.putShort(32767)
+                input.putShort(16384)
+                input.putShort(32767)
+                input.putShort(-16384)
+            }
+            input.flip()
+            proc.queueInput(input)
+            val out = proc.output
+            assertEquals(frames * 6 * 2, out.remaining())
+            var maxObserved = 0
+            while (out.hasRemaining()) {
+                val a = abs(out.short.toInt())
+                if (a > maxObserved) maxObserved = a
+            }
+            return maxObserved
         }
-        input.flip()
 
-        processor.queueInput(input)
-        val out = processor.output
-        assertEquals(frames * 6 * 2, out.remaining())
-
-        var maxObserved = 0
-        while (out.hasRemaining()) {
-            val s = out.short.toInt()
-            val a = abs(s)
-            if (a > maxObserved) maxObserved = a
-        }
-        // Must stay comfortably below 0 dBFS (32767) with headroom applied (~21900)
-        assertTrue("Expected attenuated peak < 26000, got $maxObserved", maxObserved in 15000..26000)
+        val maxOff = runPeak(processorOff)
+        val maxOn = runPeak(processorOn)
+        assertTrue("Expected Spatializer-OFF peak < 28000, got $maxOff", maxOff in 20000..28000)
+        assertTrue("Expected Spatializer-ON (-6dB) peak < 18000, got $maxOn", maxOn in 12000..18000)
     }
 }

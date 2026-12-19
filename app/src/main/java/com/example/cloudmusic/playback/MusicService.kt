@@ -447,6 +447,20 @@ class MusicService : MediaSessionService() {
         )
         restoreQueueSnapshotIfNeeded()
         registerBtAutoResumeReceiver()
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val isSpatializerActive: () -> Boolean = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2 && audioMgr != null) {
+                runCatching {
+                    val sp = audioMgr.spatializer
+                    sp.isAvailable && sp.isEnabled
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+        }
+        // Use EXTENSION_RENDERER_MODE_ON so Samsung/Android native hardware Dolby Atmos (c2.dolby.eac3-joc)
+        // decodes full JOC spatial object audio instead of FFmpeg stripping Atmos metadata, while keeping
+        // Jellyfin FFmpeg available as a clean fallback for devices without hardware decoders.
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -455,9 +469,9 @@ class MusicService : MediaSessionService() {
             ): AudioSink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(MultichannelHeadroomLimiterProcessor()))
+                .setAudioProcessors(arrayOf(MultichannelHeadroomLimiterProcessor(isSpatializerActive)))
                 .build()
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         val trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setConstrainAudioChannelCountToDeviceCapabilities(false)

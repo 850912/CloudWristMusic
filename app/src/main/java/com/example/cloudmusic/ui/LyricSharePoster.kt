@@ -277,7 +277,7 @@ internal object LyricSharePosterRenderer {
         } else 0f
         val lyricsToCommentGap = if (commentLayout != null) 46f * scale else 0f
         val lyricsToFooterGap = 80f * scale
-        val footerHeight = 168f * scale
+        val footerHeight = if (style.supportsCardShadow && cardShadow) 196f * scale else 168f * scale
         val rawContentPx = topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight
         val rawCanonical1080 = (rawContentPx / scale).toInt()
         val canonical1080 = resolvePosterCanonical1080Height(rawCanonical1080, aspectRatio)
@@ -439,14 +439,21 @@ internal object LyricSharePosterRenderer {
 
         drawBackground(canvas, width, height, artwork, style)
 
-        if (style.supportsCardShadow && cardShadow) {
-            val inset = 44f * scale
+        val hasCardFrame = style.supportsCardShadow && cardShadow
+        if (hasCardFrame) {
+            val inset = 34f * scale
             val cardRect = RectF(inset, inset, width - inset, height - inset)
             val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isLight) AndroidColor.rgb(252, 249, 242) else AndroidColor.rgb(24, 24, 30)
-                setShadowLayer(42f * scale, 0f, 18f * scale, AndroidColor.argb(if (isLight) 42 else 130, 0, 0, 0))
+                color = if (isLight) AndroidColor.rgb(253, 250, 244) else AndroidColor.rgb(22, 22, 28)
+                setShadowLayer(34f * scale, 0f, 12f * scale, AndroidColor.argb(if (isLight) 34 else 110, 0, 0, 0))
             }
-            canvas.drawRoundRect(cardRect, 52f * scale, 52f * scale, cardPaint)
+            canvas.drawRoundRect(cardRect, 48f * scale, 48f * scale, cardPaint)
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = (2f * scale).coerceAtLeast(1f)
+                color = if (isLight) AndroidColor.argb(26, 24, 24, 28) else AndroidColor.argb(30, 255, 255, 255)
+            }
+            canvas.drawRoundRect(cardRect, 48f * scale, 48f * scale, borderPaint)
         }
 
         val topGap = 96f * scale
@@ -501,7 +508,7 @@ internal object LyricSharePosterRenderer {
         artistLayout.draw(canvas)
         canvas.restore()
 
-        val footerHeight = 168f * scale
+        val footerHeight = if (hasCardFrame) 196f * scale else 168f * scale
         val footerTop = height - footerHeight
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isLight) AndroidColor.argb(30, 0, 0, 0) else AndroidColor.argb(42, 255, 255, 255)
@@ -1230,7 +1237,7 @@ internal fun LyricSharePosterPage(
             }
         }
 
-        // Background style selector (HyperLyrics Enhanced style)
+        // Background style selector (clean 2x2 on Watch, 4-up with safe padding on Phone)
         item {
             Text(
                 "海报背景风格",
@@ -1241,31 +1248,45 @@ internal fun LyricSharePosterPage(
             )
         }
         item {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            val styleRows = if (isPhoneDevice) {
+                listOf(PosterBackgroundStyle.entries)
+            } else {
+                PosterBackgroundStyle.entries.chunked(2)
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = if (isPhoneDevice) 0.dp else 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PosterBackgroundStyle.entries.forEach { st ->
-                    val active = st == bgStyle
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainer,
-                            )
-                            .clickable { bgStyle = st },
-                        contentAlignment = Alignment.Center,
+                styleRows.forEach { rowStyles ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            st.label,
-                            fontSize = 10.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                            maxLines = 1,
-                        )
+                        rowStyles.forEach { st ->
+                            val active = st == bgStyle
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(
+                                        if (active) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainer,
+                                    )
+                                    .clickable { bgStyle = st }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    st.label,
+                                    fontSize = if (isPhoneDevice) 11.sp else 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1273,31 +1294,54 @@ internal fun LyricSharePosterPage(
 
         // Aspect ratio preset selector (Auto / 3:4 / 9:16)
         item {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Text(
+                "海报比例",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+            )
+        }
+        item {
+            val ratioRows = if (isPhoneDevice) {
+                listOf(PosterAspectRatio.entries)
+            } else {
+                PosterAspectRatio.entries.chunked(2)
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = if (isPhoneDevice) 0.dp else 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PosterAspectRatio.entries.forEach { ratio ->
-                    val active = ratio == aspectRatio
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainer,
-                            )
-                            .clickable { aspectRatio = ratio },
-                        contentAlignment = Alignment.Center,
+                ratioRows.forEach { rowRatios ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            ratio.label,
-                            fontSize = 10.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                            maxLines = 1,
-                        )
+                        rowRatios.forEach { ratio ->
+                            val active = ratio == aspectRatio
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(
+                                        if (active) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainer,
+                                    )
+                                    .clickable { aspectRatio = ratio }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    ratio.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }

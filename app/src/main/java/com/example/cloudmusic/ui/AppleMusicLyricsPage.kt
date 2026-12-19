@@ -1364,6 +1364,21 @@ internal fun LyricTuningOverlay(
  * Constant-height AMLL / Apple Music breathing dot slot:
  * Animates ONLY opacity & scale so LazyColumn layout height NEVER jumps when transitioning to lyrics.
  */
+private val AmllLightingEasing = CubicBezierEasing(0.56f, 0.01f, 0.45f, 1f)
+private val AmllEnterFadeEasing = CubicBezierEasing(0.59f, 0.02f, 0.07f, 1f)
+private val AmllExitPhase1Easing = CubicBezierEasing(0.14f, 0.06f, 0.25f, 1f)
+private val AmllExitPhase2Easing = CubicBezierEasing(0.29f, 0.03f, 1f, 0.38f)
+private val AmllExitFadeEasing = CubicBezierEasing(0.43f, 0.08f, 0.83f, 0.31f)
+
+private fun amllBreathingProgress(t: Float): Float {
+    if (t <= 0f) return 0f
+    if (t >= 1f) return 1f
+    val angle = 4.0 * PI * t
+    val s = sin(angle)
+    val c = cos(angle)
+    return (t - 0.084 * s + 0.008 * (1.0 - c) + 0.0046 * s * (c - s)).toFloat().coerceIn(0f, 1f)
+}
+
 @Composable
 private fun AppleInterludeDotsSlot(
     visible: Boolean,
@@ -1376,68 +1391,141 @@ private fun AppleInterludeDotsSlot(
     val reduced = LocalReducedMotion.current
     val visibilityAlpha = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = if (reduced) snap() else tween(320, easing = FastOutSlowInEasing),
+        animationSpec = if (reduced) snap() else tween(200, easing = FastOutSlowInEasing),
         label = "dots-alpha",
     )
-    val visibilityScale = animateFloatAsState(
-        targetValue = if (visible) 1f else 0.65f,
-        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.88f, stiffness = 320f),
-        label = "dots-scale",
-    )
 
-    val durationMs = (rangeEndMs - rangeStartMs).coerceAtLeast(1L).toFloat()
+    val totalMs = (rangeEndMs - rangeStartMs).coerceAtLeast(1L).toFloat()
     val isPhone = LocalIsPhone.current
     val slotH = if (isPhone) 46.dp else 34.dp
-    val baseRadiusDp = if (isPhone) 6.75.dp else 4.25.dp
-    val dotStepDp = if (isPhone) 27.5.dp else 17.5.dp
+    val baseRadiusDp = if (isPhone) 6.2.dp else 4.0.dp
+    val dotStepDp = if (isPhone) 24.dp else 15.5.dp
 
-    // Pure draw-phase Canvas driven directly by VSync drawClockState — zero per-frame recomposition
-    // and zero offscreen CircleShape clipping layers on both 120Hz Phone and 60Hz Watch.
+    // Authentic Apple Music / AMLL interlude dots:
+    // - All 3 dots ALWAYS share one unified container breathing scale (1.0 -> 1.25 -> 1.0)
+    // - Only dot opacity lights up sequentially left-to-right (0.20 -> 0.90) in 3 equal segments
+    // - Final 1000ms: unified anticipation swell (750ms) + crisp shrink & fade-out (250ms)
     androidx.compose.foundation.Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(slotH)
             .padding(horizontal = 4.dp),
     ) {
-        val groupAlpha = visibilityAlpha.value
-        if (groupAlpha <= 0.005f) return@Canvas
-        val groupScale = visibilityScale.value
-        val baseRadius = baseRadiusDp.toPx() * groupScale
+        val outerAlpha = visibilityAlpha.value
+        if (outerAlpha <= 0.005f) return@Canvas
+
+        val exitPhase1Ms = 750f
+        val exitPhase2Ms = 250f
+        val exitTotalMs = exitPhase1Ms + exitPhase2Ms
+        val exitFadeMs = 250f
+        val dot3TrailingMs = 750f
+        val enterFadeMs = 180f
+        val dotEnterFadeMs = 750f
+        val dotEnterStaggerMs = 80f
+        val breatheBasePeriodMs = 4_000f
+        val fallbackHoldThresholdMs = 3_000f
+        val breatheMaxScale = 1.25f
+        val breatheMinScale = 0.40f
+        val dotInactiveOpacity = 0.20f
+        val dotActiveOpacity = 0.90f
+
+        val elapsedMs = if (animate) (clock() - rangeStartMs).toFloat().coerceIn(0f, totalMs) else 0f
+        val bodyMs = (totalMs - exitTotalMs).coerceAtLeast(0f)
+
+        val groupScale: Float
+        val groupOpacity: Float
+        val f0: Float
+        val f1: Float
+        val f2: Float
+
+        if (!animate) {
+            groupScale = 1f
+            groupOpacity = 1f
+            f0 = 0.45f
+            f1 = 0.45f
+            f2 = 0.45f
+        } else if (bodyMs < fallbackHoldThresholdMs) {
+            val enterOp = AmllEnterFadeEasing.transform((elapsedMs / enterFadeMs).coerceIn(0f, 1f))
+            if (elapsedMs >= bodyMs && bodyMs > 0f) {
+                val exitElapsed = (elapsedMs - bodyMs).coerceIn(0f, exitTotalMs)
+                val fadeT = ((exitElapsed - (exitTotalMs - exitFadeMs)) / exitFadeMs).coerceIn(0f, 1f)
+                groupOpacity = enterOp * (1f - AmllExitFadeEasing.transform(fadeT))
+                groupScale = if (exitElapsed < exitPhase1Ms) {
+                    1f + AmllExitPhase1Easing.transform((exitElapsed / exitPhase1Ms).coerceIn(0f, 1f)) * (breatheMaxScale - 1f)
+                } else {
+                    val p2 = ((exitElapsed - exitPhase1Ms) / exitPhase2Ms).coerceIn(0f, 1f)
+                    breatheMaxScale - AmllExitPhase2Easing.transform(p2) * (breatheMaxScale - breatheMinScale)
+                }
+            } else {
+                groupOpacity = enterOp
+                groupScale = 1f
+            }
+            f0 = 1f
+            f1 = 1f
+            f2 = 1f
+        } else {
+            val breatheCycles = kotlin.math.max(1, (bodyMs / breatheBasePeriodMs).toInt())
+            val breathePeriodMs = bodyMs / breatheCycles
+            val segmentMs = (bodyMs + dot3TrailingMs) / 3f
+            val dot3DurationMs = (bodyMs - segmentMs * 2f).coerceAtLeast(1f)
+            val dot3Target = (dot3DurationMs / segmentMs).coerceIn(0f, 1f)
+            val enterOp = AmllEnterFadeEasing.transform((elapsedMs / enterFadeMs).coerceIn(0f, 1f))
+
+            if (elapsedMs >= bodyMs) {
+                val exitElapsed = (elapsedMs - bodyMs).coerceIn(0f, exitTotalMs)
+                val fadeT = ((exitElapsed - (exitTotalMs - exitFadeMs)) / exitFadeMs).coerceIn(0f, 1f)
+                groupOpacity = enterOp * (1f - AmllExitFadeEasing.transform(fadeT))
+                groupScale = if (exitElapsed < exitPhase1Ms) {
+                    1f + AmllExitPhase1Easing.transform((exitElapsed / exitPhase1Ms).coerceIn(0f, 1f)) * (breatheMaxScale - 1f)
+                } else {
+                    val p2 = ((exitElapsed - exitPhase1Ms) / exitPhase2Ms).coerceIn(0f, 1f)
+                    breatheMaxScale - AmllExitPhase2Easing.transform(p2) * (breatheMaxScale - breatheMinScale)
+                }
+                val trailing = (exitElapsed / dot3TrailingMs).coerceIn(0f, 1f)
+                f0 = 1f
+                f1 = 1f
+                f2 = dot3Target + (1f - dot3Target) * trailing
+            } else {
+                groupOpacity = enterOp
+                val cycleT = (elapsedMs % breathePeriodMs) / breathePeriodMs
+                val prog = amllBreathingProgress(cycleT)
+                groupScale = if (prog <= 0.5f) {
+                    1f + (prog / 0.5f) * (breatheMaxScale - 1f)
+                } else {
+                    breatheMaxScale - ((prog - 0.5f) / 0.5f) * (breatheMaxScale - 1f)
+                }
+                f0 = AmllLightingEasing.transform((elapsedMs / segmentMs).coerceIn(0f, 1f))
+                f1 = if (elapsedMs <= segmentMs) 0f else AmllLightingEasing.transform(((elapsedMs - segmentMs) / segmentMs).coerceIn(0f, 1f))
+                f2 = if (elapsedMs <= segmentMs * 2f) 0f else AmllLightingEasing.transform(((elapsedMs - segmentMs * 2f) / dot3DurationMs).coerceIn(0f, 1f)) * dot3Target
+            }
+        }
+
+        val finalGroupAlpha = (groupOpacity * outerAlpha).coerceIn(0f, 1f)
+        if (finalGroupAlpha <= 0.004f) return@Canvas
+
+        // Unified scale across all 3 dots and their inter-dot spacing (matching AMLL container scale)
+        val radius = baseRadiusDp.toPx() * groupScale
         val step = dotStepDp.toPx() * groupScale
         val cy = size.height * 0.5f
         val startX = if (centered) {
             size.width * 0.5f - step
         } else {
-            baseRadius + 7.dp.toPx()
+            baseRadiusDp.toPx() * breatheMaxScale + 6.dp.toPx()
         }
 
-        val nowMs = if (animate) clock() else rangeStartMs
-        val progress = if (animate) ((nowMs - rangeStartMs).toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-        val breathPhase = (nowMs.toDouble() / 2_600.0) * (2.0 * PI)
-        val anticipate = if (animate && progress > 0.86f) {
-            val t = ((progress - 0.86f) / 0.14f).coerceIn(0f, 1f)
-            sin(t * PI).toFloat() * 0.14f
-        } else 0f
-
+        val fractions = floatArrayOf(f0, f1, f2)
         for (index in 0..2) {
-            val cx = startX + index * step
-            if (animate) {
-                val segStart = index * 0.30f
-                val segProgress = ((progress - segStart) / 0.36f).coerceIn(0f, 1f)
-                val smoothSeg = (0.5f - 0.5f * cos(segProgress * PI)).toFloat()
-                val wave = (0.5f + 0.5f * sin(breathPhase - index * 0.78)).toFloat()
-                val dotScale = 0.84f + smoothSeg * 0.16f + wave * 0.10f + anticipate
-                val dotAlpha = ((0.24f + smoothSeg * 0.62f + wave * 0.14f) * groupAlpha).coerceIn(0f, 1f)
+            val enterT = if (animate) {
+                ((elapsedMs - index * dotEnterStaggerMs) / dotEnterFadeMs).coerceIn(0f, 1f)
+            } else 1f
+            val dotEnterAlpha = enterT * enterT
+            val dotOp = (dotInactiveOpacity + (dotActiveOpacity - dotInactiveOpacity) * fractions[index].coerceIn(0f, 1f)) * dotEnterAlpha
+            val finalAlpha = (dotOp * finalGroupAlpha).coerceIn(0f, 1f)
+            if (finalAlpha > 0.004f) {
                 drawCircle(
-                    color = Color.White.copy(alpha = dotAlpha),
-                    radius = baseRadius * dotScale,
-                    center = Offset(cx, cy),
-                )
-            } else {
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.45f * groupAlpha),
-                    radius = baseRadius,
-                    center = Offset(cx, cy),
+                    color = Color.White.copy(alpha = finalAlpha),
+                    radius = radius,
+                    center = Offset(startX + index * step, cy),
                 )
             }
         }
@@ -1778,7 +1866,7 @@ private fun AppleLyricText(
                         val start = offset
                         offset += word.text.length
                         val safeEnd = offset.coerceAtMost(line.text.length)
-                        if (start >= safeEnd) continue
+                        if (start >= safeEnd || word.text.isBlank()) continue
                         val wordStartMs = word.startMs
                         val wordDurMs = word.durationMs.coerceAtLeast(1L)
                         val isLast = wordIdx == lastWordIndex
@@ -1952,9 +2040,16 @@ private fun AppleLyricText(
                                     position >= lastSpan.endMs -> track.lineRightPx + featherPx
                                     else -> {
                                         var maxX = track.lineLeftPx
-                                        for (s in spans) {
+                                        for (idx in spans.indices) {
+                                            val s = spans[idx]
                                             if (position >= s.endMs) {
                                                 if (s.rightPx > maxX) maxX = s.rightPx
+                                                val next = spans.getOrNull(idx + 1)
+                                                if (next != null && position < next.startMs && next.startMs > s.endMs) {
+                                                    val gapT = ((position - s.endMs).toFloat() / (next.startMs - s.endMs)).coerceIn(0f, 1f)
+                                                    val bridgeX = s.rightPx + (next.leftPx - s.rightPx) * gapT
+                                                    if (bridgeX > maxX) maxX = bridgeX
+                                                }
                                             } else if (position > s.startMs) {
                                                 val raw = ((position - s.startMs).toFloat() / (s.endMs - s.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
                                                 val curX = s.leftPx + (s.rightPx - s.leftPx) * raw

@@ -11,22 +11,25 @@ import kotlin.math.roundToInt
 
 /**
  * Transparent multichannel headroom & linked soft-knee peak limiter for 5.1 / Dolby Atmos (E-AC-3 JOC)
- * streams decoded via Media3 / Jellyfin FFmpeg AudioRenderer.
+ * streams decoded via Android's native hardware Dolby decoder (preserving full JOC spatial objects).
  *
  * - Completely bypassed (bit-exact passthrough) for mono/stereo (<= 2 channels).
- * - For multichannel PCM (> 2 channels), applies -3.5 dB downmix headroom plus a fast-attack,
- *   gentle-release channel-linked peak limiter (-1.0 dBFS ceiling) so simultaneous climax peaks
- *   never hard-clip when rendered by Android Spatializer or AudioFlinger 5.1->2.0 downmixing.
+ * - For multichannel PCM (> 2 channels):
+ *   - When system Spatializer / Samsung Buds 360 Audio is active, applies -6.0 dB headroom +
+ *     linked soft-knee peak limiting (-1.5 dBFS) to absorb HRTF resonance boosts (+4~6 dB)
+ *     without hard clipping on vocal/chorus climaxes.
+ *   - When Spatializer is off, applies gentle -2.0 dB headroom + linked peak limiting (-1.0 dBFS).
  */
 @UnstableApi
-internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
+internal class MultichannelHeadroomLimiterProcessor(
+    private val isSpatializerActive: () -> Boolean = { false },
+) : BaseAudioProcessor() {
 
     private var envelopeGain: Float = 1.0f
     private var attackCoeff: Float = 0.25f
     private var releaseCoeff: Float = 0.002f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        // Stereo and mono tracks bypass this processor completely for bit-exact output.
         if (inputAudioFormat.channelCount <= 2) {
             return AudioFormat.NOT_SET
         }
@@ -34,9 +37,8 @@ internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
             return AudioFormat.NOT_SET
         }
         val sr = inputAudioFormat.sampleRate.coerceAtLeast(8_000).toDouble()
-        // ~0.5 ms fast attack to catch vocal/drum transients before clipping; ~90 ms smooth release
-        attackCoeff = (1.0 - exp(-1.0 / (sr * 0.0005))).toFloat().coerceIn(0.05f, 0.95f)
-        releaseCoeff = (1.0 - exp(-1.0 / (sr * 0.090))).toFloat().coerceIn(0.0001f, 0.05f)
+        attackCoeff = (1.0 - exp(-1.0 / (sr * 0.0004))).toFloat().coerceIn(0.05f, 0.95f)
+        releaseCoeff = (1.0 - exp(-1.0 / (sr * 0.095))).toFloat().coerceIn(0.0001f, 0.05f)
         envelopeGain = 1.0f
         return inputAudioFormat
     }
@@ -47,6 +49,10 @@ internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
         val channels = inputAudioFormat.channelCount
         val bytesPerFrame = channels * 2
         if (bytesPerFrame <= 0) return
+
+        val spatialActive = runCatching { isSpatializerActive() }.getOrDefault(false)
+        val headroomGain = if (spatialActive) HEADROOM_SPATIAL_ON else HEADROOM_SPATIAL_OFF
+        val ceilingLinear = if (spatialActive) CEILING_SPATIAL_ON else CEILING_SPATIAL_OFF
 
         val outputBuffer = replaceOutputBuffer(remaining)
         val frameCount = remaining / bytesPerFrame
@@ -60,9 +66,9 @@ internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
                 val a = abs(sample)
                 if (a > maxAbs) maxAbs = a
             }
-            val scaledPeak = (maxAbs * HEADROOM_GAIN) / 32768f
-            val targetGain = if (scaledPeak > CEILING_LINEAR) {
-                CEILING_LINEAR / scaledPeak
+            val scaledPeak = (maxAbs * headroomGain) / 32768f
+            val targetGain = if (scaledPeak > ceilingLinear) {
+                ceilingLinear / scaledPeak
             } else {
                 1.0f
             }
@@ -71,7 +77,7 @@ internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
             } else {
                 (targetGain - gain) * releaseCoeff
             }
-            val totalGain = HEADROOM_GAIN * gain
+            val totalGain = headroomGain * gain
             for (c in 0 until channels) {
                 val sample = inputBuffer.getShort(pos + c * 2).toFloat() * totalGain
                 val clamped = sample.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
@@ -80,7 +86,6 @@ internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
             pos += bytesPerFrame
         }
 
-        // Copy any trailing partial bytes defensively (normally 0)
         val consumed = frameCount * bytesPerFrame
         if (consumed < remaining) {
             for (i in consumed until remaining) {
@@ -101,9 +106,11 @@ internal class MultichannelHeadroomLimiterProcessor : BaseAudioProcessor() {
     }
 
     private companion object {
-        // -3.5 dB headroom so 5.1 -> 2.0 AudioFlinger/Dolby summation stays below 0 dBFS
-        const val HEADROOM_GAIN = 0.6683439f
-        // -1.0 dBFS linked peak ceiling
-        const val CEILING_LINEAR = 0.8912509f
+        // -6.0 dB headroom when Buds 360 Audio / Android Spatializer HRTF is active
+        const val HEADROOM_SPATIAL_ON = 0.5011872f
+        const val CEILING_SPATIAL_ON = 0.8413951f
+        // -2.0 dB gentle headroom when Spatializer is off
+        const val HEADROOM_SPATIAL_OFF = 0.7943282f
+        const val CEILING_SPATIAL_OFF = 0.8912509f
     }
 }

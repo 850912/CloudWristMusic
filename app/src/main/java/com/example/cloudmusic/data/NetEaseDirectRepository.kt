@@ -996,10 +996,25 @@ class NetEaseDirectRepository(context: Context) {
      * Fetches official top/hot songs for a specific artist (e.g. JJ Lin / 林俊杰 artistId = 3684L)
      * with automatic fallback to NetEase artist-filtered search.
      */
+    private fun isStudioAlbumTrack(track: NetEaseTrack): Boolean {
+        val hay = "${track.title} ${track.album}".lowercase()
+        val blockedKeywords = listOf(
+            "live", "现场", "演唱会", "巡演", "concert", "tour",
+            "伴奏", "instrumental", "纯音乐", "karaoke", "ktv",
+            "dj", "remix", "翻唱", "cover", "demo", "试听", "片段",
+            "音乐会", "晚会", "跨年", "盛典", "春晚", "音乐节",
+            "梦想的声音", "天赐的声音", "声生不息", "我是歌手", "歌手",
+            "中国好声音", "我们的歌", "时光音乐会", "unplugged", "不插电",
+            "medley", "串烧", "acoustic session",
+        )
+        return blockedKeywords.none { kw -> hay.contains(kw) }
+    }
+
     suspend fun fetchArtistTopTracks(
         artistId: Long,
         artistName: String,
         shuffle: Boolean = true,
+        studioOnly: Boolean = true,
     ): List<NetEaseTrack> = withContext(Dispatchers.IO) {
         val collected = ArrayList<NetEaseTrack>()
         val seen = HashSet<Long>()
@@ -1016,7 +1031,7 @@ class NetEaseDirectRepository(context: Context) {
         val allPayload = JSONObject()
             .put("id", artistId)
             .put("order", "hot")
-            .put("limit", 100)
+            .put("limit", 200)
             .put("offset", 0)
         val allResp = postEapi("/api/v1/artist/songs", allPayload, useAuthCookie = true, mobileProfile = true)
             ?.takeIf { it.json.optInt("code", -1) == 200 }
@@ -1026,8 +1041,8 @@ class NetEaseDirectRepository(context: Context) {
             if (seen.add(tr.id)) collected.add(tr)
         }
 
-        if (collected.size < 15 && artistName.isNotBlank()) {
-            val searched = searchTracks(artistName, limit = 60, offset = 0)
+        if (collected.size < 20 && artistName.isNotBlank()) {
+            val searched = searchTracks(artistName, limit = 80, offset = 0)
             val filtered = searched.filter { tr ->
                 tr.artist.contains(artistName, ignoreCase = true) ||
                     (artistId == 3684L && tr.artist.contains("JJ Lin", ignoreCase = true))
@@ -1037,14 +1052,26 @@ class NetEaseDirectRepository(context: Context) {
             }
         }
 
-        if (!shuffle || collected.size <= 2) {
-            collected
+        // Deduplicate by normalized studio title so alternate album re-issues don't repeat back-to-back
+        val studioFiltered = if (studioOnly) {
+            val byTitle = LinkedHashMap<String, NetEaseTrack>()
+            for (tr in collected) {
+                if (!isStudioAlbumTrack(tr)) continue
+                val normTitle = tr.title.trim().lowercase()
+                if (normTitle !in byTitle) byTitle[normTitle] = tr
+            }
+            byTitle.values.toList().ifEmpty { collected }
         } else {
-            // Keep one random top-10 classic first for instant recognition, then shuffle the rest
-            val topPoolSize = minOf(10, collected.size)
+            collected
+        }
+
+        if (!shuffle || studioFiltered.size <= 2) {
+            studioFiltered
+        } else {
+            val topPoolSize = minOf(12, studioFiltered.size)
             val openerIndex = (0 until topPoolSize).random()
-            val opener = collected[openerIndex]
-            val rest = collected.filterIndexed { idx, _ -> idx != openerIndex }.shuffled()
+            val opener = studioFiltered[openerIndex]
+            val rest = studioFiltered.filterIndexed { idx, _ -> idx != openerIndex }.shuffled()
             listOf(opener) + rest
         }
     }
