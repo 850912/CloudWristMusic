@@ -143,4 +143,24 @@ class LyricMotionPosterTest {
         assertEquals("MotionPhoto_Data", String(combined, fieldStart + 8, 16, Charsets.US_ASCII))
         assertArrayEquals(fakeMp4, combined.copyOfRange(fieldStart + 24, fieldStart + 24 + fakeMp4.size))
     }
+
+    @Test
+    fun computeClipWindow_preservesLongLyricSelectionBeyond25Seconds() {
+        val lines = listOf(
+            LyricLine(
+                timeMs = 10_000L,
+                text = "第一句很长的歌词",
+                words = listOf(LyricWord(10_000L, 4_000L, "第一句很长的歌词")),
+            ),
+            LyricLine(
+                timeMs = 58_000L,
+                text = "最后一句跨越五十秒的歌词",
+                words = listOf(LyricWord(58_000L, 4_500L, "最后一句跨越五十秒的歌词")),
+            ),
+        )
+        val window = LyricMotionPosterEncoder.computeClipWindow(lines, setOf(0, 1))
+        assertEquals(9_750L, window.startMs)
+        assertEquals(63_050L, window.endMs)
+        assertEquals(53_300L, window.durationMs)
+    }
 }

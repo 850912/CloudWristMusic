@@ -118,7 +118,7 @@ internal object LyricMotionPosterEncoder {
     private const val VIDEO_BITRATE_FALLBACK = 9_000_000
     private const val MOTION_PHOTO_COVER_MIN_WIDTH = 1440
     private const val FPS = 30
-    private const val MAX_CLIP_DURATION_MS = 25_000L
+    private const val MAX_CLIP_DURATION_MS = 180_000L
     private const val MIN_CLIP_DURATION_MS = 2_500L
 
     private val AmllEmpBezIn = CubicBezierEasing(0.2f, 0.4f, 0.58f, 1.0f)

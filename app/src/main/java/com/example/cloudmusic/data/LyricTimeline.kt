@@ -25,32 +25,50 @@ object LyricTimeline {
     private val krcWordToken = Regex("<(\\d+),(\\d+),(?:\\d+)>")
     private val wordTimestamp = Regex("<(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?>")
     private val leadingCreditPattern = Regex(
-        """^(?:""" +
-            """(?:(?:前奏|间奏|尾奏|主歌|副歌|桥段|过门|引子|序曲|尾声|器乐|乐器|弦乐|管弦|管乐|铜管|木管|民乐|国乐|电声|电子|电音|摇滚|爵士|说唱|Rap|钢琴|吉他|电吉他|木吉他|古典吉他|箱琴|贝斯|贝司|键盘|鼓|架子鼓|打击乐|合成器|大提琴|小提琴|中提琴|古筝|古琴|二胡|笛子|长笛|琵琶|箫|唢呐|口琴|萨克斯|小号|圆号|节奏|旋律|和声|合声|和音|人声|声乐|配乐|伴奏|原创|原|重|重新|联合|共同|合作|协助|辅助|追加|额外|现场|Live|中文|粤语|英文|日文|韩文|改编|译)\s*)?(?:编曲|作曲|作词|填词|谱曲|编写|编排|编配|配器|演奏|弹奏|吹奏|拉奏|独奏|领奏|Solo|录制|录音|录唱|混音|混录|混缩|母带|制作|制作人?|监制|统筹|指导|设计|编辑|修音|调音|调校|调教|对轨|处理|后期|采样|编程|演唱|配唱|伴唱|和声|合声|和音|伴音|协力|协助|助理)|""" +
+        """^[【\[（(]?\s*(?:""" +
+            """(?:(?:前奏|间奏|尾奏|主歌|副歌|桥段|过门|引子|序曲|尾声|器乐|乐器|弦乐|管弦|管乐|铜管|木管|民乐|国乐|电声|电子|电音|摇滚|爵士|说唱|Rap|钢琴|吉他|电吉他|木吉他|古典吉他|箱琴|贝斯|贝司|键盘|鼓|架子鼓|打击乐|合成器|大提琴|小提琴|中提琴|古筝|古琴|二胡|笛子|长笛|琵琶|箫|唢呐|口琴|萨克斯|小号|圆号|节奏|旋律|和声|合声|和音|人声|声乐|音频|声音|音效|后期|配乐|伴奏|原创|原|重|重新|联合|共同|合作|协助|辅助|追加|额外|现场|Live|中文|粤语|英文|日文|韩文|改编|译|杜比全景声|全景声|空间音频|贴唱|分轨)\s*)?(?:编曲|作曲|作词|填词|谱曲|编写|编排|编配|配器|演奏|弹奏|吹奏|拉奏|独奏|领奏|Solo|录制|录音|录唱|混音|混录|混缩|缩混|母带|制作|制作人?|监制|统筹|指导|设计|编辑|修音|调音|调校|调教|对轨|处理|后期|采样|编程|演唱|配唱|伴唱|和声|合声|和音|伴音|协力|协助|助理)|""" +
             """词|曲|词曲|词编|曲编|词曲编|词曲唱|编混|原词|原曲|中文词|粤语词|英文词|日文词|改编词|改编曲|总制作人|执行制作人?|执行制作|音乐制作|制作统筹|制作总监|制作团队|制作公司|制作方|制作单位|""" +
             """总监制|联合监制|执行监制|音乐监制|项目监制|监棚|总监|音乐总监|艺术总监|企划总监|项目总监|视觉统筹|发行统筹|宣发统筹|歌曲统筹|出品人?|出品方?|出品公司|出品单位|发行|发行方?|发行公司|发行单位|发行平台|音乐发行|版权发行|全球发行|数字发行|联合出品|联合发行|厂牌|唱片公司|工作室|录音工作室|混音工作室|母带工作室|制作工作室|""" +
             """企划|音乐企划|特别企划|联合企划|企划统筹|企划团队|企划方|项目企划|项目统筹|艺人统筹|词曲统筹|统筹|统筹策划|总策划|策划|宣发|宣传|宣推|宣推团队|推广|推广曲|推广平台|联合推广|营销|营销团队|营销推广|""" +
+            """混音母带(?:处理|工程|工程师|师|室|棚|制作)?|母带混音(?:处理|工程|工程师|师|室|棚)?|缩混母带(?:处理|工程|工程师|师)?|录混母带|""" +
             """混音师|混音助理|混音室|混音棚|混音工程|混音工程师|分轨|分轨混音|分轨制作|分轨后期|贴唱|贴唱混音|贴唱后期|""" +
-            """母带工程|母带处理|母带师|母带助理|母带工程师|母带室|母带棚|录音师|录音助理|录音工程师|录音棚|录音室|录混|音频工程师|""" +
+            """母带后期(?:处理|制作|工程|工程师|师|室|棚|录音室)?|母带工程|母带处理|母带师|母带助理|母带工程师|母带室|母带棚|录音师|录音助理|录音工程师|录音棚|录音室|录混|音频工程师|""" +
             """声乐指导|声乐监制|主唱|原唱|原唱歌手|翻唱|独唱|合唱|合唱团|童声合唱|歌手|艺人|表演者|特别出演|友情出演|""" +
             """吉他|电吉他|木吉他|古典吉他|箱琴|贝斯|贝司|钢琴|电钢琴|键盘|鼓|鼓手|架子鼓|打击乐|弦乐|弦乐团|弦乐指挥|管弦|管弦乐团|大提琴|小提琴|中提琴|古筝|古琴|二胡|笛子|长笛|琵琶|箫|唢呐|口琴|萨克斯|萨克斯风|小号|圆号|民乐|配乐|伴奏|乐器|乐队|指挥|合成器|采样来源|原曲采样|""" +
             """前奏|间奏|尾奏|封面|封面设计|封面制作|曲绘|PV|MV|文案|视觉|视觉设计|设计|美工|海报|海报设计|题字|鸣谢|特别鸣谢|鸣谢单位|支持单位|指导单位|版权|版权方?|版权公司|代理公司|版权运营|版权所有|版权声明|词曲版权|词曲代理|词版权|曲版权|授权|商用授权|商业授权|词曲授权|商务合作|特别合作|战略合作|音乐合作|""" +
             """O\.?P\.?|S\.?P\.?|A&R|Original\s+Publisher|Sub[- ]?Publisher|Publisher|Publishing|Distributor|Distribution|Label|Copyright|ISRC|""" +
-            """(?:(?:Intro|Outro|Interlude|String|Vocal|Music|Co[- ]?)\s+)?(?:Lyrics?|Lyricist|Composed|Composer|Arranged|Arrangement|Arranger|Produced|Producer|Executive\s+Producer|""" +
-            """Vocals?|Backing\s+Vocals?|Chorus|Mixed|Mixing|Mix\s+Engineer|Mastered|Mastering|Mastering\s+Engineer|Recorded|Recording|Recording\s+Engineer|Sound\s+Engineer|Audio|Post[- ]?Production|Guitar|Acoustic\s+Guitar|Electric\s+Guitar|Bass|Piano|Keyboard(?:s)?|Drums|Drum\s+Programming|Synth(?:esizer)?|Strings?|Art\s+Direction|Cover\s+Design|Visual\s+Design)""" +
-            """)(?:\s*[/／&＆、·+]\s*[\u4e00-\u9fa5A-Za-z]{1,10})*(?:\s*[（(][^）)]{1,24}[）)])?\s*(?:by)?\s*(?:[:：/／]|[-—–]\s+|\s+[-—–]\s*).*$""",
+            """(?:(?:Intro|Outro|Interlude|String|Vocal|Music|Co[- ]?|Dolby\s+Atmos|Spatial\s+Audio)\s+)?(?:Lyrics?|Lyricist|Composed|Composer|Arranged|Arrangement|Arranger|Produced|Producer|Executive\s+Producer|""" +
+            """Vocals?|Backing\s+Vocals?|Chorus|Mixed|Mixing|Mix(?:ing)?\s*(?:&|and|/)\s*Master(?:ing|ed)?|Mix\s+Engineer|Mastered|Mastering|Mastering\s+Engineer|Recorded|Recording|Recording\s+Engineer|Sound\s+Engineer|Audio|Post[- ]?Production|Guitar|Acoustic\s+Guitar|Electric\s+Guitar|Bass|Piano|Keyboard(?:s)?|Drums|Drum\s+Programming|Synth(?:esizer)?|Strings?|Art\s+Direction|Cover\s+Design|Visual\s+Design)""" +
+            """)(?:\s*(?:[/／&＆、·+]|与|和|及|暨)\s*[\u4e00-\u9fa5A-Za-z]{1,12})*(?:\s*[（(][^）)]{1,24}[）)])?(?:\s*(?:[】\]）)]\s*\S+.*|by\s+.+|(?:[:：/／|｜]|[-—–]\s+|\s+[-—–]\s*).*))$""",
         RegexOption.IGNORE_CASE,
     )
 
-    // Matches space-separated credit lines without colon/dash (e.g. "前奏编曲 张三", "和音 张三", "混音 李四", "吉他 王五", "OP 某公司")
+    // Matches space-separated credit lines without colon/dash (e.g. "前奏编曲 张三", "混音母带 谭玉堂", "和音 张三", "混音 李四", "吉他 王五", "OP 某公司")
     private val spaceSeparatedCreditPattern = Regex(
         """^(?:""" +
-            """(?:(?:前奏|间奏|尾奏|主歌|副歌|桥段|过门|器乐|乐器|弦乐|管弦|民乐|钢琴|吉他|键盘|贝斯|鼓|电子|电音|摇滚|和声|合声|人声|配乐|伴奏|原创|重|重新|联合|协助|现场)\s*)?(?:作词|作曲|填词|谱曲|词曲|编曲|编写|编排|演奏|录制|录音|混音|混缩|母带|制作人?|监制)|""" +
-            """联合监制|执行监制|出品人?|发行|企划|统筹|后期|混音师|母带师|录音师|""" +
+            """(?:(?:前奏|间奏|尾奏|主歌|副歌|桥段|过门|器乐|乐器|弦乐|管弦|民乐|钢琴|吉他|键盘|贝斯|鼓|电子|电音|摇滚|和声|合声|人声|音频|后期|配乐|伴奏|原创|重|重新|联合|协助|现场|杜比全景声|全景声|空间音频)\s*)?(?:作词|作曲|填词|谱曲|词曲|编曲|编写|编排|演奏|录制|录音|混音|混缩|缩混|母带|制作人?|监制)|""" +
+            """混音母带(?:处理|工程|工程师|师|室|棚)?|母带混音|母带后期(?:处理|制作)?|母带处理|母带工程|缩混母带|录混|""" +
+            """联合监制|执行监制|出品人?|发行|企划|统筹|后期|混音师|混音室|混音棚|母带师|母带室|母带棚|录音师|录音室|录音棚|""" +
             """和声|合声|和音|合音|配唱|配唱制作人|吉他|电吉他|木吉他|贝斯|贝司|钢琴|键盘|鼓手|弦乐|""" +
             """OP|SP|ISRC|Lyrics|Lyricist|Composer|Arranger|Producer|Mixing|Mastering|Vocals""" +
-            """)(?:\s*[/／&＆、·+]\s*[\u4e00-\u9fa5A-Za-z]{1,8})*\s+[\u4e00-\u9fa5A-Za-z0-9·•()（）/／&＆、\s]{1,28}$""",
+            """)(?:\s*(?:[/／&＆、·+]|与|和|及)\s*[\u4e00-\u9fa5A-Za-z]{1,10})*\s+[\u4e00-\u9fa5A-Za-z0-9·•()（）/／&＆、@._\-'\s]{1,36}$""",
         RegexOption.IGNORE_CASE,
+    )
+
+    // Matches any compound Chinese credit label ending with a production/crew role suffix + colon (e.g. "封面拍摄制作：阳棽", "音编修音：谭玉堂", "艺人经纪：青小桔@青桔娱乐")
+    private val roleSuffixCreditPattern = Regex(
+        """^[【\[（(]?\s*[\u4e00-\u9fa5A-Za-z0-9/／&＆、·+\s]{0,14}(?:""" +
+            """拍摄|摄影|修音|音编|调音|调校|对轨|经纪人?|企划|统筹|监制|出品人?|发行|宣发|宣传|推广|营销|""" +
+            """设计|美工|视觉|文案|版权|授权|代理|鸣谢|录音|录唱|混音|缩混|混缩|母带|编曲|作曲|作词|填词|谱曲|""" +
+            """制作人?|制作|编写|编排|演奏|录制|配唱|伴唱|和声|合声|和音|声乐|指导|助理|工程|工程师|""" +
+            """工作室|录音棚|录音室|混音棚|混音室|母带棚|母带室|唱片|厂牌""" +
+            """)(?:制作|处理|设计|工程|工程师|团队|公司|单位|方|室|棚|人|师)?\s*[】\]）)]?\s*[:：]\s*.*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Matches any credit line whose value tags a studio/label with "@" (e.g. "xxx：青小桔@青桔娱乐", "混音：周天澈@Studio21A")
+    private val atStudioCreditPattern = Regex(
+        """^[\u4e00-\u9fa5A-Za-z0-9/／&＆、·+\s]{1,14}[:：]\s*[^\n]{1,36}@[\u4e00-\u9fa5A-Za-z0-9_\-\.]{1,24}.*$""",
     )
 
     // Matches standalone instrumental / section placeholder lines (e.g. "前奏", "（间奏）", "纯音乐，请欣赏")
@@ -81,16 +99,77 @@ object LyricTimeline {
         RegexOption.IGNORE_CASE,
     )
 
-    private fun isMetadataOrCreditLine(text: String): Boolean {
-        val t = text.trim()
-        if (t.isEmpty()) return true
-        if (t.startsWith("{") && t.endsWith("}") && (t.contains("\"tx\"") || t.contains("\"c\"") || t.contains("\"t\""))) return true
+    private fun matchesCreditOrMeta(t: String): Boolean {
         if (leadingCreditPattern.matches(t)) return true
         if (spaceSeparatedCreditPattern.matches(t)) return true
+        if (roleSuffixCreditPattern.matches(t)) return true
+        if (atStudioCreditPattern.matches(t)) return true
         if (copyrightDisclaimerPattern.matches(t)) return true
         if (projectBannerPattern.matches(t)) return true
         if (standaloneInstrumentalPattern.matches(t)) return true
         return false
+    }
+
+    private fun isMetadataOrCreditLine(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return true
+        if (t.startsWith("{") && t.endsWith("}") && (t.contains("\"tx\"") || t.contains("\"c\"") || t.contains("\"t\""))) return true
+        if (matchesCreditOrMeta(t)) return true
+        val simplified = SongInfoMatch.simplify(t)
+        if (simplified != t && matchesCreditOrMeta(simplified)) return true
+        return false
+    }
+
+    /**
+     * Strips trailing prose punctuation (commas, periods, semicolons, colons, enumeration commas)
+     * from lyric line endings while preserving expressive punctuation (?, !, ..., quotes, parens, apostrophes).
+     */
+    private fun stripTrailingLinePunctuation(raw: String): String {
+        val trimmed = raw.trimEnd()
+        if (trimmed.isEmpty()) return trimmed
+        var end = trimmed.length
+        while (end > 0) {
+            val ch = trimmed[end - 1]
+            val shouldStrip = when (ch) {
+                '，', ',', '。', '、', '；', ';', '：', ':' -> true
+                '.' -> {
+                    // Preserve ellipsis (".." / "...") and only strip a standalone trailing period
+                    val prevIsDot = end >= 2 && trimmed[end - 2] == '.'
+                    !prevIsDot
+                }
+                else -> ch.isWhitespace()
+            }
+            if (shouldStrip) {
+                end--
+            } else {
+                break
+            }
+        }
+        return if (end == 0) trimmed else trimmed.substring(0, end)
+    }
+
+    private fun stripTrailingPunctuationFromWords(words: List<LyricWord>, cleanedLineText: String): List<LyricWord> {
+        if (words.isEmpty()) return words
+        val originalConcat = words.joinToString("") { it.text }.trimEnd()
+        if (originalConcat == cleanedLineText) return words
+        val mutable = words.toMutableList()
+        while (mutable.isNotEmpty()) {
+            val last = mutable.last()
+            // Check if the entire token is just trailing punctuation/whitespace first
+            val allStrippable = last.text.isNotEmpty() && last.text.all { ch ->
+                ch in "，,。、；;：:." || ch.isWhitespace()
+            } && !last.text.contains("..")
+            if (allStrippable) {
+                if (mutable.size == 1) break
+                mutable.removeAt(mutable.lastIndex)
+                continue
+            }
+            val cleanedLast = stripTrailingLinePunctuation(last.text)
+            if (cleanedLast == last.text) break
+            mutable[mutable.lastIndex] = last.copy(text = cleanedLast)
+            break
+        }
+        return mutable
     }
 
     private fun time(match: MatchResult): Long? {
@@ -274,14 +353,16 @@ object LyricTimeline {
         val sliced = if (start < end) lines.subList(start, end) else lines
         // 3. Remove any remaining credit/metadata, project banner, or copyright/anti-cover lines anywhere in the song
         val filtered = sliced.filterNot { line ->
+            if (line.isBg) return@filterNot false
             val t = line.text.trim()
             isMetadataOrCreditLine(t)
         }.ifEmpty { sliced }
         return filtered.map { line ->
-            val decText = decodeEntities(line.text)
-            val decTrans = decodeEntities(line.translation)
-            val decRoman = decodeEntities(line.romanization)
-            val decWords = if (line.words.isEmpty()) emptyList() else line.words.map { w -> w.copy(text = decodeEntities(w.text)) }
+            val decText = stripTrailingLinePunctuation(decodeEntities(line.text))
+            val decTrans = stripTrailingLinePunctuation(decodeEntities(line.translation))
+            val decRoman = stripTrailingLinePunctuation(decodeEntities(line.romanization))
+            val rawWords = if (line.words.isEmpty()) emptyList() else line.words.map { w -> w.copy(text = decodeEntities(w.text)) }
+            val decWords = stripTrailingPunctuationFromWords(rawWords, decText)
             if (decText == line.text && decTrans == line.translation && decRoman == line.romanization && decWords == line.words) {
                 line
             } else {
@@ -450,6 +531,15 @@ object LyricTimeline {
         val hasExplicitTags = detectedTags.any { it in explicitDuetTag }
         val shouldStripAndAnnotate = distinctNonChorus.size >= 2 || (hasExplicitTags && detectedTags.size >= 2)
         if (!shouldStripAndAnnotate) return lines
+        // Guard against any unrecognised intro credit lines (e.g. "RoleA：NameA", "RoleB：NameB" at 00:00..00:12)
+        // hijacking a solo song and flipping the entire rest of the song to right-aligned duet!
+        if (!hasExplicitTags && lines.size >= 8) {
+            val matchedIndices = matches.mapIndexedNotNull { idx, m -> if (m != null) idx else null }
+            val allInIntroCluster = matchedIndices.isNotEmpty() &&
+                matchedIndices.last() <= 6 &&
+                matchedIndices.all { lines[it].timeMs <= 12_000L }
+            if (allInIntroCluster) return lines
+        }
 
         val alreadyHasDuetFlags = lines.any { it.isDuet }
         var primarySpeaker: String? = null
@@ -527,7 +617,7 @@ object LyricTimeline {
                     .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
                     ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
                     ?.text
-                    ?.trim()
+                    ?.let { stripTrailingLinePunctuation(it.trim()) }
                     ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
                     .orEmpty()
             }
@@ -538,7 +628,7 @@ object LyricTimeline {
                     .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
                     ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
                     ?.text
-                    ?.trim()
+                    ?.let { stripTrailingLinePunctuation(it.trim()) }
                     ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
                     .orEmpty()
             }

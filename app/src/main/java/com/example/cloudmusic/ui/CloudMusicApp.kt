@@ -334,6 +334,7 @@ fun CloudMusicApp(
     var aodMinimalMode by rememberSaveable { mutableStateOf(false) }
     val handoffPeers by PlaybackHandoffManager.peers.collectAsStateWithLifecycle()
     var progressFromOptions by rememberSaveable { mutableStateOf(false) }
+    var qualityPickerFromOptions by rememberSaveable { mutableStateOf(false) }
     val musicVolume = rememberMusicVolume()
     var sourceSongs by remember { mutableStateOf(emptyList<Song>()) }
     val handoffIsPhone = LocalIsPhone.current
@@ -842,41 +843,6 @@ fun CloudMusicApp(
                 BackdropSurface.LIST
             }
             var activeDestinationCount by remember { mutableIntStateOf(0) }
-            @Composable
-            fun DestinationScreen(
-                surface: BackdropSurface = BackdropSurface.LIST,
-                showPhoneBack: Boolean = currentRoute != "home",
-                content: @Composable BoxScope.() -> Unit,
-            ) {
-                DisposableEffect(Unit) {
-                    activeDestinationCount++
-                    onDispose { activeDestinationCount = (activeDestinationCount - 1).coerceAtLeast(0) }
-                }
-                val backAction: (() -> Unit)? = if (isPhone && showPhoneBack) {
-                    { navController.popBackStack() }
-                } else {
-                    null
-                }
-                CompositionLocalProvider(LocalPhoneBack provides backAction) {
-                    Box(
-                        Modifier.fillMaxSize().drawBehind {
-                            val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
-                            drawRect(base)
-                        },
-                    ) {
-                        Backdrop(backdropImage, surface, sharedAuroraPhase)
-                        content()
-                    }
-                }
-            }
-
-            // Transition-only underlay live Backdrop behind SwipeDismissableNavHost:
-            // - At rest: activeDestinationCount == 1 -> 0 double shader (only the active opaque DestinationScreen
-            //   draws Backdrop, so previous pages NEVER ghost/linger through incoming pages!).
-            // - On frame 0 of predictive back gesture (PredictiveBackNavHost mounts previousEntry at progress=0f),
-            //   in-app navigation, Wear swipe-to-dismiss drag, or overlay: activeDestinationCount > 1 / swipeDragging
-            //   flips immediately so the container behind SwipeDismissableNavHost renders the live AGSL/Blur Backdrop
-            //   with zero unrendered edges on both system back gestures and in-app back buttons!
             val overlayOpen = playerOverlay != PlayerOverlay.NONE
             var lastSettledRoute by remember { mutableStateOf(currentRoute) }
             val routeChanging = currentRoute != lastSettledRoute
@@ -899,6 +865,39 @@ fun CloudMusicApp(
                 swipeDismissState.isAnimationRunning ||
                 swipeDismissState.currentValue != SwipeToDismissValue.Default ||
                 swipeDismissState.targetValue != SwipeToDismissValue.Default
+            @Composable
+            fun DestinationScreen(
+                surface: BackdropSurface = BackdropSurface.LIST,
+                showPhoneBack: Boolean = currentRoute != "home",
+                content: @Composable BoxScope.() -> Unit,
+            ) {
+                DisposableEffect(Unit) {
+                    activeDestinationCount++
+                    onDispose { activeDestinationCount = (activeDestinationCount - 1).coerceAtLeast(0) }
+                }
+                val backAction: (() -> Unit)? = if (isPhone && showPhoneBack) {
+                    { navController.popBackStack() }
+                } else {
+                    null
+                }
+                CompositionLocalProvider(LocalPhoneBack provides backAction) {
+                    Box(
+                        Modifier.fillMaxSize().drawBehind {
+                            if (!showUnderlayBackdrop) {
+                                val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
+                                drawRect(base)
+                            }
+                        },
+                    ) {
+                        if (!showUnderlayBackdrop) {
+                            Backdrop(backdropImage, surface, sharedAuroraPhase)
+                        }
+                        content()
+                    }
+                }
+            }
+
+
             Box(
                 Modifier.fillMaxSize().drawBehind {
                     val base = if (reduced) Background else lerp(Background, rootTone.value, 0.16f)
@@ -963,7 +962,7 @@ fun CloudMusicApp(
                                 musicVolume, currentRoute == "home" && playerOverlay == PlayerOverlay.NONE,
                                 local.connected && local.mediaId != null && local.durationMs > 0,
                                 { playerOverlay = PlayerOverlay.PLAYBACK_OPTIONS },
-                                openQualityPicker = if (!isRemote && (currentNetEaseTrack != null || currentExternalTrack != null)) ({ playerOverlay = PlayerOverlay.QUALITY_PICKER }) else null,
+                                openQualityPicker = if (!isRemote && (currentNetEaseTrack != null || currentExternalTrack != null)) ({ qualityPickerFromOptions = false; playerOverlay = PlayerOverlay.QUALITY_PICKER }) else null,
                                 onToggleSource = { libraryNetEaseMode = !libraryNetEaseMode },
                                 onRetryLyrics = { lyricRetryNonce++ },
                                 onAdjustSongLyricOffset = { nextOffset ->
@@ -1625,8 +1624,8 @@ fun CloudMusicApp(
                                 PlayerOverlay.COMMENTS,
                                 PlayerOverlay.LYRIC_POSTER,
                                 PlayerOverlay.EARBUD_CONTROLLER,
-                                PlayerOverlay.QUALITY_PICKER,
                             ) -> PlayerOverlay.PLAYBACK_OPTIONS
+                            playerOverlay == PlayerOverlay.QUALITY_PICKER -> if (qualityPickerFromOptions) PlayerOverlay.PLAYBACK_OPTIONS else PlayerOverlay.NONE
                             else -> PlayerOverlay.NONE
                         }
                     }
@@ -1648,8 +1647,7 @@ fun CloudMusicApp(
                                 PlayerOverlay.COMMENTS,
                                 PlayerOverlay.LYRIC_POSTER,
                                 PlayerOverlay.EARBUD_CONTROLLER,
-                                PlayerOverlay.QUALITY_PICKER,
-                            )
+                            ) || (playerOverlay == PlayerOverlay.QUALITY_PICKER && qualityPickerFromOptions)
                         val overlaySwipe = rememberSwipeToDismissBoxState()
                         LaunchedEffect(overlaySwipe.currentValue) {
                             if (overlaySwipe.currentValue == SwipeToDismissValue.Dismissed) {
@@ -1763,7 +1761,7 @@ fun CloudMusicApp(
                                                     else -> netEaseDirect.quality.value.label
                                                 },
                                                 onOpenQualityPicker = if (!isRemote && (activeDirect != null || currentExternalTrack != null)) {
-                                                    { playerOverlay = PlayerOverlay.QUALITY_PICKER }
+                                                    { qualityPickerFromOptions = true; playerOverlay = PlayerOverlay.QUALITY_PICKER }
                                                 } else null,
                                                 sleepTimerLabel = sleepTimerState.summaryLabel(),
                                                 sleepTimerActive = sleepTimerState.active,
@@ -3806,7 +3804,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
         return
     }
 
-    val pagerState = rememberPagerState(initialPage = selectedPage.coerceIn(0, 2)) { 3 }
+    val pagerState = rememberFoundationPagerState(initialPage = selectedPage.coerceIn(0, 2)) { 3 }
     var lastReportedPage by remember { mutableIntStateOf(selectedPage.coerceIn(0, 2)) }
 
     LaunchedEffect(pagerState) {
@@ -3817,7 +3815,6 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
     }
     LaunchedEffect(selectedPage) {
         val target = selectedPage.coerceIn(0, 2)
-        // Only animate when selectedPage was explicitly changed externally (never fight user swipes or source toggles!)
         if (target != lastReportedPage && target != pagerState.currentPage && !pagerState.isScrollInProgress) {
             lastReportedPage = target
             if (reduced) pagerState.scrollToPage(target) else pagerState.animateScrollToPage(target)
@@ -3841,38 +3838,30 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
         }
     }
 
-    val snapFling = PagerDefaults.snapFlingBehavior(
+    // Identical FoundationHorizontalPager & fling physics to Phone:
+    // - 1:1 finger tracking with 50% snap threshold (never prematurely snaps before halfway)
+    // - Zero AnimatedPage full-screen offscreen circular-clip re-rasterization per drag frame
+    // - Zero isScrollInProgress / targetPage recomposition stalls on touch-down
+    val watchFling = FoundationPagerDefaults.flingBehavior(
         state = pagerState,
-        maxFlingPages = 1,
-        snapPositionalThreshold = 0.48f,
-        snapAnimationSpec = if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 420f),
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        snapPositionalThreshold = 0.50f,
+        snapAnimationSpec = if (reduced) snap() else spring(dampingRatio = 0.88f, stiffness = 460f),
     )
 
-    HorizontalPagerScaffold(
-        pagerState = pagerState,
-        pageIndicator = {
-            HorizontalPageIndicator(
-                pagerState = pagerState,
-                selectedColor = MaterialTheme.colorScheme.primary,
-                unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f),
-                backgroundColor = Color.Transparent,
-            )
-        },
-    ) {
-        HorizontalPager(
+    val dotSelectedColor = MaterialTheme.colorScheme.primary
+    val dotUnselectedColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
+    Box(Modifier.fillMaxSize()) {
+        FoundationHorizontalPager(
             state = pagerState,
-            flingBehavior = snapFling,
+            flingBehavior = watchFling,
             beyondViewportPageCount = 1,
-            rotaryScrollableBehavior = null,
+            modifier = Modifier.fillMaxSize(),
         ) { panel ->
-            AnimatedPage(
-                pageIndex = panel,
-                pagerState = pagerState,
-                contentScrimColor = Color.Transparent,
-            ) {
+            Box(Modifier.fillMaxSize()) {
                 when (panel) {
                     0 -> {
-                        val libraryVisible = controlsActive && pagerState.currentPage == 0 && !pagerState.isScrollInProgress
+                        val libraryVisible = controlsActive && pagerState.currentPage == 0
                         AnimatedContent(
                             targetState = libraryNetEaseMode && netEasePanelContent != null,
                             transitionSpec = {
@@ -3929,13 +3918,34 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                         simplifyTraditional = simplifyTraditional,
                         lyricOffset = lyricOffset,
                         seek = seek,
-                        visible = controlsActive && (pagerState.currentPage == 2 || pagerState.targetPage == 2),
+                        visible = controlsActive && pagerState.currentPage == 2,
                         onRetry = onRetryLyrics,
                         onAdjustLyricOffset = onAdjustSongLyricOffset,
                         onToggleTranslation = onToggleTranslation,
                         onToggleRomanization = onToggleRomanization,
                     )
                 }
+            }
+        }
+        // Zero-recomposition GPU Canvas page indicator (reads pagerState purely in Draw phase)
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp)
+                .size(width = 34.dp, height = 6.dp),
+        ) {
+            val cy = size.height * 0.5f
+            val baseR = 2.2.dp.toPx()
+            val activeR = 2.8.dp.toPx()
+            val step = 11.dp.toPx()
+            val startX = size.width * 0.5f - step
+            val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+            for (i in 0..2) {
+                val dist = kotlin.math.abs(pos - i).coerceIn(0f, 1f)
+                val t = 1f - dist
+                val r = baseR + (activeR - baseR) * t
+                val col = lerp(dotUnselectedColor, dotSelectedColor, t)
+                drawCircle(color = col, radius = r, center = Offset(startX + i * step, cy))
             }
         }
     }

@@ -129,6 +129,7 @@ internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing:
                 val fill = scaledPath(fillInset)
                 val measure = PathMeasure().apply { setPath(ring, false) }
                 val elapsed = Path()
+                var lastDrawnFrac = -1f
                 val stroke = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round)
                 val auraRadius = size.maxDimension * 0.72f
                 val auraBrush = Brush.radialGradient(
@@ -147,11 +148,17 @@ internal fun MediaPlaybackButton(position: State<Long>, duration: Long, playing:
                     }
                     drawPath(fill, fillColor.value)
                     drawPath(ring, ringColor.value, style = stroke)
-                    elapsed.reset()
                     val value = if (duration > 0L) (smoothPosMs.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
                     if (value > 0f) {
-                        measure.getSegment(0f, measure.length * value, elapsed)
+                        if (kotlin.math.abs(value - lastDrawnFrac) >= 0.0015f || lastDrawnFrac < 0f) {
+                            elapsed.reset()
+                            measure.getSegment(0f, measure.length * value, elapsed)
+                            lastDrawnFrac = value
+                        }
                         drawPath(elapsed, fillColor.value, style = stroke)
+                    } else if (lastDrawnFrac != 0f) {
+                        elapsed.reset()
+                        lastDrawnFrac = 0f
                     }
                 }
             }

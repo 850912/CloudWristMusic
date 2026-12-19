@@ -474,4 +474,67 @@ class LyricTimelineTest {
         assertEquals(1, LyricTimeline.unpackAnchor(packed))
         assertEquals(-1, LyricTimeline.unpackCoActive(packed))
     }
+
+    @Test
+    fun stripsCompoundMixMasterTraditionalAndEnglishByCredits() {
+        val raw = """
+            [00:00.00]两难 - 加木
+            [00:00.50]作词：加木
+            [00:01.00]作曲：加木
+            [00:01.50]混音母带：谭玉堂
+            [00:02.00]混音母帶: 譚玉堂
+            [00:02.50]混音与母带：张三
+            [00:03.00]母带后期处理：李四
+            [00:03.50]缩混/母带：王五
+            [00:04.00]【混音母带】谭玉堂
+            [00:04.50]混音母带 谭玉堂@鸣声在野
+            [00:05.00]Mixed & Mastered by John Doe
+            [00:05.50]Mastered by Sterling Sound
+            [00:12.00]你到底在为谁等待，
+            [00:16.00]无人内心潮澎湃。
+        """.trimIndent()
+        val parsed = LyricTimeline.parse(LyricsResult(raw, synced = true), preferWordSynced = false)
+        assertEquals(listOf("你到底在为谁等待", "无人内心潮澎湃"), parsed.map { it.text })
+    }
+
+    @Test
+    fun stripsTrailingProsePunctuationOnLinesAndWordsWhilePreservingExpressiveEndings() {
+        val result = LyricsResult(
+            text = "[00:01.00]你到底在为谁等待，\n[00:04.00]无人内心潮澎湃。\n[00:07.00]期不期待？\n[00:10.00]慢慢来...\n[00:13.00]Keep runnin'\n[00:16.00]I miss you.",
+            synced = true,
+            wordSyncedText = "[1000,2000](1000,1000,0)你到底在为谁(2000,800,0)等待(2800,200,0)，\n[4000,2000](4000,1000,0)无人内心(5000,1000,0)潮澎湃。\n[7000,1500](7000,1500,0)期不期待？\n[10000,1500](10000,1500,0)慢慢来...\n[13000,1500](13000,1500,0)Keep runnin'\n[16000,1500](16000,1500,0)I miss you.",
+        )
+        val parsed = LyricTimeline.parse(result, preferWordSynced = true)
+        assertEquals(
+            listOf("你到底在为谁等待", "无人内心潮澎湃", "期不期待？", "慢慢来...", "Keep runnin'", "I miss you"),
+            parsed.map { it.text },
+        )
+        assertEquals("你到底在为谁等待", parsed[0].words.joinToString("") { it.text })
+        assertEquals(2, parsed[0].words.size) // standalone trailing "，" word removed cleanly
+        assertEquals("无人内心潮澎湃", parsed[1].words.joinToString("") { it.text })
+        assertEquals("期不期待？", parsed[2].words.joinToString("") { it.text })
+        assertEquals("慢慢来...", parsed[3].words.joinToString("") { it.text })
+    }
+
+    @Test
+    fun stripsPhotographyAudioEditAgentCreditsAndNeverFlipsSoloSongToDuet() {
+        val raw = """
+            [00:00.00]遐想 - 郑润泽
+            [00:00.50]作词：郑润泽
+            [00:01.00]作曲：郑润泽
+            [00:01.50]封面拍摄制作：阳棽
+            [00:02.00]音编修音：谭玉堂
+            [00:02.50]艺人经纪：青小桔@青桔娱乐
+            [00:03.00]出品：武汉青桔音乐文化传媒有限公司
+            [00:15.00]想起我们初次紧张
+            [00:19.00]别迷茫
+            [00:23.00]是那些回忆不知不觉被遗忘
+        """.trimIndent()
+        val parsed = LyricTimeline.parse(LyricsResult(raw, synced = true), preferWordSynced = false)
+        assertEquals(
+            listOf("想起我们初次紧张", "别迷茫", "是那些回忆不知不觉被遗忘"),
+            parsed.map { it.text },
+        )
+        assertTrue(parsed.none { it.isDuet })
+    }
 }

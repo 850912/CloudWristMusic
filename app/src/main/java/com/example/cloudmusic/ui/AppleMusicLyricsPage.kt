@@ -504,7 +504,7 @@ internal fun AppleLyricsPage(
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val dragged by state.interactionSource.collectIsDraggedAsState()
-    var userTouching by remember { mutableStateOf(false) }
+    val userTouchingRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var following by remember(trackKey) { mutableStateOf(true) }
     var lastManualBrowseMs by remember { mutableLongStateOf(0L) }
     var viewportHeight by remember { mutableIntStateOf(0) }
@@ -590,7 +590,7 @@ internal fun AppleLyricsPage(
         animationsOff,
         hasIntroGap,
     ) {
-        if (visible && following && !userTouching && lines.isNotEmpty() && viewportHeight > 0) {
+        if (visible && following && !userTouchingRef.get() && lines.isNotEmpty() && viewportHeight > 0) {
             val itemOffset = if (hasIntroGap) 1 else 0
             val listIndex = if (hasIntroGap && scrollActive < 0) 0 else (scrollActive.coerceAtLeast(0) + itemOffset)
             val visibleItem = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIndex }
@@ -681,9 +681,7 @@ internal fun AppleLyricsPage(
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val anyPressed = event.changes.any { it.pressed }
-                        if (anyPressed != userTouching) {
-                            userTouching = anyPressed
-                        }
+                        userTouchingRef.set(anyPressed)
                         if (isPhone && event.type == PointerEventType.Press) {
                             lastInteractionMs = SystemClock.uptimeMillis()
                             currentOnImmersiveChange(false)
@@ -1422,9 +1420,9 @@ private fun AppleInterludeDotsSlot(
         val enterFadeMs = 180f
         val dotEnterFadeMs = 750f
         val dotEnterStaggerMs = 80f
-        val breatheBasePeriodMs = 4_000f
+        val breatheBasePeriodMs = 6_400f
         val fallbackHoldThresholdMs = 3_000f
-        val breatheMaxScale = 1.25f
+        val breatheMaxScale = 1.15f
         val breatheMinScale = 0.40f
         val dotInactiveOpacity = 0.20f
         val dotActiveOpacity = 0.90f
@@ -1592,7 +1590,7 @@ internal fun AppleLyricRow(
     val spatialSpec: FiniteAnimationSpec<Float> = if (reduced) {
         snap()
     } else {
-        spring(dampingRatio = 0.80f, stiffness = 230f)
+        spring(dampingRatio = 1.0f, stiffness = 220f)
     }
 
     val bgDim = if (isBg) 0.78f else 1.0f
@@ -1648,9 +1646,7 @@ internal fun AppleLyricRow(
         when (state) {
             0 -> 1.00f
             -99 -> 0.96f
-            1 -> 0.94f
-            -1 -> 0.91f
-            else -> 0.89f
+            else -> 0.93f
         }
     }
 
