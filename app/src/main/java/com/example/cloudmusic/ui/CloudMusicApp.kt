@@ -2395,14 +2395,39 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
                         selected: Boolean = false, enabled: Boolean = true,
                         mediaAction: Boolean = false) {
     val size = if (primary) 56.dp else 48.dp
+    val iconFade = motionDuration(LocalUiCustomization.current.fadeDuration)
     val haptics = rememberWatchHaptics()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val customization = LocalUiCustomization.current
     val reduced = LocalReducedMotion.current
-    val activePress = pressed && enabled && !reduced && customization.animationsEnabled
-    val pressSpec: FiniteAnimationSpec<Float> = if (reduced) snap() else tween(95, easing = FastOutSlowInEasing)
-    val scale = animateFloatAsState(if (activePress) 0.89f else 1f, pressSpec, label = "icon-press")
+    val animAllowed = enabled && !reduced && customization.animationsEnabled
+    var tapPulse by remember { mutableStateOf(false) }
+    LaunchedEffect(tapPulse) {
+        if (tapPulse) {
+            delay(50L)
+            tapPulse = false
+        }
+    }
+    val activePress = (pressed || tapPulse) && animAllowed
+    // Single synchronized GPU-phase spring Animatable — zero per-frame recomposition
+    val pressProgress = remember { Animatable(0f) }
+    LaunchedEffect(activePress, reduced) {
+        val target = if (activePress) 1f else 0f
+        if (reduced) {
+            pressProgress.snapTo(target)
+        } else {
+            pressProgress.animateTo(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.52f, stiffness = 580f),
+            )
+        }
+    }
+    val skipTiltDir = when (icon) {
+        Icons.Rounded.SkipPrevious -> -1f
+        Icons.Rounded.SkipNext -> 1f
+        else -> 0f
+    }
     val colors = if (mediaAction) IconButtonDefaults.filledIconButtonColors(
         containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary
     ) else if (primary || selected) IconButtonDefaults.filledIconButtonColors(
@@ -2414,25 +2439,31 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
     FilledIconButton(
         onClick = {
             haptics.tap()
+            if (animAllowed) tapPulse = true
             onClick()
         },
         enabled = enabled,
         modifier = Modifier.size(size).graphicsLayer {
-            val s = scale.value
+            val s = 1f - 0.13f * pressProgress.value
             scaleX = s
             scaleY = s
         },
         interactionSource = interaction,
+        shapes = IconButtonDefaults.animatedShapes(),
         colors = colors,
         border = null,
     ) {
-        Icon(
-            icon,
-            label,
-            Modifier.size(if (primary) 30.dp else 23.dp),
-            tint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
-                else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White,
-        )
+        AnimatedContent(icon, transitionSpec = { fadeIn(tween(iconFade)) togetherWith fadeOut(tween(iconFade)) }, label = "icon") {
+            Icon(
+                it,
+                label,
+                Modifier.size(if (primary) 30.dp else 23.dp).graphicsLayer {
+                    rotationZ = skipTiltDir * 10f * pressProgress.value
+                },
+                tint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
+                    else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+            )
+        }
     }
 }
 
@@ -2497,7 +2528,21 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
         )
         return
     }
-    val fixedCorner = if (songRow) SongCorner else OptionCorner
+    val idleCorner = if (songRow) SongCorner else OptionCorner
+    val pressedCorner = if (songRow) SongPressedCorner else OptionPressedCorner
+    val cornerMorph = remember { Animatable(0f) }
+    val morphActive = (activePress || tapFlash) && !reduced && customization.animationsEnabled
+    LaunchedEffect(morphActive, reduced) {
+        val target = if (morphActive) 1f else 0f
+        if (reduced) {
+            cornerMorph.snapTo(target)
+        } else {
+            cornerMorph.animateTo(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+            )
+        }
+    }
     FilledTonalButton(
         onClick = {
             haptics.tap()
@@ -2512,9 +2557,14 @@ internal fun SurfaceButton(modifier: Modifier = Modifier, selected: Boolean = fa
                 val s = holdScale.value
                 scaleX = s
                 scaleY = s
+                val idlePx = idleCorner.toPx()
+                val pressedPx = pressedCorner.toPx()
+                val r = (idlePx + (pressedPx - idlePx) * cornerMorph.value).coerceAtLeast(0f)
+                shape = RoundedCornerShape(r)
+                clip = true
             }
             .semantics { this.selected = selected },
-        shape = RoundedCornerShape(fixedCorner),
+        shape = androidx.compose.ui.graphics.RectangleShape,
         interactionSource = interaction,
         transformation = transformation,
         colors = ButtonDefaults.filledTonalButtonColors(containerColor = fillState.value, contentColor = Foreground),
@@ -2652,6 +2702,72 @@ private fun GeneratedCover(title: String, artist: String) {
 }
 
 private data class TrackCover(val track: String, val artwork: Bitmap?)
+
+@Composable
+private fun WatchPlayerBottomPills(
+    reduced: Boolean,
+    openVolume: () -> Unit,
+    openOptions: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val volInteraction = remember { MutableInteractionSource() }
+    val optInteraction = remember { MutableInteractionSource() }
+    val volPressed by volInteraction.collectIsPressedAsState()
+    val optPressed by optInteraction.collectIsPressedAsState()
+    val volAnim = remember { Animatable(0f) }
+    val optAnim = remember { Animatable(0f) }
+    val spatialSpec = if (reduced) snap<Float>() else MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    LaunchedEffect(volPressed, reduced) {
+        val target = if (volPressed && !reduced) 1f else 0f
+        if (reduced) volAnim.snapTo(target) else volAnim.animateTo(target, spatialSpec)
+    }
+    LaunchedEffect(optPressed, reduced) {
+        val target = if (optPressed && !reduced) 1f else 0f
+        if (reduced) optAnim.snapTo(target) else optAnim.animateTo(target, spatialSpec)
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilledIconButton(
+            onClick = openVolume,
+            modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
+                val vp = volAnim.value
+                val op = optAnim.value
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                scaleX = (1f + 0.14f * vp - 0.14f * op).coerceIn(0.84f, 1.18f)
+                scaleY = 1f - 0.04f * vp
+            },
+            interactionSource = volInteraction,
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            ),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, "调节音量", Modifier.size(23.dp))
+        }
+        FilledIconButton(
+            onClick = openOptions,
+            modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
+                val vp = volAnim.value
+                val op = optAnim.value
+                transformOrigin = TransformOrigin(1f, 0.5f)
+                scaleX = (1f + 0.14f * op - 0.14f * vp).coerceIn(0.84f, 1.18f)
+                scaleY = 1f - 0.04f * op
+            },
+            interactionSource = optInteraction,
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            ),
+        ) {
+            Icon(Icons.Rounded.MoreVert, "更多播放选项", Modifier.size(23.dp))
+        }
+    }
+}
 
 @Composable
 private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing: Boolean, position: State<Long>, duration: Long,
@@ -2799,53 +2915,16 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
             MediaPlaybackButton(position, duration, playing, togglePlayback, diameter = if (compact) 60.dp else 68.dp, active = inputActive)
             IconControl(Icons.Rounded.SkipNext, "下一首", nextTrack, mediaAction = true)
         }
-        val volInteraction = remember { MutableInteractionSource() }
-        val optInteraction = remember { MutableInteractionSource() }
-        val volPressed by volInteraction.collectIsPressedAsState()
-        val optPressed by optInteraction.collectIsPressedAsState()
-        val btnScaleSpec: FiniteAnimationSpec<Float> = if (reduced) snap() else tween(95, easing = FastOutSlowInEasing)
-        val volScale = animateFloatAsState(if (volPressed && !reduced) 0.91f else 1f, btnScaleSpec, label = "vol-s")
-        val optScale = animateFloatAsState(if (optPressed && !reduced) 0.91f else 1f, btnScaleSpec, label = "opt-s")
-        Row(
+        WatchPlayerBottomPills(
+            reduced = reduced,
+            openVolume = openVolume,
+            openOptions = openOptions,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = maxOf(maxHeight * if (compact) 0.12f else 0.14f, 22.dp))
                 .widthIn(min = 120.dp, max = 148.dp)
                 .fillMaxWidth(0.64f),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilledIconButton(
-                onClick = openVolume,
-                modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
-                    val s = volScale.value
-                    scaleX = s
-                    scaleY = s
-                },
-                interactionSource = volInteraction,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                ),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.VolumeUp, "调节音量", Modifier.size(23.dp))
-            }
-            FilledIconButton(
-                onClick = openOptions,
-                modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
-                    val s = optScale.value
-                    scaleX = s
-                    scaleY = s
-                },
-                interactionSource = optInteraction,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                ),
-            ) {
-                Icon(Icons.Rounded.MoreVert, "更多播放选项", Modifier.size(23.dp))
-            }
-        }
+        )
         AnimatedVisibility(
             visible = !playbackError.isNullOrBlank(),
             enter = fadeIn(tween(180)) + scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.90f),

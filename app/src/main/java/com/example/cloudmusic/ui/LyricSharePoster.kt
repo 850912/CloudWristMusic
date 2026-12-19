@@ -508,8 +508,12 @@ internal object LyricSharePosterRenderer {
         artistLayout.draw(canvas)
         canvas.restore()
 
+        val cardInset = if (hasCardFrame) 34f * scale else 0f
         val footerHeight = if (hasCardFrame) 196f * scale else 168f * scale
         val footerTop = height - footerHeight
+        val footerBottom = height - cardInset
+        val innerFooterHeight = (footerBottom - footerTop).coerceAtLeast(128f * scale)
+        val footerCenterY = footerTop + innerFooterHeight / 2f
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isLight) AndroidColor.argb(30, 0, 0, 0) else AndroidColor.argb(42, 255, 255, 255)
             strokeWidth = (2f * scale).coerceAtLeast(1f)
@@ -527,9 +531,9 @@ internal object LyricSharePosterRenderer {
             textSize = 24f * scale
             typeface = harmonyBase
         }
-        canvas.drawText("云腕音乐", padH, footerTop + 74f * scale, brandPaint)
+        canvas.drawText("云腕音乐", padH, footerCenterY - 8f * scale, brandPaint)
         val footerSub = if (includeQrCode && qrFooterFeedbackHint) "扫码进入反馈页 · 酷安 / 抖音" else "CloudWrist Music • Lyrics Card"
-        canvas.drawText(footerSub, padH, footerTop + 112f * scale, subBrandPaint)
+        canvas.drawText(footerSub, padH, footerCenterY + 30f * scale, subBrandPaint)
 
         if (includeQrCode) {
             val qrBmp = feedbackQrBitmap(context)
@@ -537,7 +541,7 @@ internal object LyricSharePosterRenderer {
                 val qrOuterSize = 114f * scale
                 val qrRight = width - padH
                 val qrLeft = qrRight - qrOuterSize
-                val qrTop = footerTop + (footerHeight - qrOuterSize) / 2f
+                val qrTop = footerTop + (innerFooterHeight - qrOuterSize) / 2f
                 val qrCardRect = RectF(qrLeft, qrTop, qrRight, qrTop + qrOuterSize)
                 val qrBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = AndroidColor.WHITE

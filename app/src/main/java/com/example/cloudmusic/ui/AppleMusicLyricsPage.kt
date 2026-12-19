@@ -2036,6 +2036,12 @@ private fun AppleLyricText(
                                 val lastSpan = spans.last()
                                 if (position <= firstSpan.startMs) continue
 
+                                var inInterSpanGap = false
+                                var gapPrevRightPx = track.lineLeftPx
+                                var gapNextLeftPx = Float.POSITIVE_INFINITY
+                                var activeSpanAfterGapIdx = -1
+                                var prevCompletedRightBeforeActive = track.lineLeftPx
+
                                 val sweepX: Float = when {
                                     position >= lastSpan.endMs -> track.lineRightPx + featherPx
                                     else -> {
@@ -2045,33 +2051,65 @@ private fun AppleLyricText(
                                             if (position >= s.endMs) {
                                                 if (s.rightPx > maxX) maxX = s.rightPx
                                                 val next = spans.getOrNull(idx + 1)
-                                                if (next != null && position < next.startMs && next.startMs > s.endMs) {
-                                                    val gapT = ((position - s.endMs).toFloat() / (next.startMs - s.endMs)).coerceIn(0f, 1f)
-                                                    val bridgeX = s.rightPx + (next.leftPx - s.rightPx) * gapT
-                                                    if (bridgeX > maxX) maxX = bridgeX
+                                                if (next != null && position < next.startMs) {
+                                                    inInterSpanGap = true
+                                                    gapPrevRightPx = maxOf(gapPrevRightPx, s.rightPx)
+                                                    gapNextLeftPx = minOf(gapNextLeftPx, next.leftPx)
                                                 }
                                             } else if (position > s.startMs) {
                                                 val raw = ((position - s.startMs).toFloat() / (s.endMs - s.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
                                                 val curX = s.leftPx + (s.rightPx - s.leftPx) * raw
                                                 if (curX > maxX) maxX = curX
+                                                val prev = spans.getOrNull(idx - 1)
+                                                if (prev != null && (s.startMs > prev.endMs + 25L || s.leftPx > prev.rightPx + 2f)) {
+                                                    activeSpanAfterGapIdx = idx
+                                                    prevCompletedRightBeforeActive = maxOf(prevCompletedRightBeforeActive, prev.rightPx)
+                                                }
+                                                val next = spans.getOrNull(idx + 1)
+                                                if (next != null && next.startMs > s.endMs + 25L && position < next.startMs) {
+                                                    gapNextLeftPx = minOf(gapNextLeftPx, next.leftPx)
+                                                }
                                             }
                                         }
                                         maxX
                                     }
                                 }
 
-                                val firstDur = (firstSpan.endMs - firstSpan.startMs).coerceAtLeast(1L)
-                                val rampWindow = minOf(120L, firstDur).toFloat()
-                                val entryRamp = ((position - firstSpan.startMs).toFloat() / rampWindow).coerceIn(0f, 1f)
-                                val forwardFeather = featherPx * 0.48f * entryRamp
+                                val rampSpan = if (activeSpanAfterGapIdx >= 0) spans[activeSpanAfterGapIdx] else firstSpan
+                                val rampDur = (rampSpan.endMs - rampSpan.startMs).coerceAtLeast(1L)
+                                val rampWindow = minOf(120L, rampDur).toFloat()
+                                val entryRamp = ((position - rampSpan.startMs).toFloat() / rampWindow).coerceIn(0f, 1f)
+                                val forwardFeather = if (inInterSpanGap) 0f else featherPx * 0.48f * entryRamp
                                 val backwardFeather = featherPx * 0.56f
 
-                                val gradStart = sweepX - backwardFeather
-                                val gradEnd = sweepX + forwardFeather
+                                val rawGradStart = if (inInterSpanGap) {
+                                    // Keep completed pre-space word 100% solid bright without trailing dim fade
+                                    gapPrevRightPx
+                                } else {
+                                    val baseStart = sweepX - backwardFeather
+                                    if (activeSpanAfterGapIdx >= 0) {
+                                        // Never let the post-space word's backward feather momentarily dim the finished pre-space word
+                                        maxOf(baseStart, prevCompletedRightBeforeActive)
+                                    } else {
+                                        baseStart
+                                    }
+                                }
+                                val rawGradEnd = if (inInterSpanGap) {
+                                    gapPrevRightPx + 0.5f
+                                } else {
+                                    sweepX + forwardFeather
+                                }
+                                // Never let forward feather spill across a space into the next unstarted word
+                                val maxAllowedRight = if (gapNextLeftPx.isFinite()) {
+                                    minOf(track.lineRightPx + 4f, gapNextLeftPx - 0.5f)
+                                } else {
+                                    track.lineRightPx + 4f
+                                }
+                                val gradStart = rawGradStart.coerceAtMost(maxAllowedRight)
+                                val gradEnd = rawGradEnd.coerceAtMost(maxAllowedRight)
                                 val clipLeft = track.lineLeftPx - 2f
-                                val clipRight = track.lineRightPx + 4f
                                 if (gradEnd <= clipLeft) continue
-                                val effectiveRight = gradEnd.coerceAtMost(clipRight)
+                                val effectiveRight = gradEnd
                                 if (effectiveRight <= clipLeft) continue
 
                                 val activeLongs = activeLongsByTrack.getOrNull(tIdx).orEmpty()

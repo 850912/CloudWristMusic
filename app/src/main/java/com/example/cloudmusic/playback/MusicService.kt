@@ -397,6 +397,7 @@ internal object ExternalPlaybackHost {
 class MusicService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
+    private var spatializerStateCleanup: (() -> Unit)? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var netEaseRepository: NetEaseDirectRepository
     private lateinit var netEaseDownloadRepository: NetEaseDownloadRepository
@@ -452,7 +453,8 @@ class MusicService : MediaSessionService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2 && audioMgr != null) {
                 runCatching {
                     val sp = audioMgr.spatializer
-                    sp.isAvailable && sp.isEnabled
+                    sp.isAvailable && sp.isEnabled &&
+                        sp.immersiveAudioLevel != android.media.Spatializer.SPATIALIZER_IMMERSIVE_LEVEL_NONE
                 }.getOrDefault(false)
             } else {
                 false
@@ -494,6 +496,29 @@ class MusicService : MediaSessionService() {
             .build()
         exoPlayer = player
         player.setPlaybackSpeed(audioEffects.currentSpeed)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2 && audioMgr != null) {
+            runCatching {
+                val sp = audioMgr.spatializer
+                val mainExec = ContextCompat.getMainExecutor(this)
+                val listener = object : android.media.Spatializer.OnSpatializerStateChangedListener {
+                    override fun onSpatializerEnabledChanged(spatializer: android.media.Spatializer, enabled: Boolean) {
+                        if (NetEasePlaybackHost.audioBadge.value == AudioQualityBadge.DOLBY_ATMOS) {
+                            trackSelector.parameters = trackSelector.buildUponParameters().build()
+                        }
+                    }
+
+                    override fun onSpatializerAvailableChanged(spatializer: android.media.Spatializer, available: Boolean) {
+                        if (NetEasePlaybackHost.audioBadge.value == AudioQualityBadge.DOLBY_ATMOS) {
+                            trackSelector.parameters = trackSelector.buildUponParameters().build()
+                        }
+                    }
+                }
+                sp.addOnSpatializerStateChangedListener(mainExec, listener)
+                spatializerStateCleanup = {
+                    runCatching { sp.removeOnSpatializerStateChangedListener(listener) }
+                }
+            }
+        }
 
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
@@ -1674,6 +1699,8 @@ class MusicService : MediaSessionService() {
         updateWearOngoingActivity(isPlaying = false, title = "")
         exoPlayer?.let { p -> runCatching { publishWidgetSnapshot(p) } }
         saveQueueSnapshot()
+        spatializerStateCleanup?.invoke()
+        spatializerStateCleanup = null
         btReceiver?.let { runCatching { unregisterReceiver(it) } }
         btReceiver = null
         dispatchScrobble(scrobbleTracker.flush(completed = false))
