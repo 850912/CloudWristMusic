@@ -73,6 +73,7 @@ internal data class ScrobblePayload(
     val songId: Long,
     val playedSeconds: Long,
     val completed: Boolean,
+    val totalSeconds: Long = 0L,
 )
 
 /**
@@ -146,6 +147,7 @@ internal class ScrobbleSessionTracker(
             songId = activeSongId,
             playedSeconds = playedSec,
             completed = completed,
+            totalSeconds = (activeDurationMs / 1_000L).coerceAtLeast(playedSec),
         )
     }
 }
@@ -647,7 +649,7 @@ class MusicService : MediaSessionService() {
                 }
                 val skippedPrev = scrobbleTracker.onTrackChanged(songId, dur, player.isPlaying)
                 if (!completedPrev) dispatchScrobble(skippedPrev)
-                if (songId > 0L) dispatchStartPlay(songId)
+                if (songId > 0L) dispatchStartPlay(songId, (dur / 1_000L).coerceAtLeast(0L))
 
                 val mTitle = mediaItem?.mediaMetadata?.title?.toString().orEmpty()
                 val mArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
@@ -683,7 +685,7 @@ class MusicService : MediaSessionService() {
                             repeatOne -> {
                                 startPlayReportedSongId = 0L
                                 val repeatSongId = extractCloudSongId(player.currentMediaItem)
-                                if (repeatSongId > 0L) dispatchStartPlay(repeatSongId)
+                                if (repeatSongId > 0L) dispatchStartPlay(repeatSongId, (player.duration / 1_000L).coerceAtLeast(0L))
                                 player.seekTo(0L)
                                 player.play()
                             }
@@ -1619,12 +1621,15 @@ class MusicService : MediaSessionService() {
         return 0L
     }
 
-    private fun dispatchStartPlay(songId: Long) {
+    private fun dispatchStartPlay(songId: Long, totalSeconds: Long = 0L) {
         if (songId <= 0L) return
         startPlayReportedSongId = 0L
         scrobbleScope.launch {
             runCatching {
-                val ok = netEaseRepository.reportStartPlay(songId = songId)
+                val ok = netEaseRepository.reportStartPlay(
+                    songId = songId,
+                    totalSeconds = totalSeconds,
+                )
                 if (ok) startPlayReportedSongId = songId
             }
         }
@@ -1641,6 +1646,7 @@ class MusicService : MediaSessionService() {
                     playedSeconds = payload.playedSeconds,
                     completed = payload.completed,
                     sendStartPlay = needStartPlay,
+                    totalSeconds = payload.totalSeconds,
                 )
             }.getOrDefault(false)
             if (ok) {

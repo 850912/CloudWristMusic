@@ -1505,16 +1505,57 @@ class NetEaseDirectRepository(context: Context) {
         return runCatching { fetchLikedPlaylistId() }.getOrNull()?.takeIf { it > 0L } ?: 0L
     }
 
+    private fun ncblCookieMap(): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for ((k, v) in sessionCookies) {
+            if (v.isNotBlank() && !k.equals("MUSIC_A", ignoreCase = true)) map[k] = v
+        }
+        musicU()?.let { map["MUSIC_U"] = it }
+        csrf().takeIf { it.isNotBlank() }?.let { map["__csrf"] = it }
+        map["deviceId"] = deviceId()
+        return map
+    }
+
+    private fun currentNcblQualityMeta(): Pair<Int, String> = when (_quality.value) {
+        NetEaseQuality.DOLBY -> 768 to "dolby"
+        NetEaseQuality.LOSSLESS -> 999 to "lossless"
+        NetEaseQuality.EXHIGH -> 320 to "exhigh"
+        NetEaseQuality.STANDARD -> 128 to "standard"
+    }
+
     /**
-     * Reports `startplay` to NetEase `clientlog.music.163.com` so the track is recorded
-     * in official "Recent Plays" immediately when playback begins.
+     * Reports official Desktop NCBL v3 `_plv` (startplay) to `clientlog3.music.163.com`
+     * so the track is permanently recorded in NetEase "Recent Plays", with automatic fallback
+     * to `clientlog.music.163.com` EAPI `startplay`.
      */
     suspend fun reportStartPlay(
         songId: Long,
         sourceId: Long = 0L,
+        totalSeconds: Long = 0L,
+        source: String = "list",
     ): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
         val effectiveSourceId = resolveScrobbleSourceId(sourceId)
+        val (bitrateKbps, level) = currentNcblQualityMeta()
+        val ncblRes = runCatching {
+            NetEaseNcblReporter.uploadPlaybackReport(
+                req = NetEaseNcblReporter.PlaybackReport(
+                    songId = songId,
+                    sourceId = if (effectiveSourceId > 0L) effectiveSourceId.toString() else songId.toString(),
+                    source = source,
+                    event = NetEaseNcblReporter.PlaybackEvent.PLV,
+                    playedSec = 0L,
+                    totalSec = totalSeconds.coerceAtLeast(0L),
+                    completed = false,
+                    bitrateKbps = bitrateKbps,
+                    level = level,
+                ),
+                cookies = ncblCookieMap(),
+                fallbackDeviceId = deviceId(),
+            )
+        }.getOrNull()
+        if (ncblRes?.accepted == true) return@withContext true
+
         val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
         val resp = postEapi(
             apiPath = "/api/feedback/weblog",
@@ -1526,10 +1567,11 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     /**
-     * Reports actual playback listening duration to NetEase Cloud Music via `clientlog.music.163.com`
-     * EAPI (`play` with macOS `os=osx` client profile and string `sourceId`), which is required by
-     * NetEase's current backend so listening duration and song count/ranking actually increment.
-     * Only sends a companion `startplay` if [sendStartPlay] is true (i.e. not already sent at start).
+     * Reports actual playback listening duration to NetEase Cloud Music using the official
+     * Desktop NCBL v3 encrypted binary protocol (`clientlog3.music.163.com`, `_plv` + `_pld`),
+     * which passes NetEase's server-side anti-cheat and permanently credits Recent Plays,
+     * Listening Duration, and Weekly/All-Time Rankings. Falls back to `clientlog` EAPI only
+     * if NCBL v3 upload fails.
      */
     suspend fun scrobbleTrack(
         songId: Long,
@@ -1538,6 +1580,7 @@ class NetEaseDirectRepository(context: Context) {
         completed: Boolean = true,
         source: String = "list",
         sendStartPlay: Boolean = false,
+        totalSeconds: Long = 0L,
     ): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || playedSeconds < 1L) return@withContext false
         if (musicU().isNullOrBlank()) {
@@ -1545,6 +1588,54 @@ class NetEaseDirectRepository(context: Context) {
             return@withContext false
         }
         val effectiveSourceId = resolveScrobbleSourceId(sourceId)
+        val effectiveSourceIdStr = if (effectiveSourceId > 0L) effectiveSourceId.toString() else songId.toString()
+        val effectiveTotal = totalSeconds.coerceAtLeast(playedSeconds)
+        val (bitrateKbps, level) = currentNcblQualityMeta()
+        val cookies = ncblCookieMap()
+        val devId = deviceId()
+
+        if (sendStartPlay) {
+            runCatching {
+                NetEaseNcblReporter.uploadPlaybackReport(
+                    req = NetEaseNcblReporter.PlaybackReport(
+                        songId = songId,
+                        sourceId = effectiveSourceIdStr,
+                        source = source,
+                        event = NetEaseNcblReporter.PlaybackEvent.PLV,
+                        playedSec = 0L,
+                        totalSec = effectiveTotal,
+                        completed = false,
+                        bitrateKbps = bitrateKbps,
+                        level = level,
+                    ),
+                    cookies = cookies,
+                    fallbackDeviceId = devId,
+                )
+            }
+        }
+        val ncblPld = runCatching {
+            NetEaseNcblReporter.uploadPlaybackReport(
+                req = NetEaseNcblReporter.PlaybackReport(
+                    songId = songId,
+                    sourceId = effectiveSourceIdStr,
+                    source = source,
+                    event = NetEaseNcblReporter.PlaybackEvent.PLD,
+                    playedSec = playedSeconds,
+                    totalSec = effectiveTotal,
+                    completed = completed,
+                    bitrateKbps = bitrateKbps,
+                    level = level,
+                ),
+                cookies = cookies,
+                fallbackDeviceId = devId,
+            )
+        }.getOrNull()
+        if (ncblPld?.accepted == true) {
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · NCBL v3 200 (歌单 $effectiveSourceIdStr)"
+            return@withContext true
+        }
+
+        // Fallback to clientlog EAPI weblog if NCBL v3 upload failed
         if (sendStartPlay) {
             val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
             postEapi(
@@ -1569,21 +1660,12 @@ class NetEaseDirectRepository(context: Context) {
         )
         val clCode = clientLogResp?.json?.optInt("code", -1) ?: -1
         if (clCode == 200) {
-            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · clientlog 200 (歌单 $effectiveSourceId)"
-            return@withContext true
-        }
-        val fallbackEapi = postEapi(
-            apiPath = "/api/feedback/weblog",
-            payload = JSONObject().put("logs", logsJson),
-            useAuthCookie = true,
-        )
-        if (fallbackEapi?.json?.optInt("code", -1) == 200) {
-            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · 回退 EAPI (clientlog=$clCode)"
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · 回退 clientlog 200"
             return@withContext true
         }
         val weapiResp = postWeapi("/weapi/feedback/weblog", JSONObject().put("logs", logsJson), useAuthCookie = true)
         val ok = weapiResp?.json?.optInt("code", -1) == 200
-        _lastScrobbleStatus.value = if (ok) "已上报 ${playedSeconds}s · 回退 WEAPI" else "上报失败 (code=$clCode)"
+        _lastScrobbleStatus.value = if (ok) "已上报 ${playedSeconds}s · 回退 WEAPI" else "上报失败 (ncbl=${ncblPld?.code ?: -1}, cl=$clCode)"
         ok
     }
 
