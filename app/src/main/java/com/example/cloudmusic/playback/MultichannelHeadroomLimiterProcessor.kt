@@ -7,29 +7,92 @@ import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * Dual-mode multichannel Dolby Atmos (5.1 / 7.1 E-AC-3 JOC) AudioProcessor:
+ * Open-Source SADIE KU100 HRIR + Apple-Music-Inspired Dual-Mode Dolby Atmos AudioProcessor:
  *
  * - Completely bypassed (bit-exact passthrough) for mono/stereo (<= 2 channels).
  * - Supports PCM_16BIT, PCM_24BIT, PCM_32BIT, and PCM_FLOAT inputs (always outputting clean
- *   PCM_16BIT) so hardware Dolby decoders can never silently bypass headroom protection.
+ *   PCM_16BIT) so hardware Dolby decoders can never silently bypass protection or spatial rendering.
  * - Mode 1 (System Spatializer / Samsung Buds3 Pro 360 Audio ON):
- *   Preserves discrete multichannel output with -10.5 dB Dolby reference headroom (-18 LKFS
- *   equivalent), 115 Hz LFE low-pass cleanup, and a fast linked soft-knee peak limiter (-3.0 dBFS)
- *   so Buds 360 Audio HRTF resonance never clips or muddies dense vocal/chorus climaxes.
+ *   Preserves discrete multichannel output with -9.5 dB Dolby reference headroom, 112 Hz LFE
+ *   2-pole low-pass cleanup, subtle Apple-style surround/vocal balance polish, and a fast linked
+ *   soft-knee peak limiter (-2.5 dBFS) so Buds 360 Audio HRTF resonance never clips or muddies.
  * - Mode 2 (Spatializer / 360 Audio OFF — standard headphones & earbuds):
- *   Renders Apple-Music-style 5.1/7.1 -> 2.0 Acoustic Binaural Spatial Audio from the discrete
- *   channels using genuine ITD delay lines, ILD + contralateral head-shadow filtering, crisp
- *   center-front vocal focus, tight 115 Hz LFE, and subtle out-of-head early surround reflections
- *   (< 20 ms, zero audible echo) followed by a linked soft-knee limiter (-1.5 dBFS).
+ *   Convolves discrete 5.1/7.1 channels with real acoustically measured Neumann KU100
+ *   Diffuse-Field-Compensated (DFC) 48 kHz HRIRs from Google Resonance Audio's Apache-2.0
+ *   SADIE HRTF Database (Subject_002: 0° FC, ±30° FL/FR, ±110°/+10° ele SL/SR), paired with
+ *   Apple-Music-inspired prominent surround envelopment (1.24x), crisp center vocal presence,
+ *   asymmetric 6-tap studio externalization + 2-stage Schroeder all-pass velvet diffusers,
+ *   tight 112 Hz LFE sub-bass, and a linked soft-knee true-peak limiter (-1.2 dBFS).
  */
 @UnstableApi
 internal class MultichannelHeadroomLimiterProcessor(
     private val isSpatializerActive: () -> Boolean = { false },
 ) : BaseAudioProcessor() {
+
+    private class Biquad {
+        var b0 = 1f; var b1 = 0f; var b2 = 0f
+        var a1 = 0f; var a2 = 0f
+        private var z1 = 0f; private var z2 = 0f
+
+        fun setPeaking(freqHz: Double, gainDb: Double, q: Double, sampleRate: Double) {
+            val safeF = freqHz.coerceIn(20.0, sampleRate * 0.44)
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * safeF / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.2))
+            val a0 = 1.0 + alpha / a
+            b0 = ((1.0 + alpha * a) / a0).toFloat()
+            b1 = ((-2.0 * cosW0) / a0).toFloat()
+            b2 = ((1.0 - alpha * a) / a0).toFloat()
+            a1 = ((-2.0 * cosW0) / a0).toFloat()
+            a2 = ((1.0 - alpha / a) / a0).toFloat()
+            reset()
+        }
+
+        fun process(x: Float): Float {
+            val y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return y
+        }
+
+        fun reset() {
+            z1 = 0f
+            z2 = 0f
+        }
+    }
+
+    private class AllPassDiffuser(private var g: Float = 0.48f) {
+        private var buf: FloatArray = FloatArray(1)
+        private var idx: Int = 0
+
+        fun configure(delaySamples: Int, coeff: Float) {
+            g = coeff.coerceIn(-0.75f, 0.75f)
+            buf = FloatArray(delaySamples.coerceAtLeast(4))
+            idx = 0
+        }
+
+        fun process(x: Float): Float {
+            val delayed = buf[idx]
+            val v = x + g * delayed
+            buf[idx] = v
+            idx++
+            if (idx >= buf.size) idx = 0
+            return delayed - g * v
+        }
+
+        fun reset() {
+            buf.fill(0f)
+            idx = 0
+        }
+    }
 
     private var spatializerPassthrough: Boolean = false
     private var inputEncoding: Int = C.ENCODING_PCM_16BIT
@@ -41,41 +104,44 @@ internal class MultichannelHeadroomLimiterProcessor(
     private var attackCoeff: Float = 0.25f
     private var releaseCoeff: Float = 0.002f
 
-    // 1-pole filter coefficients
+    // 1-pole filter coefficients & states
     private var lfeLpCoeff: Float = 0.015f
-    private var frontShadowLpCoeff: Float = 0.34f
-    private var rearShadowLpCoeff: Float = 0.21f
-    private var earlyDampLpCoeff: Float = 0.42f
-    private var pinnaAirHpCoeff: Float = 0.25f
+    private var roomDampLpCoeff: Float = 0.39f
+    private var lfeLp1: Float = 0f
+    private var lfeLp2: Float = 0f
+    private var roomDampL: Float = 0f
+    private var roomDampR: Float = 0f
 
-    // Filter states
-    private var lfeLpState: Float = 0f
-    private var flShadowState: Float = 0f
-    private var frShadowState: Float = 0f
-    private var slShadowState: Float = 0f
-    private var srShadowState: Float = 0f
-    private var earlyLState: Float = 0f
-    private var earlyRState: Float = 0f
-    private var slAirLpState: Float = 0f
-    private var srAirLpState: Float = 0f
+    // Crisp vocal clarity Biquads on FC
+    private val fcPresenceEq = Biquad()
+    private val fcClarityCutEq = Biquad()
 
-    // Circular delay buffers for ITD & out-of-head early surround reflections
+    // 2-stage Schroeder All-Pass Diffusers for silky studio externalization
+    private val diffL1 = AllPassDiffuser()
+    private val diffL2 = AllPassDiffuser()
+    private val diffR1 = AllPassDiffuser()
+    private val diffR2 = AllPassDiffuser()
+
+    // Circular delay buffers (shared for 128-tap KU100 HRIR convolution + studio early reflections)
     private var flDelayBuf: FloatArray = FloatArray(1)
     private var frDelayBuf: FloatArray = FloatArray(1)
+    private var fcDelayBuf: FloatArray = FloatArray(1)
     private var slDelayBuf: FloatArray = FloatArray(1)
     private var srDelayBuf: FloatArray = FloatArray(1)
     private var delayMask: Int = 0
     private var delayWriteIdx: Int = 0
 
-    // Tap offsets in samples
-    private var frontItdSamples: Int = 11
-    private var rearItdSamples: Int = 26
-    private var earlyCrossLSamples: Int = 552
-    private var earlyCrossRSamples: Int = 600
-    private var earlySameLSamples: Int = 888
-    private var earlySameRSamples: Int = 936
+    // Early reflection tap offsets in samples (< 32 ms Haas studio window)
+    private var fcExtLSamples: Int = 264
+    private var fcExtRSamples: Int = 360
+    private var roomTap1L: Int = 456
+    private var roomTap1R: Int = 528
+    private var roomTap2L: Int = 816
+    private var roomTap2R: Int = 888
+    private var roomTap3L: Int = 1296
+    private var roomTap3R: Int = 1416
 
-    // Reusable per-frame scratch buffer (avoids GC in audio thread)
+    // Reusable per-frame scratch buffer (zero GC in audio thread)
     private var frameScratch: FloatArray = FloatArray(8)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
@@ -99,34 +165,41 @@ internal class MultichannelHeadroomLimiterProcessor(
         val sr = inputAudioFormat.sampleRate.coerceAtLeast(8_000).toDouble()
         spatializerPassthrough = runCatching { isSpatializerActive() }.getOrDefault(false)
 
-        // Limiter time constants: fast 0.25 ms attack, musical 85 ms release
+        // Limiter time constants: crisp 0.25 ms attack, musical 75 ms release
         attackCoeff = (1.0 - exp(-1.0 / (sr * 0.00025))).toFloat().coerceIn(0.05f, 0.95f)
-        releaseCoeff = (1.0 - exp(-1.0 / (sr * 0.085))).toFloat().coerceIn(0.0001f, 0.05f)
+        releaseCoeff = (1.0 - exp(-1.0 / (sr * 0.075))).toFloat().coerceIn(0.0001f, 0.05f)
 
-        // Acoustic 1-pole filter coefficients
-        lfeLpCoeff = onePoleCoeff(115.0, sr)
-        frontShadowLpCoeff = onePoleCoeff(3200.0, sr)
-        rearShadowLpCoeff = onePoleCoeff(1750.0, sr)
-        earlyDampLpCoeff = onePoleCoeff(4200.0, sr)
-        pinnaAirHpCoeff = onePoleCoeff(2400.0, sr)
+        lfeLpCoeff = onePoleCoeff(112.0, sr)
+        roomDampLpCoeff = onePoleCoeff(3800.0, sr)
 
-        // Delay line sizing (power-of-two ring buffer covering >= 25 ms)
-        frontItdSamples = (sr * 0.00023).roundToInt().coerceAtLeast(1)
-        rearItdSamples = (sr * 0.00054).roundToInt().coerceAtLeast(2)
-        earlyCrossLSamples = (sr * 0.0115).roundToInt().coerceAtLeast(16)
-        earlyCrossRSamples = (sr * 0.0125).roundToInt().coerceAtLeast(18)
-        earlySameLSamples = (sr * 0.0185).roundToInt().coerceAtLeast(24)
-        earlySameRSamples = (sr * 0.0195).roundToInt().coerceAtLeast(26)
+        // Subtle Apple-style center vocal intimacy polish (KU100 DFC HRIR handles all spatial pinna cues!)
+        fcPresenceEq.setPeaking(freqHz = 2800.0, gainDb = 1.2, q = 1.1, sampleRate = sr)
+        fcClarityCutEq.setPeaking(freqHz = 260.0, gainDb = -1.2, q = 1.2, sampleRate = sr)
 
-        val minBufSize = (earlySameRSamples + 16).coerceAtLeast(64)
-        var ringSize = 64
+        // Studio externalization taps (asymmetric prime-spaced < 32 ms)
+        fcExtLSamples = (sr * 0.0055).roundToInt().coerceAtLeast(8)
+        fcExtRSamples = (sr * 0.0075).roundToInt().coerceAtLeast(10)
+        roomTap1L = (sr * 0.0095).roundToInt().coerceAtLeast(16)
+        roomTap1R = (sr * 0.0110).roundToInt().coerceAtLeast(18)
+        roomTap2L = (sr * 0.0170).roundToInt().coerceAtLeast(24)
+        roomTap2R = (sr * 0.0185).roundToInt().coerceAtLeast(26)
+        roomTap3L = (sr * 0.0270).roundToInt().coerceAtLeast(32)
+        roomTap3R = (sr * 0.0295).roundToInt().coerceAtLeast(36)
+
+        val minBufSize = maxOf(roomTap3R + 16, SadieHrirTable.TAPS + 16)
+        var ringSize = 256
         while (ringSize < minBufSize) ringSize = ringSize shl 1
         delayMask = ringSize - 1
         if (!spatializerPassthrough) {
             flDelayBuf = FloatArray(ringSize)
             frDelayBuf = FloatArray(ringSize)
+            fcDelayBuf = FloatArray(ringSize)
             slDelayBuf = FloatArray(ringSize)
             srDelayBuf = FloatArray(ringSize)
+            diffL1.configure((sr * 0.0037).roundToInt(), 0.48f)
+            diffL2.configure((sr * 0.0061).roundToInt(), 0.42f)
+            diffR1.configure((sr * 0.0041).roundToInt(), 0.48f)
+            diffR2.configure((sr * 0.0067).roundToInt(), 0.42f)
         }
         resetDspState()
 
@@ -145,12 +218,12 @@ internal class MultichannelHeadroomLimiterProcessor(
 
         val outChannels = if (spatializerPassthrough) channels else 2
         val outputBuffer = replaceOutputBuffer(frameCount * outChannels * 2)
-        var pos = inputBuffer.position()
+        val pos = inputBuffer.position()
 
         if (spatializerPassthrough) {
             processSpatializerPassthrough(inputBuffer, outputBuffer, pos, frameCount, channels, inBytesPerFrame)
         } else {
-            processBinauralSpatializer(inputBuffer, outputBuffer, pos, frameCount, channels, inBytesPerFrame)
+            processSadieKu100Binaural(inputBuffer, outputBuffer, pos, frameCount, channels, inBytesPerFrame)
         }
 
         inputBuffer.position(pos + frameCount * inBytesPerFrame)
@@ -167,7 +240,8 @@ internal class MultichannelHeadroomLimiterProcessor(
     ) {
         var pos = startPos
         var gain = envelopeGain
-        var lfeLp = lfeLpState
+        var lp1 = lfeLp1
+        var lp2 = lfeLp2
         val lfeA = lfeLpCoeff
         val scratch = frameScratch
 
@@ -175,10 +249,16 @@ internal class MultichannelHeadroomLimiterProcessor(
             var maxAbs = 0f
             for (c in 0 until channels) {
                 var s = readNormalizedSample(inputBuffer, pos + c * bytesPerSample)
-                if (c == 3 && channels >= 6) {
-                    // Tight 115 Hz low-pass + -3 dB trim on LFE prevents Buds 360 Audio climax muddiness
-                    lfeLp += (s - lfeLp) * lfeA
-                    s = lfeLp * LFE_SPATIAL_TRIM
+                if (channels >= 6) {
+                    when (c) {
+                        2 -> s *= 1.06f
+                        3 -> {
+                            lp1 += (s - lp1) * lfeA
+                            lp2 += (lp1 - lp2) * lfeA
+                            s = lp2 * LFE_SPATIAL_TRIM
+                        }
+                        4, 5, 6, 7 -> s *= 1.16f
+                    }
                 }
                 scratch[c] = s
                 val a = abs(s)
@@ -199,10 +279,11 @@ internal class MultichannelHeadroomLimiterProcessor(
         }
 
         envelopeGain = gain
-        lfeLpState = lfeLp
+        lfeLp1 = lp1
+        lfeLp2 = lp2
     }
 
-    private fun processBinauralSpatializer(
+    private fun processSadieKu100Binaural(
         inputBuffer: ByteBuffer,
         outputBuffer: ByteBuffer,
         startPos: Int,
@@ -217,35 +298,34 @@ internal class MultichannelHeadroomLimiterProcessor(
 
         val flBuf = flDelayBuf
         val frBuf = frDelayBuf
+        val fcBuf = fcDelayBuf
         val slBuf = slDelayBuf
         val srBuf = srDelayBuf
 
-        var lfeLp = lfeLpState
-        var flSh = flShadowState
-        var frSh = frShadowState
-        var slSh = slShadowState
-        var srSh = srShadowState
-        var earlyL = earlyLState
-        var earlyR = earlyRState
-        var slAirLp = slAirLpState
-        var srAirLp = srAirLpState
+        val hCenter = SadieHrirTable.CENTER_0
+        val hFrontIpsi = SadieHrirTable.FRONT_30_IPSI
+        val hFrontContra = SadieHrirTable.FRONT_30_CONTRA
+        val hSurrIpsi = SadieHrirTable.SURROUND_110_IPSI
+        val hSurrContra = SadieHrirTable.SURROUND_110_CONTRA
+        val taps = SadieHrirTable.TAPS
 
+        var lp1 = lfeLp1
+        var lp2 = lfeLp2
+        var rDampL = roomDampL
+        var rDampR = roomDampR
         val lfeA = lfeLpCoeff
-        val fShA = frontShadowLpCoeff
-        val rShA = rearShadowLpCoeff
-        val eDampA = earlyDampLpCoeff
-        val airA = pinnaAirHpCoeff
+        val rDampA = roomDampLpCoeff
 
         for (f in 0 until frameCount) {
             val fl = readNormalizedSample(inputBuffer, pos)
             val fr = readNormalizedSample(inputBuffer, pos + bytesPerSample)
-            val fc = if (channels >= 3) readNormalizedSample(inputBuffer, pos + 2 * bytesPerSample) else 0f
+            val fcRaw = if (channels >= 3) readNormalizedSample(inputBuffer, pos + 2 * bytesPerSample) else 0f
             val lfeRaw = if (channels >= 4) readNormalizedSample(inputBuffer, pos + 3 * bytesPerSample) else 0f
             val sl = when {
                 channels >= 8 -> {
                     val bl = readNormalizedSample(inputBuffer, pos + 4 * bytesPerSample)
                     val sideL = readNormalizedSample(inputBuffer, pos + 6 * bytesPerSample)
-                    sideL + bl * 0.75f
+                    sideL + bl * 0.78f
                 }
                 channels >= 5 -> readNormalizedSample(inputBuffer, pos + 4 * bytesPerSample)
                 else -> 0f
@@ -254,53 +334,82 @@ internal class MultichannelHeadroomLimiterProcessor(
                 channels >= 8 -> {
                     val br = readNormalizedSample(inputBuffer, pos + 5 * bytesPerSample)
                     val sideR = readNormalizedSample(inputBuffer, pos + 7 * bytesPerSample)
-                    sideR + br * 0.75f
+                    sideR + br * 0.78f
                 }
                 channels >= 6 -> readNormalizedSample(inputBuffer, pos + 5 * bytesPerSample)
                 else -> 0f
             }
 
-            // Write current frame into ITD / early-reflection delay rings
+            // Crisp vocal intimacy on FC
+            val fc = fcPresenceEq.process(fcClarityCutEq.process(fcRaw))
+
+            // Write into shared circular buffers
             flBuf[wIdx] = fl
             frBuf[wIdx] = fr
+            fcBuf[wIdx] = fc
             slBuf[wIdx] = sl
             srBuf[wIdx] = sr
 
-            // 1. Tight sub-bass LFE (115 Hz low-pass)
-            lfeLp += (lfeRaw - lfeLp) * lfeA
+            // Tight 2-pole LFE sub-bass (112 Hz)
+            lp1 += (lfeRaw - lp1) * lfeA
+            lp2 += (lp1 - lp2) * lfeA
 
-            // 2. Front L/R (±30°): ipsilateral direct + contralateral ITD (0.23 ms) & head-shadow LP (3.2 kHz)
-            val flCrossRaw = flBuf[(wIdx - frontItdSamples) and mask]
-            val frCrossRaw = frBuf[(wIdx - frontItdSamples) and mask]
-            flSh += (flCrossRaw - flSh) * fShA
-            frSh += (frCrossRaw - frSh) * fShA
+            // Real measured Neumann KU100 DFC 128-tap HRIR convolution across all 5 directional speakers
+            var cConv = 0f
+            var flL = 0f; var flR = 0f
+            var frL = 0f; var frR = 0f
+            var slL = 0f; var slR = 0f
+            var srL = 0f; var srR = 0f
 
-            // 3. Surround L/R (±110°): ipsilateral wrap-around with subtle pinna air + contralateral ITD (0.54 ms) & deeper head-shadow (1.75 kHz)
-            slAirLp += (sl - slAirLp) * airA
-            srAirLp += (sr - srAirLp) * airA
-            val slPresence = sl + (sl - slAirLp) * 0.16f
-            val srPresence = sr + (sr - srAirLp) * 0.16f
+            var rIdx = wIdx
+            for (k in 0 until taps) {
+                val xFc = fcBuf[rIdx]
+                val xFl = flBuf[rIdx]
+                val xFr = frBuf[rIdx]
+                val xSl = slBuf[rIdx]
+                val xSr = srBuf[rIdx]
 
-            val slCrossRaw = slBuf[(wIdx - rearItdSamples) and mask]
-            val srCrossRaw = srBuf[(wIdx - rearItdSamples) and mask]
-            slSh += (slCrossRaw - slSh) * rShA
-            srSh += (srCrossRaw - srSh) * rShA
+                val hc = hCenter[k]
+                val hfi = hFrontIpsi[k]
+                val hfc = hFrontContra[k]
+                val hsi = hSurrIpsi[k]
+                val hsc = hSurrContra[k]
 
-            // 4. Out-of-head early spatial reflections (Haas window < 20 ms, zero echo)
-            val reflInL = srBuf[(wIdx - earlyCrossRSamples) and mask] * 0.13f -
-                slBuf[(wIdx - earlySameLSamples) and mask] * 0.09f +
-                frBuf[(wIdx - earlyCrossRSamples) and mask] * 0.03f
-            val reflInR = slBuf[(wIdx - earlyCrossLSamples) and mask] * 0.13f -
-                srBuf[(wIdx - earlySameRSamples) and mask] * 0.09f +
-                flBuf[(wIdx - earlyCrossLSamples) and mask] * 0.03f
-            earlyL += (reflInL - earlyL) * eDampA
-            earlyR += (reflInR - earlyR) * eDampA
+                cConv += xFc * hc
+                flL += xFl * hfi; flR += xFl * hfc
+                frR += xFr * hfi; frL += xFr * hfc
+                slL += xSl * hsi; slR += xSl * hsc
+                srR += xSr * hsi; srL += xSr * hsc
 
-            // 5. Sum binaural ears: crisp center-front vocals + wide front + wrap-around surround
-            val outL = fl * 0.86f + frSh * 0.26f + fc * 0.74f + lfeLp * 0.38f + slPresence * 0.96f + srSh * 0.22f + earlyL
-            val outR = fr * 0.86f + flSh * 0.26f + fc * 0.74f + lfeLp * 0.38f + srPresence * 0.96f + slSh * 0.22f + earlyR
+                rIdx = (rIdx - 1) and mask
+            }
 
-            // 6. Calibrated headroom + linked soft-knee true-peak limiter (-1.5 dBFS ceiling)
+            // Center vocal gentle front externalization (< 8 ms)
+            val fcExtL = fcBuf[(wIdx - fcExtLSamples) and mask] * 0.065f
+            val fcExtR = fcBuf[(wIdx - fcExtRSamples) and mask] * 0.065f
+
+            // Asymmetric 6-tap Studio Room + 2-stage Schroeder All-Pass Diffuser (Apple Music out-of-head halo)
+            val rawRoomL = srBuf[(wIdx - roomTap1L) and mask] * 0.14f -
+                slBuf[(wIdx - roomTap2L) and mask] * 0.10f +
+                srBuf[(wIdx - roomTap3L) and mask] * 0.08f +
+                frBuf[(wIdx - roomTap1L) and mask] * 0.045f -
+                flBuf[(wIdx - roomTap2L) and mask] * 0.035f
+            val rawRoomR = slBuf[(wIdx - roomTap1R) and mask] * 0.14f -
+                srBuf[(wIdx - roomTap2R) and mask] * 0.10f +
+                slBuf[(wIdx - roomTap3R) and mask] * 0.08f +
+                flBuf[(wIdx - roomTap1R) and mask] * 0.045f -
+                frBuf[(wIdx - roomTap2R) and mask] * 0.035f
+
+            rDampL += (rawRoomL - rDampL) * rDampA
+            rDampR += (rawRoomR - rDampR) * rDampA
+            val diffRoomL = diffL2.process(diffL1.process(rDampL))
+            val diffRoomR = diffR2.process(diffR1.process(rDampR))
+
+            // Sum KU100 HRIR binaural stage with Apple-Music-inspired prominent surround (1.24x) & crisp center (1.06x)
+            val outL = cConv * 1.06f + (flL + frL) * 1.00f + (slL + srL) * 1.24f + lp2 * 0.42f + fcExtL + diffRoomL
+            val outR = cConv * 1.06f + (flR + frR) * 1.00f + (slR + srR) * 1.24f + lp2 * 0.42f + fcExtR + diffRoomR
+
+            // Apple-calibrated loudness + linked soft-knee true-peak limiter (-1.2 dBFS ceiling)
             val peak = maxOf(abs(outL), abs(outR)) * BINAURAL_OUTPUT_GAIN
             val targetGain = computeSoftKneeGain(peak, KNEE_START_BINAURAL, CEILING_BINAURAL)
             gain += if (targetGain < gain) {
@@ -318,15 +427,10 @@ internal class MultichannelHeadroomLimiterProcessor(
 
         envelopeGain = gain
         delayWriteIdx = wIdx
-        lfeLpState = lfeLp
-        flShadowState = flSh
-        frShadowState = frSh
-        slShadowState = slSh
-        srShadowState = srSh
-        earlyLState = earlyL
-        earlyRState = earlyR
-        slAirLpState = slAirLp
-        srAirLpState = srAirLp
+        lfeLp1 = lp1
+        lfeLp2 = lp2
+        roomDampL = rDampL
+        roomDampR = rDampR
     }
 
     private fun readNormalizedSample(buffer: ByteBuffer, byteOffset: Int): Float = when (inputEncoding) {
@@ -334,7 +438,7 @@ internal class MultichannelHeadroomLimiterProcessor(
         C.ENCODING_PCM_24BIT -> {
             val b0 = buffer.get(byteOffset).toInt() and 0xFF
             val b1 = buffer.get(byteOffset + 1).toInt() and 0xFF
-            val b2 = buffer.get(byteOffset + 2).toInt() // sign-extended MSB
+            val b2 = buffer.get(byteOffset + 2).toInt()
             val sample24 = (b2 shl 16) or (b1 shl 8) or b0
             sample24.toFloat() * INV_PCM24
         }
@@ -361,18 +465,20 @@ internal class MultichannelHeadroomLimiterProcessor(
 
     private fun resetDspState() {
         envelopeGain = 1.0f
-        lfeLpState = 0f
-        flShadowState = 0f
-        frShadowState = 0f
-        slShadowState = 0f
-        srShadowState = 0f
-        earlyLState = 0f
-        earlyRState = 0f
-        slAirLpState = 0f
-        srAirLpState = 0f
+        lfeLp1 = 0f
+        lfeLp2 = 0f
+        roomDampL = 0f
+        roomDampR = 0f
+        fcPresenceEq.reset()
+        fcClarityCutEq.reset()
+        diffL1.reset()
+        diffL2.reset()
+        diffR1.reset()
+        diffR2.reset()
         delayWriteIdx = 0
         flDelayBuf.fill(0f)
         frDelayBuf.fill(0f)
+        fcDelayBuf.fill(0f)
         slDelayBuf.fill(0f)
         srDelayBuf.fill(0f)
     }
@@ -390,15 +496,15 @@ internal class MultichannelHeadroomLimiterProcessor(
         const val INV_PCM24 = 1f / 8388608f
         const val INV_PCM32 = 1f / 2147483648f
 
-        // Spatializer / Buds 360 Audio ON: -10.5 dB Dolby reference headroom (-18 LKFS equivalent)
-        const val HEADROOM_SPATIAL_ON = 0.29853826f
-        const val KNEE_START_SPATIAL_ON = 0.5623413f // -5.0 dBFS soft-knee onset
-        const val CEILING_SPATIAL_ON = 0.7079458f    // -3.0 dBFS ceiling
+        // Spatializer / Buds 360 Audio ON: -9.5 dB reference headroom + -2.5 dBFS soft-knee ceiling
+        const val HEADROOM_SPATIAL_ON = 0.33496544f
+        const val KNEE_START_SPATIAL_ON = 0.5956621f // -4.5 dBFS soft-knee onset
+        const val CEILING_SPATIAL_ON = 0.7498942f    // -2.5 dBFS ceiling
         const val LFE_SPATIAL_TRIM = 0.70710677f     // -3.0 dB LFE trim
 
-        // Built-in 5.1 -> 2.0 Binaural Spatializer (Spatializer OFF): calibrated loudness + -1.5 dBFS ceiling
-        const val BINAURAL_OUTPUT_GAIN = 0.58f
-        const val KNEE_START_BINAURAL = 0.7079458f   // -3.0 dBFS soft-knee onset
-        const val CEILING_BINAURAL = 0.8413951f      // -1.5 dBFS ceiling
+        // SADIE KU100 HRIR Binaural Renderer (Spatializer OFF): rich Apple-like loudness + -1.2 dBFS ceiling
+        const val BINAURAL_OUTPUT_GAIN = 0.72f
+        const val KNEE_START_BINAURAL = 0.7498942f   // -2.5 dBFS soft-knee onset
+        const val CEILING_BINAURAL = 0.8709636f      // -1.2 dBFS ceiling
     }
 }

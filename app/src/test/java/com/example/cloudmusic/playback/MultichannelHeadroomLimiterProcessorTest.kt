@@ -50,12 +50,12 @@ class MultichannelHeadroomLimiterProcessorTest {
             val a = abs(out.short.toInt())
             if (a > maxObserved) maxObserved = a
         }
-        // -10.5 dB headroom keeps full-scale 6ch input around ~9780 (< 11500), never clipping 360 Audio
-        assertTrue("Expected Spatializer-ON (-10.5 dB) peak in 7000..11500, got $maxObserved", maxObserved in 7000..11500)
+        // -9.5 dB headroom + 1.14x surround polish keeps full-scale 6ch peaks cleanly around ~12500 (< 14500)
+        assertTrue("Expected Spatializer-ON peak in 8000..14500, got $maxObserved", maxObserved in 8000..14500)
     }
 
     @Test
-    fun spatializerOffRendersBinauralStereoWithSurroundSeparation() {
+    fun spatializerOffRendersAppleStyleBinauralStereoWithSurroundLateralizationAndExternalization() {
         val processor = MultichannelHeadroomLimiterProcessor { false }
         val outFmt = processor.configure(AudioFormat(48_000, 6, C.ENCODING_PCM_FLOAT))
         processor.flush()
@@ -63,11 +63,15 @@ class MultichannelHeadroomLimiterProcessorTest {
         assertEquals(2, outFmt.channelCount)
         assertEquals(C.ENCODING_PCM_16BIT, outFmt.encoding)
 
-        // Feed a pure Surround-Left (ch 4) impulse/tone to verify binaural ILD/ITD lateralization
-        val frames = 256
-        val input = ByteBuffer.allocateDirect(frames * 6 * 4).order(ByteOrder.nativeOrder())
-        for (f in 0 until frames) {
-            val tone = kotlin.math.sin(2.0 * Math.PI * 1000.0 * f / 48_000.0).toFloat() * 0.8f
+        // Feed 1024 frames of Surround-Left (ch 4) tone + 512 frames of silence to verify both lateralization & diffused room tail
+        val toneFrames = 1024
+        val tailFrames = 512
+        val totalFrames = toneFrames + tailFrames
+        val input = ByteBuffer.allocateDirect(totalFrames * 6 * 4).order(ByteOrder.nativeOrder())
+        for (f in 0 until totalFrames) {
+            val tone = if (f < toneFrames) {
+                kotlin.math.sin(2.0 * Math.PI * 1000.0 * f / 48_000.0).toFloat() * 0.75f
+            } else 0f
             input.putFloat(0f)   // FL
             input.putFloat(0f)   // FR
             input.putFloat(0f)   // FC
@@ -78,21 +82,27 @@ class MultichannelHeadroomLimiterProcessorTest {
         input.flip()
         processor.queueInput(input)
         val out = processor.output
-        assertEquals(frames * 2 * 2, out.remaining())
+        assertEquals(totalFrames * 2 * 2, out.remaining())
         var leftEnergy = 0.0
         var rightEnergy = 0.0
+        var tailPeak = 0
         var peak = 0
-        while (out.hasRemaining()) {
+        for (f in 0 until totalFrames) {
             val l = out.short.toInt()
             val r = out.short.toInt()
-            leftEnergy += l.toDouble() * l.toDouble()
-            rightEnergy += r.toDouble() * r.toDouble()
+            if (f < toneFrames) {
+                leftEnergy += l.toDouble() * l.toDouble()
+                rightEnergy += r.toDouble() * r.toDouble()
+            } else {
+                tailPeak = maxOf(tailPeak, abs(l), abs(r))
+            }
             peak = maxOf(peak, abs(l), abs(r))
         }
-        assertTrue("Expected audible binaural output, peak=$peak", peak in 4000..29000)
+        assertTrue("Expected audible clip-free binaural output, peak=$peak", peak in 8000..30000)
         assertTrue(
             "Expected strong Surround-Left lateralization (leftEnergy > 4x rightEnergy), got L=$leftEnergy R=$rightEnergy",
             leftEnergy > rightEnergy * 4.0,
         )
+        assertTrue("Expected subtle diffused room externalization tail, got tailPeak=$tailPeak", tailPeak > 200)
     }
 }
