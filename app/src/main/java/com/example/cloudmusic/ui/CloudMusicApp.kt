@@ -883,15 +883,11 @@ fun CloudMusicApp(
                 CompositionLocalProvider(LocalPhoneBack provides backAction) {
                     Box(
                         Modifier.fillMaxSize().drawBehind {
-                            if (!showUnderlayBackdrop) {
-                                val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
-                                drawRect(base)
-                            }
+                            val base = if (reduced) Background else lerp(Background, rootTone.value, 0.14f)
+                            drawRect(base)
                         },
                     ) {
-                        if (!showUnderlayBackdrop) {
-                            Backdrop(backdropImage, surface, sharedAuroraPhase)
-                        }
+                        Backdrop(backdropImage, surface, sharedAuroraPhase)
                         content()
                     }
                 }
