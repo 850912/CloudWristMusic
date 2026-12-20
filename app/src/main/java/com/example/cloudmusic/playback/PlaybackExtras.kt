@@ -252,28 +252,67 @@ internal class AudioEffectsManager(context: Context) {
     private var virtualizer: Virtualizer? = null
     private var boundSessionId: Int = 0
 
+    private fun getSafeFloat(key: String, default: Float): Float {
+        val raw = runCatching { prefs.all[key] }.getOrNull() ?: return default
+        return when (raw) {
+            is Float -> raw
+            is Number -> raw.toFloat().also {
+                runCatching { prefs.edit().putFloat(key, it).apply() }
+            }
+            is String -> raw.toFloatOrNull()?.also {
+                runCatching { prefs.edit().putFloat(key, it).apply() }
+            } ?: default
+            else -> default
+        }
+    }
+
+    private fun getSafeInt(key: String, default: Int): Int {
+        val raw = runCatching { prefs.all[key] }.getOrNull() ?: return default
+        return when (raw) {
+            is Int -> raw
+            is Number -> raw.toInt().also {
+                runCatching { prefs.edit().putInt(key, it).apply() }
+            }
+            is String -> raw.toIntOrNull()?.also {
+                runCatching { prefs.edit().putInt(key, it).apply() }
+            } ?: default
+            else -> default
+        }
+    }
+
+    private fun getSafeBoolean(key: String, default: Boolean): Boolean {
+        val raw = runCatching { prefs.all[key] }.getOrNull() ?: return default
+        return when (raw) {
+            is Boolean -> raw
+            is String -> raw.toBooleanStrictOrNull()?.also {
+                runCatching { prefs.edit().putBoolean(key, it).apply() }
+            } ?: default
+            else -> default
+        }
+    }
+
     var currentPreset: EqPreset = loadPreset()
         private set
 
-    var currentSpeed: Float = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
+    var currentSpeed: Float = getSafeFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
         private set
 
-    var btAutoResume: Boolean = prefs.getBoolean("bt_auto_resume", false)
+    var btAutoResume: Boolean = getSafeBoolean("bt_auto_resume", false)
         private set
 
-    var loudnessNorm: Boolean = prefs.getBoolean("loudness_norm", false)
+    var loudnessNorm: Boolean = getSafeBoolean("loudness_norm", false)
         private set
 
-    var smoothFade: Boolean = prefs.getBoolean("smooth_fade", true)
+    var smoothFade: Boolean = getSafeBoolean("smooth_fade", true)
         private set
 
-    var carLyricBroadcast: Boolean = prefs.getBoolean("car_lyric_broadcast", false)
+    var carLyricBroadcast: Boolean = getSafeBoolean("car_lyric_broadcast", false)
         private set
 
-    var spatialAudio: Boolean = prefs.getBoolean("spatial_audio", false)
+    var spatialAudio: Boolean = getSafeBoolean("spatial_audio", false)
         private set
 
-    var crossfadeSeconds: Int = prefs.getInt("crossfade_seconds", 0).coerceIn(0, 5)
+    var crossfadeSeconds: Int = getSafeInt("crossfade_seconds", 0).coerceIn(0, 5)
         private set
 
     fun setBtAutoResume(enabled: Boolean) {
@@ -311,12 +350,12 @@ internal class AudioEffectsManager(context: Context) {
 
     var customBands: List<Float> = (0..4).map { idx ->
         val def = EqPreset.CUSTOM.bandGainsDb[idx]
-        prefs.getFloat("custom_band_$idx", def).coerceIn(-6.0f, 8.0f)
+        getSafeFloat("custom_band_$idx", def).coerceIn(-6.0f, 8.0f)
     }
         private set
 
     var custom10Bands: List<Float> = (0..9).map { idx ->
-        prefs.getFloat("custom10_band_$idx", 0f).coerceIn(-12.0f, 12.0f)
+        getSafeFloat("custom10_band_$idx", 0f).coerceIn(-12.0f, 12.0f)
     }
         private set
 

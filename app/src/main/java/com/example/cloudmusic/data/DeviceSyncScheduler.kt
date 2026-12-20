@@ -345,12 +345,18 @@ internal object DeviceSyncScheduler {
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val v = audioObj.opt(k)
-                    when (v) {
-                        is Boolean -> { ed.putBoolean(k, v); changed = true }
-                        is Int -> { ed.putInt(k, v); changed = true }
-                        is Long -> { ed.putLong(k, v); changed = true }
-                        is Double -> { ed.putFloat(k, v.toFloat()); changed = true }
-                        is String -> { ed.putString(k, v); changed = true }
+                    val isFloatKey = k == "playback_speed" ||
+                        k.startsWith("custom_band_") ||
+                        k.startsWith("custom10_band_")
+                    val isIntKey = k == "crossfade_seconds"
+                    when {
+                        isFloatKey && v is Number -> { ed.putFloat(k, v.toFloat()); changed = true }
+                        isIntKey && v is Number -> { ed.putInt(k, v.toInt()); changed = true }
+                        v is Boolean -> { ed.putBoolean(k, v); changed = true }
+                        v is Int -> { ed.putInt(k, v); changed = true }
+                        v is Long -> { ed.putLong(k, v); changed = true }
+                        v is Double -> { ed.putFloat(k, v.toFloat()); changed = true }
+                        v is String -> { ed.putString(k, v); changed = true }
                     }
                 }
                 ed.apply()
