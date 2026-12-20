@@ -2853,9 +2853,20 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
         return
     }
     val rotaryAction = LocalUiCustomization.current.rotaryAction
-    BoxWithConstraints(Modifier.fillMaxSize().rotaryControl(inputActive,
-        onActivate = if (rotaryAction == RotaryAction.VOLUME) openVolume else openProgress,
-        onSteps = {})) {
+    val watchVolume = rememberMusicVolume()
+    val useSamsungNativeBezelVolume = isSamsungWatchDevice(isPhone = false) &&
+        rotaryAction == RotaryAction.VOLUME
+    BoxWithConstraints(Modifier.fillMaxSize().rotaryControl(
+        enabled = inputActive,
+        onActivate = when {
+            useSamsungNativeBezelVolume -> null
+            rotaryAction == RotaryAction.VOLUME -> openVolume
+            else -> openProgress
+        },
+        onSteps = { steps ->
+            if (useSamsungNativeBezelVolume) watchVolume.adjust(steps, showSystemUi = true)
+        },
+    )) {
         val customization = LocalUiCustomization.current
         val reduced = LocalReducedMotion.current
         val coverMotion = if (reduced) snap<IntOffset>() else MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()

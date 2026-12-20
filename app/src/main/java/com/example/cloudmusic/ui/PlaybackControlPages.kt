@@ -218,7 +218,7 @@ internal fun VolumePage(volume: MusicVolume, active: Boolean) {
         Modifier
             .fillMaxSize()
             .then(if (isPhone) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
-            .rotaryControl(active) { volume.adjust(it) },
+            .rotaryControl(active) { volume.adjust(it, showSystemUi = isSamsungWatchDevice(isPhone)) },
     ) {
         if (isPhone && phoneBack != null) {
             Box(
