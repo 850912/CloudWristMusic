@@ -473,7 +473,7 @@ class MusicService : MediaSessionService() {
             ): AudioSink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(MultichannelHeadroomLimiterProcessor(isSpatializerActive)))
+                .setAudioProcessors(arrayOf(MultichannelHeadroomLimiterProcessor(isSpatializerActive), MasterAudioDspProcessor()))
                 .build()
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         val trackSelector = DefaultTrackSelector(this).apply {
@@ -1205,6 +1205,15 @@ class MusicService : MediaSessionService() {
         exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
     }
 
+    internal fun applyCustomEq10Bands(bands: List<Float>) {
+        audioEffects.setCustom10Bands(bands)
+        exoPlayer?.audioSessionId?.let { audioEffects.bindSession(it) }
+    }
+
+    internal fun applyVocalAttenuation(level: Float) {
+        audioEffects.setVocalAttenuation(level)
+    }
+
     internal fun applyPlaybackSpeed(speed: Float) {
         val safe = speed.coerceIn(0.5f, 2.0f)
         audioEffects.setSpeed(safe)
@@ -1404,14 +1413,32 @@ class MusicService : MediaSessionService() {
         prefetchNextJob?.cancel()
         val nextTrack = netEaseQueue.getOrNull(netEaseIndex + 1)
             ?: if (netEaseQueue.size > 1) netEaseQueue.firstOrNull() else null
-        if (nextTrack == null || netEaseDownloadRepository.findDownloadedFile(nextTrack.id) != null) return
+        if (nextTrack == null) return
         prefetchNextJob = serviceScope.launch {
-            val waitMs = if (currentDurationMs > 25_000L) (currentDurationMs - 18_000L).coerceAtLeast(3_000L) else 2_000L
+            val waitMs = if (currentDurationMs > 25_000L) (currentDurationMs - 20_000L).coerceAtLeast(2_500L) else 2_000L
             delay(waitMs)
+            // 1. Pre-warm next track audio stream head (if not already downloaded locally)
+            if (netEaseDownloadRepository.findDownloadedFile(nextTrack.id) == null) {
+                runCatching {
+                    val nextUrl = netEaseRepository.resolveTrackUrl(nextTrack.id)
+                    if (!nextUrl.isNullOrBlank()) {
+                        MediaCacheManager.prefetchStreamHead(applicationContext, nextUrl)
+                    }
+                }
+            }
+            // 2. Pre-warm next track lyrics & cover art into disk cache for zero-wait transition
             runCatching {
-                val nextUrl = netEaseRepository.resolveTrackUrl(nextTrack.id)
-                if (!nextUrl.isNullOrBlank()) {
-                    MediaCacheManager.prefetchStreamHead(applicationContext, nextUrl)
+                com.cloudwrist.music.data.LyricsRepository(applicationContext).findLyrics(
+                    title = nextTrack.title,
+                    artist = nextTrack.artist,
+                    durationMs = nextTrack.durationMs,
+                    album = nextTrack.album,
+                    cloudSongId = nextTrack.id,
+                )
+            }
+            if (nextTrack.coverUrl.isNotBlank()) {
+                runCatching {
+                    com.cloudwrist.music.data.SharedHttpClient.getBytes(nextTrack.coverUrl, emptyMap(), 4_000L, 6_000L)
                 }
             }
         }

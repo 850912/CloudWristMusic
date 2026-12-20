@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudwrist.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 183
-        versionName = "1.1.0.0-beta58"
+        versionCode = 184
+        versionName = "1.1.0.0-beta59"
         testInstrumentationRunner = "com.cloudwrist.music.LyricsVerification"
     }
 
@@ -92,6 +92,7 @@ dependencies {
     implementation("androidx.media3:media3-session:1.8.0")
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1")
     implementation("com.google.guava:guava:33.7.2-android")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 

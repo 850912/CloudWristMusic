@@ -3,8 +3,8 @@ package com.cloudwrist.music.data
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
@@ -421,24 +421,20 @@ internal object NetEaseNcblReporter {
         val order = List(UPLOAD_URLS.size) { offset -> (pref + offset) % UPLOAD_URLS.size }
         var lastUnaccepted: UploadResult? = null
 
+        val mediaType = "multipart/form-data; boundary=$boundary".toMediaType()
+        val reqBody = multipartBody.toRequestBody(mediaType)
+        val headers = mapOf(
+            "Referer" to REFERER,
+            "User-Agent" to USER_AGENT,
+            "Accept" to "application/json, text/plain, */*",
+            "Accept-Language" to "zh-CN,zh;q=0.8",
+            "Cookie" to cookieHeader,
+        )
         for (idx in order) {
             val endpoint = UPLOAD_URLS[idx]
-            val conn = runCatching { URL(endpoint).openConnection() as HttpURLConnection }.getOrNull() ?: continue
             try {
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = 6_000
-                conn.readTimeout = 8_000
-                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                conn.setRequestProperty("Referer", REFERER)
-                conn.setRequestProperty("User-Agent", USER_AGENT)
-                conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-                conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.8")
-                conn.setRequestProperty("Cookie", cookieHeader)
-                conn.outputStream.use { it.write(multipartBody) }
-
-                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-                val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val respPair = SharedHttpClient.postRaw(endpoint, reqBody, headers, 6_000L, 8_000L) ?: continue
+                val raw = respPair.second
                 val json = runCatching { JSONObject(raw) }.getOrNull()
                 val code = json?.optInt("code", -1) ?: -1
                 val successFiles = json?.optJSONObject("data")?.optJSONArray("successfiles")
@@ -465,8 +461,6 @@ internal object NetEaseNcblReporter {
                 lastUnaccepted = result
             } catch (_: Throwable) {
                 // Try next fallback endpoint
-            } finally {
-                conn.disconnect()
             }
         }
         return lastUnaccepted

@@ -33,6 +33,10 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.roundToInt
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1157,7 +1161,7 @@ internal fun LyricTuningOverlay(
     val haptics = rememberWatchHaptics()
     val currentCustomization = LocalUiCustomization.current
     BackHandler { onDismiss() }
-    val offsetLabel = if (lyricOffset == 0) "原速" else "%+.1fs".format(lyricOffset / 1000f)
+    val offsetLabel = if (lyricOffset == 0) "原速" else "%+.2fs".format(lyricOffset / 1000f)
     if (isPhone) {
         Box(
             modifier = Modifier
@@ -1221,33 +1225,72 @@ internal fun LyricTuningOverlay(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                         }
+                        // Free-form drag bar (-5.0s ~ +5.0s, 0.05s precision)
+                        var trackW by remember { mutableFloatStateOf(1f) }
+                        val clampedOff = lyricOffset.coerceIn(-5000, 5000)
+                        val frac = ((clampedOff + 5000f) / 10000f).coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .onSizeChanged { trackW = it.width.toFloat().coerceAtLeast(1f) }
+                                .pointerInput(Unit) {
+                                    detectHorizontalDragGestures { change, _ ->
+                                        change.consume()
+                                        val p = (change.position.x / trackW).coerceIn(0f, 1f)
+                                        val ms = (((p * 10000f - 5000f) / 50f).roundToInt() * 50).coerceIn(-5000, 5000)
+                                        onAdjustLyricOffset(ms)
+                                    }
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures { pos ->
+                                        val p = (pos.x / trackW).coerceIn(0f, 1f)
+                                        val ms = (((p * 10000f - 5000f) / 50f).roundToInt() * 50).coerceIn(-5000, 5000)
+                                        haptics.tap()
+                                        onAdjustLyricOffset(ms)
+                                    }
+                                },
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Color.White.copy(alpha = 0.16f)),
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(frac)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                            // Center zero tick
+                            Box(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .width(2.dp)
+                                    .height(12.dp)
+                                    .background(Color.White.copy(alpha = 0.45f)),
+                            )
+                        }
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            FilledTonalButton(
-                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset - 500) },
-                                modifier = Modifier.weight(1f).height(40.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp),
-                            ) {
-                                Text("减慢 -0.5s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            FilledTonalButton(
-                                onClick = { haptics.tap(); onAdjustLyricOffset(0) },
-                                modifier = Modifier.height(40.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                            ) {
-                                Text("归零", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            FilledTonalButton(
-                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset + 500) },
-                                modifier = Modifier.weight(1f).height(40.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp),
-                            ) {
-                                Text("加快 +0.5s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            listOf("-0.5s" to -500, "-0.1s" to -100, "归零" to 0, "+0.1s" to 100, "+0.5s" to 500).forEach { (lbl, delta) ->
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.tap()
+                                        onAdjustLyricOffset(if (delta == 0) 0 else (lyricOffset + delta).coerceIn(-5000, 5000))
+                                    },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp),
+                                ) {
+                                    Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -1287,25 +1330,56 @@ internal fun LyricTuningOverlay(
                 item { WatchPageHeader("歌词调校", SurfaceTransformation(spec)) }
                 if (onAdjustLyricOffset != null) {
                     item {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset - 500) },
-                                modifier = Modifier.weight(1f).height(40.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp),
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("减慢 -0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                FilledTonalButton(
+                                    onClick = { haptics.tap(); onAdjustLyricOffset((lyricOffset - 100).coerceIn(-5000, 5000)) },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text("-0.1s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = { haptics.tap(); onAdjustLyricOffset(0) },
+                                    modifier = Modifier.weight(0.9f).height(36.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text("归零", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = { haptics.tap(); onAdjustLyricOffset((lyricOffset + 100).coerceIn(-5000, 5000)) },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text("+0.1s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
                             }
-                            FilledTonalButton(
-                                onClick = { haptics.tap(); onAdjustLyricOffset(lyricOffset + 500) },
-                                modifier = Modifier.weight(1f).height(40.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp),
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("加快 +0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                FilledTonalButton(
+                                    onClick = { haptics.tap(); onAdjustLyricOffset((lyricOffset - 500).coerceIn(-5000, 5000)) },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text("减慢 -0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = { haptics.tap(); onAdjustLyricOffset((lyricOffset + 500).coerceIn(-5000, 5000)) },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text("加快 +0.5s", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -1640,15 +1714,10 @@ internal fun AppleLyricRow(
         }
         raw * bgDim
     }
-    // Apple Music / AMLL technique: active line sits at exact 1.00f width (NEVER clips long lyrics on right edge!),
-    // while inactive lines subtly recede to 0.94f / 0.90f for the same crisp focus pop.
-    val scale = transition.animateFloat(transitionSpec = { spatialSpec }, label = "scale") { state ->
-        when (state) {
-            0 -> 1.00f
-            -99 -> 0.96f
-            else -> 0.93f
-        }
-    }
+    // Strictly uniform 1.00f scale across all states (active, next, next-next, browsing):
+    // eliminates any sudden mid-scroll scale twitch/pop; focus is driven cleanly by luminance,
+    // word-by-word highlight, and depth-of-field blur clearing.
+    val scale = remember { mutableFloatStateOf(1.00f) }
 
     // Strictly monotonic 5-tier depth-of-field blur across the entire phone/watch viewport
     val staticBlur = when (if (bucket == -99) 0 else abs(bucket)) {

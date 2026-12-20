@@ -608,30 +608,74 @@ object LyricTimeline {
         if (base.isEmpty()) return emptyList()
         val translations = parseTranslations(result.translatedText)
         val romanizations = parseTranslations(result.romanizationText)
-        if (translations.isEmpty() && romanizations.isEmpty()) return base
-        return base.map { line ->
-            val translated = if (line.translation.isNotBlank() || translations.isEmpty()) {
-                line.translation
-            } else {
-                translations
-                    .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
-                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
-                    ?.text
-                    ?.let { stripTrailingLinePunctuation(it.trim()) }
-                    ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
-                    .orEmpty()
+
+        fun isPureChineseLine(text: String): Boolean {
+            var cjk = 0
+            var latinRun = 0
+            var maxLatinRun = 0
+            for (ch in text) {
+                when {
+                    ch in '\u3040'..'\u30FF' || ch in '\uAC00'..'\uD7AF' -> return false // Japanese/Korean needs translation
+                    ch in '\u4E00'..'\u9FFF' -> { cjk++; latinRun = 0 }
+                    ch in 'A'..'Z' || ch in 'a'..'z' -> {
+                        latinRun++
+                        if (latinRun > maxLatinRun) maxLatinRun = latinRun
+                    }
+                    else -> latinRun = 0
+                }
             }
-            val roman = if (line.romanization.isNotBlank() || romanizations.isEmpty()) {
-                line.romanization
-            } else {
-                romanizations
-                    .minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
-                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 2_500L }
-                    ?.text
-                    ?.let { stripTrailingLinePunctuation(it.trim()) }
-                    ?.takeUnless { it.isBlank() || it == "//" || it == line.text }
-                    .orEmpty()
+            return cjk > 0 && maxLatinRun < 3
+        }
+
+        fun hasCjk(text: String): Boolean = text.any { it in '\u4E00'..'\u9FFF' }
+
+        // Strict 1-to-1 closest-line matching (<= 850ms) so a translation line for an English line
+        // is NEVER duplicated onto an adjacent Chinese line in bilingual songs (e.g. Walk On Water).
+        val assignedTrans = HashMap<Int, String>()
+        for (t in translations) {
+            val cleanT = stripTrailingLinePunctuation(t.text.trim())
+            if (cleanT.isBlank() || cleanT == "//") continue
+            var bestIdx = -1
+            var bestDiff = 851L
+            for (i in base.indices) {
+                val cand = base[i]
+                if (cand.translation.isNotBlank() || assignedTrans.containsKey(i)) continue
+                val diff = kotlin.math.abs(cand.timeMs - t.timeMs)
+                if (isPureChineseLine(cand.text) && hasCjk(cleanT) && diff > 150L) continue
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestIdx = i
+                }
             }
+            if (bestIdx >= 0 && cleanT != base[bestIdx].text) {
+                assignedTrans[bestIdx] = cleanT
+            }
+        }
+
+        val assignedRoman = HashMap<Int, String>()
+        for (r in romanizations) {
+            val cleanR = stripTrailingLinePunctuation(r.text.trim())
+            if (cleanR.isBlank() || cleanR == "//") continue
+            var bestIdx = -1
+            var bestDiff = 851L
+            for (i in base.indices) {
+                val cand = base[i]
+                if (cand.romanization.isNotBlank() || assignedRoman.containsKey(i)) continue
+                val diff = kotlin.math.abs(cand.timeMs - r.timeMs)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestIdx = i
+                }
+            }
+            if (bestIdx >= 0 && cleanR != base[bestIdx].text) {
+                assignedRoman[bestIdx] = cleanR
+            }
+        }
+
+        return base.mapIndexed { idx, line ->
+            val rawExistingTrans = line.translation
+            val translated = rawExistingTrans.ifBlank { assignedTrans[idx].orEmpty() }
+            val roman = line.romanization.ifBlank { assignedRoman[idx].orEmpty() }
             line.copy(translation = translated, romanization = roman)
         }
     }

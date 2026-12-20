@@ -614,6 +614,10 @@ internal fun NetEaseDirectRootPage(
     val scope = rememberCoroutineScope()
 
     var playlists by remember { mutableStateOf<List<NetEasePlaylist>>(emptyList()) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var newPlaylistPrivate by remember { mutableStateOf(false) }
+    var deletePlaylistTarget by remember { mutableStateOf<NetEasePlaylist?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -1088,7 +1092,30 @@ internal fun NetEaseDirectRootPage(
                 }
             }
         }
-        // Playlists front and center!
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("我的歌单", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "+ 新建歌单",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            newPlaylistName = ""
+                            newPlaylistPrivate = false
+                            showCreatePlaylistDialog = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+                // Playlists front and center!
         if (loading && playlists.isEmpty()) {
             item {
                 Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
@@ -1118,6 +1145,17 @@ internal fun NetEaseDirectRootPage(
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         Text(playlist.name, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${playlist.trackCount} 首", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (playlists.firstOrNull()?.id != playlist.id) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "删除歌单",
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clickable { deletePlaylistTarget = playlist }
+                                .padding(2.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        )
                     }
                     Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -1183,7 +1221,138 @@ internal fun NetEaseDirectRootPage(
             )
         }
     }
+
+    val dialogCtx = androidx.compose.ui.platform.LocalContext.current
+    if (showCreatePlaylistDialog) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showCreatePlaylistDialog = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("新建网易云歌单", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                androidx.compose.foundation.text.BasicTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    decorationBox = { inner ->
+                        if (newPlaylistName.isEmpty()) {
+                            Text("输入歌单名称", fontSize = 12.sp, color = Color.White.copy(alpha = 0.5f))
+                        }
+                        inner()
+                    },
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { newPlaylistPrivate = !newPlaylistPrivate }
+                        .padding(vertical = 4.dp),
+                ) {
+                    Icon(
+                        if (newPlaylistPrivate) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = if (newPlaylistPrivate) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f),
+                    )
+                    Text("设为隐私歌单（仅自己可见）", fontSize = 12.sp, color = Color.White.copy(alpha = 0.88f))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable { showCreatePlaylistDialog = false }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("取消", fontSize = 12.sp, color = Color.White) }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable {
+                                val name = newPlaylistName.trim()
+                                if (name.isNotBlank()) {
+                                    showCreatePlaylistDialog = false
+                                    scope.launch {
+                                        val created = repository.createPlaylist(name, newPlaylistPrivate)
+                                        if (created != null) {
+                                            playlists = listOf(created) + playlists
+                                            Toast.makeText(dialogCtx, "已创建歌单「${created.name}」", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(dialogCtx, "创建失败，请检查网络或登录状态", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("创建", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer) }
+                }
+            }
+        }
+    }
+    deletePlaylistTarget?.let { target ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { deletePlaylistTarget = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("删除歌单", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("确定删除歌单「${target.name}」吗？此操作无法撤销。", fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable { deletePlaylistTarget = null }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("取消", fontSize = 12.sp, color = Color.White) }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .clickable {
+                                deletePlaylistTarget = null
+                                scope.launch {
+                                    val ok = repository.deletePlaylist(target.id)
+                                    if (ok) {
+                                        playlists = playlists.filterNot { it.id == target.id }
+                                        Toast.makeText(dialogCtx, "已删除歌单", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(dialogCtx, "无法删除（仅支持删除自己创建的歌单）", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("删除", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer) }
+                }
+            }
+        }
+    }
 }
+
 
 @Composable
 private fun NetEaseQuickPill(
@@ -1251,6 +1420,21 @@ internal fun NetEaseTrackListPage(
     var watchActionTrack by remember { mutableStateOf<NetEaseTrack?>(null) }
     var userPlaylists by remember { mutableStateOf<List<NetEasePlaylist>>(emptyList()) }
     var playlistSubscribed by remember(playlistId) { mutableStateOf(false) }
+    var filterQuery by remember(title) { mutableStateOf("") }
+    var sortMode by remember(title) { mutableIntStateOf(0) } // 0=默认, 1=歌名, 2=歌手
+    val displayTracks = remember(tracks, filterQuery, sortMode) {
+        val q = filterQuery.trim()
+        val filtered = if (q.isEmpty()) tracks else tracks.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.artist.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true)
+        }
+        when (sortMode) {
+            1 -> filtered.sortedBy { it.title.lowercase() }
+            2 -> filtered.sortedBy { it.artist.lowercase() }
+            else -> filtered
+        }
+    }
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(title) {
@@ -1293,6 +1477,51 @@ internal fun NetEaseTrackListPage(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                 )
+                if (tracks.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = filterQuery,
+                            onValueChange = { filterQuery = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            decorationBox = { inner ->
+                                if (filterQuery.isEmpty()) {
+                                    Text("歌单内筛选（歌名/歌手）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                }
+                                inner()
+                            },
+                        )
+                        val sortLabel = when (sortMode) {
+                            1 -> "歌名"
+                            2 -> "歌手"
+                            else -> "默认"
+                        }
+                        Text(
+                            "排序:$sortLabel",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .clickable { sortMode = (sortMode + 1) % 3 }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
+                    }
+                }
             }
             if (playlistId != null && playlistId > 0L) {
                 item {
@@ -1335,13 +1564,13 @@ internal fun NetEaseTrackListPage(
                 )
             }
         } else {
-            itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { _, track ->
+            itemsIndexed(displayTracks, key = { idx, t -> "${t.id}_$idx" }) { _, track ->
                 val current = activeNetEaseSongId == track.id
                 val dlStatus = downloadStatuses[track.id] ?: DownloadStatus.NotDownloaded
                 SurfaceButton(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).transformedHeight(this, spec),
                     selected = current,
-                    click = { onPlayTrack(track, tracks) },
+                    click = { onPlayTrack(track, displayTracks) },
                     songRow = true,
                     transformation = SurfaceTransformation(spec),
                 ) {

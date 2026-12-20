@@ -1433,6 +1433,7 @@ class NetEaseDirectRepository(context: Context) {
             val follows = profileObj?.optInt("follows") ?: 0
             val followeds = profileObj?.optInt("followeds") ?: 0
             val vipType = profileObj?.optInt("vipType") ?: 0
+            if (vipType >= 0) prefs.edit().putInt("vip_type", vipType).apply()
             val playlistCount = profileObj?.optInt("playlistCount") ?: 0
             val signature = profileObj?.optString("signature").orEmpty().trim()
             val avatar = normalizeCoverUrl(profileObj?.optString("avatarUrl").orEmpty()).ifBlank { acc.avatarUrl }
@@ -1505,6 +1506,16 @@ class NetEaseDirectRepository(context: Context) {
         return runCatching { fetchLikedPlaylistId() }.getOrNull()?.takeIf { it > 0L } ?: 0L
     }
 
+    private fun persistentWnmcid(): String {
+        sessionCookies["WNMCID"]?.takeIf { it.isNotBlank() }?.let { return it }
+        val saved = prefs.getString("wnmcid", null)?.takeIf { it.isNotBlank() }
+        if (saved != null) return saved
+        val prefix = UUID.randomUUID().toString().replace("-", "").take(6).lowercase()
+        val generated = "$prefix.${System.currentTimeMillis()}.01.0"
+        prefs.edit().putString("wnmcid", generated).apply()
+        return generated
+    }
+
     private fun ncblCookieMap(): Map<String, String> {
         val map = LinkedHashMap<String, String>()
         for ((k, v) in sessionCookies) {
@@ -1512,8 +1523,16 @@ class NetEaseDirectRepository(context: Context) {
         }
         musicU()?.let { map["MUSIC_U"] = it }
         csrf().takeIf { it.isNotBlank() }?.let { map["__csrf"] = it }
+        map["NMTID"] = nmtid()
+        map["WNMCID"] = persistentWnmcid()
+        map["WEVNSM"] = map["WEVNSM"]?.takeIf { it.isNotBlank() } ?: "1.0.0"
         map["deviceId"] = deviceId()
         return map
+    }
+
+    private fun currentVipTypeWire(): String {
+        val v = prefs.getInt("vip_type", 0)
+        return if (v > 0) v.toString() else ""
     }
 
     private fun currentNcblQualityMeta(): Pair<Int, String> = when (_quality.value) {
@@ -1537,6 +1556,7 @@ class NetEaseDirectRepository(context: Context) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
         val effectiveSourceId = resolveScrobbleSourceId(sourceId)
         val (bitrateKbps, level) = currentNcblQualityMeta()
+        val vipStr = currentVipTypeWire()
         val ncblRes = runCatching {
             NetEaseNcblReporter.uploadPlaybackReport(
                 req = NetEaseNcblReporter.PlaybackReport(
@@ -1549,21 +1569,25 @@ class NetEaseDirectRepository(context: Context) {
                     completed = false,
                     bitrateKbps = bitrateKbps,
                     level = level,
+                    vipType = vipStr,
                 ),
                 cookies = ncblCookieMap(),
                 fallbackDeviceId = deviceId(),
             )
         }.getOrNull()
-        if (ncblRes?.accepted == true) return@withContext true
 
+        // Dual-channel startplay: send clientlog.music.163.com EAPI (os=osx) alongside NCBL v3
+        // so both Recent Plays and cumulative song count (listenSongs) are paired on NetEase servers.
         val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
-        val resp = postEapi(
-            apiPath = "/api/feedback/weblog",
-            payload = JSONObject().put("logs", startLogs),
-            useAuthCookie = true,
-            clientLogProfile = true,
-        )
-        resp?.json?.optInt("code", -1) == 200
+        val resp = runCatching {
+            postEapi(
+                apiPath = "/api/feedback/weblog",
+                payload = JSONObject().put("logs", startLogs),
+                useAuthCookie = true,
+                clientLogProfile = true,
+            )
+        }.getOrNull()
+        (ncblRes?.accepted == true) || (resp?.json?.optInt("code", -1) == 200)
     }
 
     /**
@@ -1593,6 +1617,12 @@ class NetEaseDirectRepository(context: Context) {
         val (bitrateKbps, level) = currentNcblQualityMeta()
         val cookies = ncblCookieMap()
         val devId = deviceId()
+        val vipStr = currentVipTypeWire()
+        // Treat >=60s or >=70% playback as playend so NetEase nightly audit credits both
+        // listening duration AND cumulative song count (listenSongs).
+        val effectiveCompleted = completed ||
+            playedSeconds >= 60L ||
+            (effectiveTotal > 0L && playedSeconds * 100L >= effectiveTotal * 70L)
 
         if (sendStartPlay) {
             runCatching {
@@ -1607,6 +1637,7 @@ class NetEaseDirectRepository(context: Context) {
                         completed = false,
                         bitrateKbps = bitrateKbps,
                         level = level,
+                        vipType = vipStr,
                     ),
                     cookies = cookies,
                     fallbackDeviceId = devId,
@@ -1622,45 +1653,55 @@ class NetEaseDirectRepository(context: Context) {
                     event = NetEaseNcblReporter.PlaybackEvent.PLD,
                     playedSec = playedSeconds,
                     totalSec = effectiveTotal,
-                    completed = completed,
+                    completed = effectiveCompleted,
                     bitrateKbps = bitrateKbps,
                     level = level,
+                    vipType = vipStr,
                 ),
                 cookies = cookies,
                 fallbackDeviceId = devId,
             )
         }.getOrNull()
-        if (ncblPld?.accepted == true) {
-            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · NCBL v3 200 (歌单 $effectiveSourceIdStr)"
-            return@withContext true
-        }
+        val ncblOk = ncblPld?.accepted == true
 
-        // Fallback to clientlog EAPI weblog if NCBL v3 upload failed
+        // Always send clientlog.music.163.com EAPI weblog (os=osx) as well:
+        // NCBL v3 secures desktop listening duration / Recent Plays, while EAPI weblog
+        // ensures cumulative song count (listenSongs) and weekly/all-time rankings increment.
         if (sendStartPlay) {
             val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
-            postEapi(
-                apiPath = "/api/feedback/weblog",
-                payload = JSONObject().put("logs", startLogs),
-                useAuthCookie = true,
-                clientLogProfile = true,
-            )
+            runCatching {
+                postEapi(
+                    apiPath = "/api/feedback/weblog",
+                    payload = JSONObject().put("logs", startLogs),
+                    useAuthCookie = true,
+                    clientLogProfile = true,
+                )
+            }
         }
         val logsJson = buildScrobbleLogsJson(
             songId = songId,
             playedSeconds = playedSeconds,
             sourceId = effectiveSourceId,
-            completed = completed,
+            completed = effectiveCompleted,
             source = source,
         )
-        val clientLogResp = postEapi(
-            apiPath = "/api/feedback/weblog",
-            payload = JSONObject().put("logs", logsJson),
-            useAuthCookie = true,
-            clientLogProfile = true,
-        )
+        val clientLogResp = runCatching {
+            postEapi(
+                apiPath = "/api/feedback/weblog",
+                payload = JSONObject().put("logs", logsJson),
+                useAuthCookie = true,
+                clientLogProfile = true,
+            )
+        }.getOrNull()
         val clCode = clientLogResp?.json?.optInt("code", -1) ?: -1
-        if (clCode == 200) {
-            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · 回退 clientlog 200"
+        val clOk = clCode == 200
+        if (ncblOk || clOk) {
+            val tag = when {
+                ncblOk && clOk -> "双通道(NCBL✓+EAPI✓)"
+                ncblOk -> "NCBL v3 200"
+                else -> "clientlog EAPI 200"
+            }
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · $tag (歌单 $effectiveSourceIdStr)"
             return@withContext true
         }
         val weapiResp = postWeapi("/weapi/feedback/weblog", JSONObject().put("logs", logsJson), useAuthCookie = true)
@@ -1988,7 +2029,41 @@ class NetEaseDirectRepository(context: Context) {
         res?.json?.optInt("code", -1) == 200
     }
 
-    suspend fun addTrackToPlaylist(playlistId: Long, songId: Long): Boolean = withContext(Dispatchers.IO) {
+    suspend fun createPlaylist(name: String, privacy: Boolean = false): NetEasePlaylist? = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || musicU().isNullOrBlank()) return@withContext null
+        val payload = JSONObject()
+            .put("name", cleanName)
+            .put("privacy", if (privacy) "10" else "0")
+            .put("type", "NORMAL")
+        val res = postEapi("/api/playlist/create", payload, useAuthCookie = true)
+            ?: postWeapi("/weapi/playlist/create", payload, useAuthCookie = true)
+        val json = res?.json ?: return@withContext null
+        if (json.optInt("code", -1) != 200) return@withContext null
+        val pl = json.optJSONObject("playlist")
+        val id = pl?.optLong("id", 0L)?.takeIf { it > 0L } ?: json.optLong("id", 0L)
+        if (id <= 0L) return@withContext null
+        NetEasePlaylist(
+            id = id,
+            name = pl?.optString("name").orEmpty().ifBlank { cleanName },
+            coverUrl = normalizeCoverUrl(pl?.optString("coverImgUrl").orEmpty()),
+            trackCount = pl?.optInt("trackCount", 0) ?: 0,
+        )
+    }
+
+    suspend fun deletePlaylist(playlistId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (playlistId <= 0L || musicU().isNullOrBlank()) return@withContext false
+        val payload = JSONObject().put("ids", "[$playlistId]")
+        val res = postEapi("/api/playlist/remove", payload, useAuthCookie = true)
+            ?: postWeapi("/weapi/playlist/remove", payload, useAuthCookie = true)
+        res?.json?.optInt("code", -1) == 200
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: Long, songId: Long): Boolean = withContext(Dispatchers.IO) {
+        manipulatePlaylistTrack(playlistId, songId, add = false)
+    }
+
+        suspend fun addTrackToPlaylist(playlistId: Long, songId: Long): Boolean = withContext(Dispatchers.IO) {
         val ok = manipulatePlaylistTrack(playlistId, songId, add = true)
         if (ok && cachedLikedPlaylistId != null && playlistId == cachedLikedPlaylistId) {
             recentLikeOverrides[songId] = true to (System.currentTimeMillis() + 60_000L)

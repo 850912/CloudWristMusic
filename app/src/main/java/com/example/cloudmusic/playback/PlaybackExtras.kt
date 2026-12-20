@@ -41,19 +41,24 @@ enum class EqPreset(
     val label: String,
     val subtitle: String,
     val bandGainsDb: FloatArray,
+    val bandGains10Db: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
     val bassStrength: Short = 0,
     val makeupGainMb: Int = 0,
 ) {
-    OFF("原声直出", "保持原始母带输出，不做染色", floatArrayOf(0f, 0f, 0f, 0f, 0f), 0, 0),
-    HARMAN_BALANCED("哈曼均衡（推荐）", "参考 Harman Target，低频紧实、人声自然、久听不累", floatArrayOf(2.0f, 0.5f, 0.0f, 1.5f, 1.0f), 0, 0),
-    POP("流行清亮", "突出节奏层次与人声清晰度，高频顺滑不刺耳", floatArrayOf(1.0f, 0.5f, 1.5f, 2.0f, 1.5f), 0, 0),
-    VOCAL("纯净人声", "轻收低频淤积，提升中频人声质感与通透度", floatArrayOf(-1.0f, 0.5f, 2.5f, 2.0f, 0.5f), 0, 0),
-    BASS("澎湃低音", "下潜饱满有弹性，不轰头不遮盖人声", floatArrayOf(3.5f, 2.0f, -0.5f, 0.5f, 1.0f), 0, 0),
-    ACOUSTIC("原声民谣 / 现场", "温暖木吉他与弦乐质感，自然空气感", floatArrayOf(1.0f, 1.5f, 1.0f, 1.5f, 2.0f), 0, 0),
-    ROCK("摇滚现场", "强化鼓点冲击与电吉他高频张力", floatArrayOf(2.5f, 1.0f, -0.5f, 2.0f, 2.5f), 0, 0),
-    CLASSICAL("古典厅堂", "宽广声场与细腻高频延伸", floatArrayOf(1.5f, 0.5f, 0.0f, 1.0f, 2.5f), 0, 0),
-    NIGHT_SOFT("深夜舒缓", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(1.0f, 1.0f, 0.0f, -1.5f, -2.5f), 0, 0),
-    CUSTOM("自定义 5 段", "60Hz / 230Hz / 910Hz / 3.6kHz / 14kHz 精细调节", floatArrayOf(0f, 0f, 0f, 0f, 0f), 0, 0),
+    OFF("原声直出", "保持原始母带输出，不做染色", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    BUDS3_PRO_BALANCED("Buds3 Pro 均衡（推荐）", "针对实测频响收敛低频轰头与 6-8kHz 齿音，人声更通透", floatArrayOf(-2.5f, -1.0f, 1.5f, 0.5f, -1.5f), floatArrayOf(-3.0f, -2.5f, -1.5f, 0.5f, 1.5f, 1.5f, -1.0f, 1.0f, -2.0f, -1.0f)),
+    BUDS3_PRO_VOCAL("Buds3 Pro 清晰人声", "强化人声密度与中频结像，流行/民谣耐听不刺耳", floatArrayOf(-3.0f, -0.5f, 2.0f, 1.0f, -1.0f), floatArrayOf(-3.5f, -2.0f, -1.0f, 0.5f, 2.0f, 2.5f, 1.5f, 0.5f, -1.5f, -0.5f)),
+    AIRPODS_PRO_2("AirPods Pro 2 哈曼", "贴合哈曼 2019 目标曲线，低频弹性与空气感兼顾", floatArrayOf(1.0f, -0.5f, 0.8f, 1.0f, 0.8f), floatArrayOf(1.0f, 0.5f, -0.5f, -0.5f, 0.5f, 1.0f, 0.5f, 1.5f, 0.5f, 1.0f)),
+    SONY_XM5("索尼 XM5 还原", "减轻中低频闷糊感，提升乐器分离度与高频明亮度", floatArrayOf(-2.0f, -0.5f, 1.5f, 1.8f, 0.8f), floatArrayOf(-2.5f, -2.0f, -1.0f, 0.0f, 1.0f, 1.5f, 2.0f, 1.5f, 1.0f, 0.5f)),
+    HARMAN_BALANCED("哈曼均衡", "参考 Harman Target，低频紧实、人声自然、久听不累", floatArrayOf(2.0f, 0.5f, 0.0f, 1.5f, 1.0f), floatArrayOf(2.5f, 2.0f, 0.5f, 0.0f, 0.0f, 0.5f, 1.5f, 1.5f, 1.0f, 1.0f)),
+    POP("流行清亮", "突出节奏层次与人声清晰度，高频顺滑不刺耳", floatArrayOf(1.0f, 0.5f, 1.5f, 2.0f, 1.5f), floatArrayOf(1.0f, 1.5f, 0.5f, 0.5f, 1.0f, 1.5f, 2.0f, 2.0f, 1.5f, 1.0f)),
+    VOCAL("纯净人声", "轻收低频淤积，提升中频人声质感与通透度", floatArrayOf(-1.0f, 0.5f, 2.5f, 2.0f, 0.5f), floatArrayOf(-1.5f, -1.0f, 0.0f, 1.0f, 2.0f, 2.5f, 2.5f, 1.5f, 0.5f, 0.0f)),
+    BASS("澎湃低音", "下潜饱满有弹性，不轰头不遮盖人声", floatArrayOf(3.5f, 2.0f, -0.5f, 0.5f, 1.0f), floatArrayOf(4.5f, 4.0f, 2.5f, 1.0f, -0.5f, -0.5f, 0.5f, 0.5f, 1.0f, 1.0f)),
+    ACOUSTIC("原声民谣 / 现场", "温暖木吉他与弦乐质感，自然空气感", floatArrayOf(1.0f, 1.5f, 1.0f, 1.5f, 2.0f), floatArrayOf(1.0f, 1.0f, 1.5f, 1.5f, 1.0f, 1.0f, 1.5f, 1.5f, 2.0f, 2.0f)),
+    ROCK("摇滚现场", "强化鼓点冲击与电吉他高频张力", floatArrayOf(2.5f, 1.0f, -0.5f, 2.0f, 2.5f), floatArrayOf(3.0f, 2.5f, 1.5f, 0.5f, -0.5f, 0.0f, 1.5f, 2.5f, 2.5f, 2.0f)),
+    CLASSICAL("古典厅堂", "宽广声场与细腻高频延伸", floatArrayOf(1.5f, 0.5f, 0.0f, 1.0f, 2.5f), floatArrayOf(2.0f, 1.5f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 1.5f, 2.5f, 2.5f)),
+    NIGHT_SOFT("深夜舒缓", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(1.0f, 1.0f, 0.0f, -1.5f, -2.5f), floatArrayOf(1.5f, 1.0f, 1.0f, 0.5f, 0.0f, -0.5f, -1.0f, -1.5f, -2.5f, -3.0f)),
+    CUSTOM("自定义 10 段", "31Hz – 16kHz 十段专业均衡精细调节", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
 }
 
 data class QueueEntry(
@@ -96,6 +101,12 @@ internal object PlaybackExtrasHost {
 
     private val _crossfadeSeconds = MutableStateFlow(0)
     val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
+
+    private val _customEq10Bands = MutableStateFlow(List(10) { 0f })
+    val customEq10Bands: StateFlow<List<Float>> = _customEq10Bands.asStateFlow()
+
+    private val _vocalAttenuation = MutableStateFlow(0f)
+    val vocalAttenuation: StateFlow<Float> = _vocalAttenuation.asStateFlow()
 
     fun clampCrossfadeSeconds(seconds: Int): Int = seconds.coerceIn(0, 5)
 
@@ -170,6 +181,27 @@ internal object PlaybackExtrasHost {
         service?.applyCrossfadeSeconds(clamped)
     }
 
+    fun setCustomEq10Band(bandIndex: Int, gainDb: Float) {
+        if (bandIndex !in 0..9) return
+        val next = _customEq10Bands.value.toMutableList()
+        next[bandIndex] = gainDb.coerceIn(-12.0f, 12.0f)
+        _customEq10Bands.value = next
+        _eqPreset.value = EqPreset.CUSTOM
+        service?.applyCustomEq10Bands(next)
+    }
+
+    fun resetCustomEq10Bands() {
+        val flat = List(10) { 0f }
+        _customEq10Bands.value = flat
+        service?.applyCustomEq10Bands(flat)
+    }
+
+    fun setVocalAttenuation(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        _vocalAttenuation.value = clamped
+        MasterAudioDspProcessor.setVocalAttenuation(clamped)
+    }
+
     fun updateAvrcpLyric(lyricLine: String) {
         if (_carLyricBroadcast.value) {
             service?.pushAvrcpLyricMetadata(lyricLine)
@@ -196,10 +228,12 @@ internal object PlaybackExtrasHost {
         carLyricBroadcast: Boolean = false,
         spatialAudio: Boolean = false,
         crossfadeSeconds: Int = 0,
+        custom10Bands: List<Float> = List(10) { 0f },
     ) {
         _eqPreset.value = preset
         _playbackSpeed.value = speed
         _customEqBands.value = customBands
+        _customEq10Bands.value = custom10Bands
         _btAutoResume.value = btAutoResume
         _loudnessNorm.value = loudnessNorm
         _smoothFade.value = smoothFade
@@ -250,6 +284,7 @@ internal class AudioEffectsManager(context: Context) {
     fun setLoudnessNorm(enabled: Boolean) {
         loudnessNorm = enabled
         prefs.edit().putBoolean("loudness_norm", enabled).apply()
+        syncDspProcessor()
         applyLoudnessInternal()
     }
 
@@ -280,6 +315,28 @@ internal class AudioEffectsManager(context: Context) {
     }
         private set
 
+    var custom10Bands: List<Float> = (0..9).map { idx ->
+        prefs.getFloat("custom10_band_$idx", 0f).coerceIn(-12.0f, 12.0f)
+    }
+        private set
+
+    init {
+        syncDspProcessor()
+    }
+
+    private fun syncDspProcessor() {
+        val gains10 = if (currentPreset == EqPreset.CUSTOM) {
+            custom10Bands.toFloatArray()
+        } else {
+            currentPreset.bandGains10Db
+        }
+        MasterAudioDspProcessor.setEq10Bands(
+            enabled = !dolbyBypassActive && currentPreset != EqPreset.OFF,
+            gainsDb = gains10,
+        )
+        MasterAudioDspProcessor.setLoudnessNormalization(!dolbyBypassActive && loudnessNorm)
+    }
+
     private fun loadPreset(): EqPreset = runCatching {
         EqPreset.valueOf(prefs.getString("eq_preset", EqPreset.OFF.name) ?: EqPreset.OFF.name)
     }.getOrDefault(EqPreset.OFF)
@@ -290,6 +347,7 @@ internal class AudioEffectsManager(context: Context) {
     fun setDolbyBypass(bypass: Boolean) {
         if (dolbyBypassActive == bypass) return
         dolbyBypassActive = bypass
+        syncDspProcessor()
         if (bypass) {
             // Detach ALL session-level stereo AudioEffects so Android Spatializer & Samsung Dolby DAP
             // process the native E-AC-3 JOC / AC-4 multichannel stream without downmix clipping or muddiness.
@@ -345,6 +403,7 @@ internal class AudioEffectsManager(context: Context) {
     fun setPreset(preset: EqPreset) {
         currentPreset = preset
         prefs.edit().putString("eq_preset", preset.name).apply()
+        syncDspProcessor()
         applyPresetInternal(preset)
     }
 
@@ -356,7 +415,25 @@ internal class AudioEffectsManager(context: Context) {
             putString("eq_preset", EqPreset.CUSTOM.name)
             safe.forEachIndexed { idx, v -> putFloat("custom_band_$idx", v) }
         }.apply()
+        syncDspProcessor()
         applyPresetInternal(EqPreset.CUSTOM)
+    }
+
+    fun setCustom10Bands(bands: List<Float>) {
+        val safe = (0..9).map { i -> bands.getOrElse(i) { 0f }.coerceIn(-12.0f, 12.0f) }
+        custom10Bands = safe
+        currentPreset = EqPreset.CUSTOM
+        prefs.edit().apply {
+            putString("eq_preset", EqPreset.CUSTOM.name)
+            safe.forEachIndexed { idx, v -> putFloat("custom10_band_$idx", v) }
+        }.apply()
+        syncDspProcessor()
+        applyPresetInternal(EqPreset.CUSTOM)
+    }
+
+    fun setVocalAttenuation(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        MasterAudioDspProcessor.setVocalAttenuation(clamped)
     }
 
     fun setSpeed(speed: Float) {
@@ -365,9 +442,11 @@ internal class AudioEffectsManager(context: Context) {
     }
 
     private fun applyPresetInternal(preset: EqPreset) {
+        syncDspProcessor()
         if (dolbyBypassActive) return
+        // 10-band EQ is now processed cleanly in MasterAudioDspProcessor; keep legacy 5-band Equalizer off to prevent double-EQ.
         runCatching {
-            if (preset == EqPreset.OFF) {
+            if (true) {
                 equalizer?.enabled = false
                 equalizer?.release()
                 equalizer = null

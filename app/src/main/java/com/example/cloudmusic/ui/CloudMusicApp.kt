@@ -2606,32 +2606,46 @@ internal fun NowPlayingEqualizer(
     val reduced = LocalReducedMotion.current || !LocalUiCustomization.current.animationsEnabled
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val animate = playing && !reduced && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    val phase = if (animate) {
-        rememberInfiniteTransition(label = "am-eq").animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(1_100, easing = LinearEasing), RepeatMode.Restart),
-            label = "am-eq-phase",
-        )
-    } else remember { mutableFloatStateOf(0f) }
-
-    Canvas(modifier.semantics { contentDescription = if (playing) "正在播放" else "已暂停" }) {
-        val barCount = 3
-        val gap = size.width * 0.14f
-        val barWidth = (size.width - gap * (barCount - 1)) / barCount
-        val corner = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f, barWidth / 2f)
-        val p = phase.value.toDouble()
-        for (i in 0 until barCount) {
-            val hFrac = if (animate) {
-                val wave = 0.5f + 0.5f * sin(p * (1.0 + i * 0.35) + i * 1.9).toFloat()
-                (0.28f + wave * 0.68f).coerceIn(0.24f, 0.96f)
-            } else {
-                when (i) {
-                    0 -> 0.36f
-                    1 -> 0.58f
-                    else -> 0.32f
+    // Continuous monotonic clock with incommensurate harmonics + exponential smoothing:
+    // zero loop seam, zero jump/snap, and organic non-repetitive bar motion.
+    val barHeights = remember { androidx.compose.runtime.mutableStateListOf(0.32f, 0.56f, 0.42f, 0.28f) }
+    LaunchedEffect(animate) {
+        if (!animate) {
+            val rest = floatArrayOf(0.30f, 0.52f, 0.38f, 0.24f)
+            for (i in rest.indices) barHeights[i] = rest[i]
+            return@LaunchedEffect
+        }
+        var tSec = 0.0
+        var lastNanos = 0L
+        val freqsA = doubleArrayOf(4.13, 5.71, 6.89, 4.97)
+        val freqsB = doubleArrayOf(7.43, 9.19, 10.61, 8.27)
+        val freqsC = doubleArrayOf(1.618, 2.236, 1.914, 2.618)
+        val phases = doubleArrayOf(0.4, 2.1, 4.3, 5.7)
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frameNanos ->
+                val dt = if (lastNanos == 0L) 0.016 else ((frameNanos - lastNanos) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                lastNanos = frameNanos
+                tSec += dt
+                val alpha = (1.0 - kotlin.math.exp(-dt * 14.0)).toFloat().coerceIn(0.05f, 0.45f)
+                for (i in 0 until 4) {
+                    val primary = sin(tSec * freqsA[i] + phases[i])
+                    val harmonic = 0.52 * sin(tSec * freqsB[i] + phases[i] * 1.7 + 1.1)
+                    val envelope = 0.65 + 0.35 * sin(tSec * freqsC[i] + i * 1.37)
+                    val raw = ((0.5 + 0.33 * (primary + harmonic)) * envelope).toFloat()
+                    val target = (0.18f + raw.coerceIn(0f, 1f) * 0.78f).coerceIn(0.18f, 0.96f)
+                    barHeights[i] = barHeights[i] + (target - barHeights[i]) * alpha
                 }
             }
+        }
+    }
+
+    Canvas(modifier.semantics { contentDescription = if (playing) "正在播放" else "已暂停" }) {
+        val barCount = 4
+        val gap = size.width * 0.11f
+        val barWidth = (size.width - gap * (barCount - 1)) / barCount
+        val corner = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f, barWidth / 2f)
+        for (i in 0 until barCount) {
+            val hFrac = barHeights[i].coerceIn(0.18f, 0.96f)
             val h = size.height * hFrac
             drawRoundRect(
                 color = color,

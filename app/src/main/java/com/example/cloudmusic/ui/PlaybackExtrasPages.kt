@@ -33,6 +33,7 @@ import androidx.wear.compose.material3.*
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.cloudwrist.music.data.NetEaseComment
 import com.cloudwrist.music.data.NetEaseDirectRepository
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloudwrist.music.playback.EqPreset
 import com.cloudwrist.music.playback.QueueEntry
 import com.cloudwrist.music.playback.SleepTimerState
@@ -236,10 +237,102 @@ internal fun AudioEffectsPage(
     carLyricBroadcast: Boolean = false,
     onToggleCarLyricBroadcast: ((Boolean) -> Unit)? = null,
 ) {
-    val bandLabels = listOf("60Hz 低音", "230Hz 中低", "910Hz 人声", "3.6kHz 清晰", "14kHz 高音")
+    val bandLabels10 = listOf(
+        "31Hz 极低", "62Hz 低音", "125Hz 浑厚", "250Hz 温暖", "500Hz 中低",
+        "1kHz 人声", "2kHz 清晰", "4kHz 明亮", "8kHz 齿音", "16kHz 空气",
+    )
+    val custom10Bands by com.cloudwrist.music.playback.PlaybackExtrasHost.customEq10Bands.collectAsStateWithLifecycle()
+    val vocalAttenuation by com.cloudwrist.music.playback.PlaybackExtrasHost.vocalAttenuation.collectAsStateWithLifecycle()
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     WatchList { spec ->
         item { WatchPageHeader("音效与倍速", SurfaceTransformation(spec)) }
+        item {
+            val pct = (vocalAttenuation * 100f).toInt().coerceIn(0, 100)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.90f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("伴唱模式 · 人声减弱", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.weight(1f))
+                    Text(
+                        if (pct == 0) "原声" else "-${pct}%",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable {
+                                com.cloudwrist.music.playback.PlaybackExtrasHost.setVocalAttenuation((vocalAttenuation - 0.1f).coerceAtLeast(0f))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Remove, "减少人声减弱", Modifier.size(15.dp), tint = Color.White)
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(vocalAttenuation.coerceIn(0f, 1f))
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable {
+                                com.cloudwrist.music.playback.PlaybackExtrasHost.setVocalAttenuation((vocalAttenuation + 0.1f).coerceAtMost(1f))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Add, "增强人声减弱", Modifier.size(15.dp), tint = Color.White)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("原声" to 0f, "伴唱 50%" to 0.5f, "纯伴奏" to 1.0f).forEach { (lbl, v) ->
+                        val active = kotlin.math.abs(vocalAttenuation - v) < 0.05f
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.08f))
+                                .clickable { com.cloudwrist.music.playback.PlaybackExtrasHost.setVocalAttenuation(v) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                lbl,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
             Text(
                 "播放倍速 · ${formatSpeedLabel(currentSpeed)}",
@@ -304,16 +397,16 @@ internal fun AudioEffectsPage(
         if (currentPreset == EqPreset.CUSTOM) {
             item {
                 Text(
-                    "自定义 5 段均衡（-6 dB ~ +8 dB）",
+                    "自定义 10 段母带均衡（-8 dB ~ +8 dB）",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
                 )
             }
-            itemsIndexed(bandLabels, key = { idx, _ -> "eq_band_$idx" }) { idx, bandName ->
-                val gain = customBands.getOrElse(idx) { 0f }
-                val fraction = ((gain + 6f) / 14f).coerceIn(0f, 1f)
+            itemsIndexed(bandLabels10, key = { idx, _ -> "eq10_band_$idx" }) { idx, bandName ->
+                val gain = custom10Bands.getOrElse(idx) { 0f }
+                val fraction = ((gain + 8f) / 16f).coerceIn(0f, 1f)
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -344,7 +437,7 @@ internal fun AudioEffectsPage(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.12f))
-                                .clickable { onAdjustCustomBand(idx, (gain - 1.0f).coerceAtLeast(-6.0f)) },
+                                .clickable { com.cloudwrist.music.playback.PlaybackExtrasHost.setCustomEq10Band(idx, (gain - 1.0f).coerceAtLeast(-8.0f)) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.Remove, "降低频段", Modifier.size(15.dp), tint = Color.White)
@@ -369,7 +462,7 @@ internal fun AudioEffectsPage(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.12f))
-                                .clickable { onAdjustCustomBand(idx, (gain + 1.0f).coerceAtMost(8.0f)) },
+                                .clickable { com.cloudwrist.music.playback.PlaybackExtrasHost.setCustomEq10Band(idx, (gain + 1.0f).coerceAtMost(8.0f)) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.Add, "提升频段", Modifier.size(15.dp), tint = Color.White)

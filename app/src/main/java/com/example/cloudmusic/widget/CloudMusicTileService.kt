@@ -53,7 +53,27 @@ class CloudMusicTileService : TileService() {
             )
             .build()
 
-        val openHeartbeatClickable = ModifiersBuilders.Clickable.Builder()
+        val openDailyClickable = ModifiersBuilders.Clickable.Builder()
+            .setId("open_daily")
+            .setOnClick(
+                ActionBuilders.LaunchAction.Builder()
+                    .setAndroidActivity(
+                        ActionBuilders.AndroidActivity.Builder()
+                            .setPackageName(packageName)
+                            .setClassName(MainActivity::class.java.name)
+                            .addKeyToExtraMapping(
+                                MainActivity.EXTRA_OPEN_ROUTE,
+                                ActionBuilders.AndroidStringExtra.Builder()
+                                    .setValue("netease/daily")
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build()
+
+                val openHeartbeatClickable = ModifiersBuilders.Clickable.Builder()
             .setId(ID_HEARTBEAT)
             .setOnClick(
                 ActionBuilders.LaunchAction.Builder()
@@ -152,7 +172,17 @@ class CloudMusicTileService : TileService() {
                     .build(),
             )
             .addContent(
-                CompactChip.Builder(this, "播放器", openAppClickable, deviceParams)
+                CompactChip.Builder(this, "日推", openDailyClickable, deviceParams)
+                    .setChipColors(surfaceChipColors)
+                    .build(),
+            )
+            .addContent(
+                LayoutElementBuilders.Spacer.Builder()
+                    .setWidth(DimensionBuilders.dp(6f))
+                    .build(),
+            )
+            .addContent(
+                CompactChip.Builder(this, "播放", openAppClickable, deviceParams)
                     .setChipColors(surfaceChipColors)
                     .build(),
             )

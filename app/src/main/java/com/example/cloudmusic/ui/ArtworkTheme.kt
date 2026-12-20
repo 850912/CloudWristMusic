@@ -49,21 +49,31 @@ private object ArtworkThemes {
             var maxMeaningfulChroma = 0.0
             for ((argb, count) in quantized) {
                 val ratio = count / totalPixels
-                if (ratio < 0.025) continue
+                if (ratio < 0.02) continue
                 val hct = Hct.fromInt(argb)
-                if (hct.tone !in 10.0..92.0) continue
+                // Only filter near-white/near-black when chroma is genuinely low (achromatic);
+                // vivid bright hues like pure yellow (#FFFF3B, tone ~95) or neon lime/cyan MUST be preserved!
+                if (hct.chroma < 14.0 && hct.tone !in 10.0..92.0) continue
                 if (hct.chroma > maxMeaningfulChroma) maxMeaningfulChroma = hct.chroma
-                val weight = ratio * (1.0 + (hct.chroma / 32.0).coerceAtMost(1.8))
+                val weight = ratio * (1.0 + (hct.chroma / 28.0).coerceAtMost(2.2))
                 if (weight > dominantWeight) {
                     dominantWeight = weight
                     dominantArgb = argb
                 }
             }
 
-            val primaryArgb = if (maxMeaningfulChroma < 8.0) {
+            val dominantHct = Hct.fromInt(dominantArgb)
+            val scoredArgb = if (maxMeaningfulChroma < 8.0) {
                 dominantArgb
             } else {
                 Score.score(quantized, 1, dominantArgb, true).firstOrNull() ?: dominantArgb
+            }
+            // If Material Score fell back to a desaturated/default swatch while our dominant cover color
+            // is genuinely vivid (e.g., high-tone yellow covers), keep the true dominant hue.
+            val primaryArgb = if (Hct.fromInt(scoredArgb).chroma < 14.0 && dominantHct.chroma >= 14.0) {
+                dominantArgb
+            } else {
+                scoredArgb
             }
 
             val primaryHct = Hct.fromInt(primaryArgb)

@@ -37,6 +37,7 @@ internal data class CacheUsageSnapshot(
 internal object MediaCacheManager {
     private const val PREFS_NAME = "media_cache_prefs"
     private const val KEY_MAX_MB = "audio_cache_max_mb"
+    private const val KEY_WIFI_AUTO_CACHE = "wifi_auto_cache_enabled"
     private const val DEFAULT_MAX_MB = 256
     private const val PREFETCH_HEAD_BYTES = 1_500_000L // ~1.5 MB head prefetch for instant track start
 
@@ -46,6 +47,33 @@ internal object MediaCacheManager {
 
     private val _maxCacheMb = MutableStateFlow(DEFAULT_MAX_MB)
     val maxCacheMb: StateFlow<Int> = _maxCacheMb.asStateFlow()
+
+    private val _wifiAutoCache = MutableStateFlow(true)
+    val wifiAutoCache: StateFlow<Boolean> = _wifiAutoCache.asStateFlow()
+
+    fun loadWifiAutoCache(context: Context): Boolean {
+        val enabled = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WIFI_AUTO_CACHE, true)
+        _wifiAutoCache.value = enabled
+        return enabled
+    }
+
+    fun setWifiAutoCache(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WIFI_AUTO_CACHE, enabled)
+            .apply()
+        _wifiAutoCache.value = enabled
+    }
+
+    fun isOnWifi(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+    }.getOrDefault(false)
 
     fun loadMaxCacheMb(context: Context): Int {
         val mb = context.applicationContext

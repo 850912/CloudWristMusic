@@ -432,11 +432,13 @@ internal fun SettingsSectionPage(
     val netEasePrefsRepo = remember(ctx) { NetEaseDirectRepository.getInstance(ctx) }
     val autoDowngrade by netEasePrefsRepo.autoDowngradeOnCellular.collectAsStateWithLifecycle()
     val audioCacheCapMb by MediaCacheManager.maxCacheMb.collectAsStateWithLifecycle()
+    val wifiAutoCache by MediaCacheManager.wifiAutoCache.collectAsStateWithLifecycle()
     var cacheUsage by remember { mutableStateOf(CacheUsageSnapshot()) }
     var cacheBusy by remember { mutableStateOf(false) }
     LaunchedEffect(section) {
         if (section == SettingsSection.DOWNLOAD) {
             MediaCacheManager.loadMaxCacheMb(ctx)
+            MediaCacheManager.loadWifiAutoCache(ctx)
             cacheUsage = MediaCacheManager.computeUsage(ctx)
         }
     }
@@ -507,6 +509,65 @@ internal fun SettingsSectionPage(
                     )
                 }
                 item {
+                    ToggleRow(
+                        title = "Wi-Fi 自动预缓存下一首",
+                        subtitle = if (wifiAutoCache) "已开启：Wi-Fi 下自动预缓存音频、歌词与封面" else "已关闭：仅播放时按需加载",
+                        checked = wifiAutoCache,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        MediaCacheManager.setWifiAutoCache(ctx, !wifiAutoCache)
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val clearOne: (String, suspend () -> Unit) -> Unit = { label, block ->
+                            if (!cacheBusy) {
+                                cacheBusy = true
+                                cacheScope.launch {
+                                    block()
+                                    cacheUsage = MediaCacheManager.computeUsage(ctx)
+                                    cacheBusy = false
+                                    android.widget.Toast.makeText(ctx, "已清理${label}缓存", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        SurfaceButton(
+                            modifier = Modifier.weight(1f),
+                            click = { clearOne("音频") { MediaCacheManager.clearAudioCache(ctx) } },
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("清音频", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(MediaCacheManager.formatSize(cacheUsage.audioBytes), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        SurfaceButton(
+                            modifier = Modifier.weight(1f),
+                            click = { clearOne("封面") { MediaCacheManager.clearArtworkCache(ctx) } },
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("清封面", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(MediaCacheManager.formatSize(cacheUsage.artworkBytes), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        SurfaceButton(
+                            modifier = Modifier.weight(1f),
+                            click = { clearOne("歌词") { MediaCacheManager.clearLyricsCache(ctx) } },
+                            transformation = SurfaceTransformation(spec),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("清歌词", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(MediaCacheManager.formatSize(cacheUsage.lyricsBytes), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                                item {
                     MenuRow(
                         icon = Icons.Rounded.CleaningServices,
                         title = if (cacheBusy) "正在清理缓存…" else "一键清理全部缓存",
