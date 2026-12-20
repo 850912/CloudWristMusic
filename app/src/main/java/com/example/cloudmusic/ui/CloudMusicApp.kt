@@ -2289,7 +2289,7 @@ half4 main(float2 fragCoord) {
     col = mix(col, float3(0.039, 0.043, 0.055), uScrim);
     float vig = smoothstep(0.40, 0.62, length(uv - float2(0.5, 0.5)));
     col *= (1.0 - vig * 0.26);
-    return half4(half3(clamp(col, 0.0, 1.0)), 1.0h);
+    return half4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
 
@@ -2369,27 +2369,29 @@ private fun Backdrop(
         val staticFluid = !customization.fluidDrift || customization.animationMode == AnimationMode.OFF || LocalReducedMotion.current
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Single-pass AGSL RuntimeShader on Wear OS 4+/5/6: 1 GPU draw call, 0 recompositions, 0 allocations/frame!
-            val watchShader = remember { android.graphics.RuntimeShader(WATCH_FLUID_AGSL) }
-            val watchBrush = remember(watchShader) { androidx.compose.ui.graphics.ShaderBrush(watchShader) }
-            Box(
-                Modifier.fillMaxSize().drawBehind {
-                    val t = toneState.value
-                    val pc = primaryContainerState.value
-                    val ac = accentState.value
-                    val sc = secondaryToneState.value
-                    watchShader.setFloatUniform("uRes", size.width, size.height)
-                    watchShader.setFloatUniform("uPhase", if (staticFluid) 0f else phase.value)
-                    watchShader.setFloatUniform("uOrbit", if (staticFluid) 0f else orbitScale)
-                    watchShader.setFloatUniform("uIntensity", fluidIntensity)
-                    watchShader.setFloatUniform("uScrim", legibilityScrim)
-                    watchShader.setFloatUniform("uTone", t.red, t.green, t.blue)
-                    watchShader.setFloatUniform("uContainer", pc.red, pc.green, pc.blue)
-                    watchShader.setFloatUniform("uAccent", ac.red, ac.green, ac.blue)
-                    watchShader.setFloatUniform("uSecondary", sc.red, sc.green, sc.blue)
-                    drawRect(watchBrush)
-                },
-            )
-            return
+            val watchShader = remember { runCatching { android.graphics.RuntimeShader(WATCH_FLUID_AGSL) }.getOrNull() }
+            if (watchShader != null) {
+                val watchBrush = remember(watchShader) { androidx.compose.ui.graphics.ShaderBrush(watchShader) }
+                Box(
+                    Modifier.fillMaxSize().drawBehind {
+                        val t = toneState.value
+                        val pc = primaryContainerState.value
+                        val ac = accentState.value
+                        val sc = secondaryToneState.value
+                        watchShader.setFloatUniform("uRes", size.width, size.height)
+                        watchShader.setFloatUniform("uPhase", if (staticFluid) 0f else phase.value)
+                        watchShader.setFloatUniform("uOrbit", if (staticFluid) 0f else orbitScale)
+                        watchShader.setFloatUniform("uIntensity", fluidIntensity)
+                        watchShader.setFloatUniform("uScrim", legibilityScrim)
+                        watchShader.setFloatUniform("uTone", t.red, t.green, t.blue)
+                        watchShader.setFloatUniform("uContainer", pc.red, pc.green, pc.blue)
+                        watchShader.setFloatUniform("uAccent", ac.red, ac.green, ac.blue)
+                        watchShader.setFloatUniform("uSecondary", sc.red, sc.green, sc.blue)
+                        drawRect(watchBrush)
+                    },
+                )
+                return
+            }
         }
         Box(
             Modifier.fillMaxSize().drawBehind {
