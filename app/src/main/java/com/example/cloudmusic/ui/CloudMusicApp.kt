@@ -718,7 +718,9 @@ fun CloudMusicApp(
 
     val isPhone = rememberIsPhoneDevice()
 
+    val onboardingTargetRegistry = remember { OnboardingTargetRegistry() }
     CompositionLocalProvider(
+        LocalOnboardingTargets provides onboardingTargetRegistry,
         LocalIsPhone provides isPhone,
         LocalIsXiaomiWatch provides isXiaomiWatch,
         LocalSongInfo provides songInfo,
@@ -1048,6 +1050,7 @@ fun CloudMusicApp(
                                 openExternalSearch = { navController.navigate("external/search") },
                                 openStats = { navController.navigate("stats") },
                                 openFavorites = { navController.navigate("favorites") },
+                                suppressPageHaptics = showOnboarding,
                                 onDeleteSongs = { targets ->
                                     scope.launch {
                                         val res = repository.deleteSongs(targets)
@@ -2204,6 +2207,8 @@ fun CloudMusicApp(
                     } else if (showOnboarding && currentRoute == "home") {
                         OnboardingGuideOverlay(
                             isPhone = isPhone,
+                            currentHomePage = homePage,
+                            libraryNetEaseMode = libraryNetEaseMode,
                             onNavigateHomePage = { page -> homePage = page },
                             onFinish = {
                                 showOnboarding = false
@@ -3772,7 +3777,8 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                      openExternalSearch: () -> Unit = {},
                      openStats: () -> Unit = {},
                      openFavorites: () -> Unit = {},
-                     onDeleteSongs: (List<Song>) -> Unit = {}) {
+                     onDeleteSongs: (List<Song>) -> Unit = {},
+                     suppressPageHaptics: Boolean = false) {
     val isPhone = LocalIsPhone.current
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedMotion.current
@@ -3804,8 +3810,8 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
             val cur = foundationPager.currentPage
             if (cur != lastHapticPage) {
                 lastHapticPage = cur
-                // Suppress intermediate page haptics during multi-page Dock jumps (0 -> 2 vibrates once!)
-                if (programmaticTarget == null) {
+                // Suppress intermediate page haptics during multi-page Dock jumps & onboarding tutorial
+                if (programmaticTarget == null && !suppressPageHaptics) {
                     pagerHaptics.step()
                 }
             }
@@ -3920,7 +3926,8 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 14.dp, start = 20.dp, end = 20.dp),
+                        .padding(bottom = 14.dp, start = 20.dp, end = 20.dp)
+                        .onboardingTarget("phone_dock"),
                 ) {
                     PhoneBottomNavBar(
                         selectedPage = foundationPager.currentPage,
@@ -3965,7 +3972,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage != lastHapticPage) {
             lastHapticPage = pagerState.currentPage
-            pagerHaptics.step()
+            if (!suppressPageHaptics) pagerHaptics.step()
         }
     }
 
@@ -4329,6 +4336,7 @@ internal fun PhoneSourceSegmentedBar(
     val reduced = LocalReducedMotion.current
     BoxWithConstraints(
         modifier = modifier
+            .onboardingTarget("source_toggle")
             .fillMaxWidth()
             .height(44.dp)
             .clip(CircleShape)
@@ -4429,10 +4437,11 @@ internal fun SourceModeTogglePill(
         label = "source-toggle-fg",
     )
     val isPhone = LocalIsPhone.current
+    val targetModifier = modifier.onboardingTarget("source_toggle")
     if (isPhone) {
         val cardShape = RoundedCornerShape(22.dp)
         Row(
-            modifier = modifier
+            modifier = targetModifier
                 .heightIn(min = 60.dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(cardShape)
@@ -4474,7 +4483,7 @@ internal fun SourceModeTogglePill(
             haptics.tap()
             onClick()
         },
-        modifier = modifier
+        modifier = targetModifier
             .heightIn(min = 50.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale },
         shape = RoundedCornerShape(corner),
