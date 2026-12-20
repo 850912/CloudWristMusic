@@ -12,7 +12,7 @@
 
 云腕音乐采用 Jetpack Compose + Wear Compose Material 3 构建，单安装包同时适配手机大屏与圆形智能手表。应用聚焦 Apple Music 风格逐字扫光歌词与 AMLL 二阶物理动效、AGSL 动态流光与莫奈取色、专业 10 段 DSP / AutoEQ 音效、网易云直连与跨端同步、三星与国行智能手表深度适配，以及高清歌词实况海报导出体验。
 
-当前版本：**`v1.1.0.0-beta69`（Build 194）**
+当前版本：**`v1.1.0.0-beta70`（Build 195）**
 
 ---
 

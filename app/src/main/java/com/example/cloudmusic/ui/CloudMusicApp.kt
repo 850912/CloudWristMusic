@@ -961,10 +961,29 @@ fun CloudMusicApp(
                         composable("home") {
                             DestinationScreen(if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST) {
                             LaunchedEffect(Unit) { cloudActive = false }
+                            val showDemoOnboardingLyrics = showOnboarding && effectiveLyric == null && homePage == 2
+                            val onboardingDemoPosState = remember { mutableLongStateOf(0L) }
+                            LaunchedEffect(showDemoOnboardingLyrics) {
+                                if (!showDemoOnboardingLyrics) return@LaunchedEffect
+                                var startNs = 0L
+                                while (true) {
+                                    withFrameNanos { frameNs ->
+                                        if (startNs == 0L) startNs = frameNs
+                                        val elapsedMs = (frameNs - startNs) / 1_000_000L
+                                        onboardingDemoPosState.longValue = elapsedMs % ONBOARDING_DEMO_DURATION_MS
+                                    }
+                                }
+                            }
+                            val homeLyric = if (showDemoOnboardingLyrics) OnboardingDemoLyrics else effectiveLyric
+                            val homePlaying = if (showDemoOnboardingLyrics) true else local.playing
+                            val homePosState = if (showDemoOnboardingLyrics) onboardingDemoPosState else localPosition
+                            val homeDurMs = if (showDemoOnboardingLyrics) ONBOARDING_DEMO_DURATION_MS else local.durationMs
+                            val homeTitle = if (showDemoOnboardingLyrics && localTitle == "选择一首歌") "云腕音乐 · 歌词演示" else localTitle
+                            val homeArtist = if (showDemoOnboardingLyrics && localArtist.isBlank()) "AMLL 逐字弹簧歌词" else localArtist
                             HomePager(
-                                localTitle, localArtist, artwork, local.playing, localPosition, local.durationMs,
+                                homeTitle, homeArtist, artwork, homePlaying, homePosState, homeDurMs,
                                 songs, loading, error ?: local.error, local.mediaId, permissionGranted,
-                                effectiveLyric, lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify,
+                                homeLyric, if (showDemoOnboardingLyrics) false else lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify,
                                 remember(title, artist, lyricOffset, songLyricOffsetNonce) {
                                     songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000)
                                 },
