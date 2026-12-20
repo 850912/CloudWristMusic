@@ -369,8 +369,8 @@ fun CloudMusicApp(
     val netEaseDirect = remember { NetEaseDirectRepository.getInstance(context) }
     val externalMusic = remember { ExternalMusicRepository() }
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
-    val listeningStats = remember(context) { ListeningStatsRepository(context) }
-    val unifiedFavorites = remember(context) { UnifiedFavoritesRepository(context) }
+    val listeningStats = remember(context) { ListeningStatsRepository.getInstance(context) }
+    val unifiedFavorites = remember(context) { UnifiedFavoritesRepository.getInstance(context) }
     val netEaseDownloads = remember { NetEaseDownloadRepository(context) }
     DisposableEffect(handoffIsPhone, listeningStats, unifiedFavorites, netEaseDownloads) {
         DeviceSyncScheduler.start(

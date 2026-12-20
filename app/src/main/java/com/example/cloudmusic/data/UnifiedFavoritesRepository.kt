@@ -184,6 +184,19 @@ data class UnifiedFavoriteTrack(
 internal class UnifiedFavoritesRepository(private val file: File) {
     constructor(context: Context) : this(File(context.applicationContext.filesDir, "unified_favorites_v1.json"))
 
+    companion object {
+        @Volatile
+        private var sharedInstance: UnifiedFavoritesRepository? = null
+
+        fun getInstance(context: Context): UnifiedFavoritesRepository {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: UnifiedFavoritesRepository(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
+        }
+    }
+
     private val lock = Any()
     private val _items = MutableStateFlow(loadFromDisk())
     val items: StateFlow<List<UnifiedFavoriteTrack>> = _items.asStateFlow()

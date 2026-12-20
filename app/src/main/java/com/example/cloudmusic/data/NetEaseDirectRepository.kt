@@ -737,7 +737,9 @@ class NetEaseDirectRepository(context: Context) {
 
     suspend fun fetchLikedSongIds(): List<Long> = withContext(Dispatchers.IO) {
         val uid = _account.value?.uid ?: refreshAccountInternal()?.uid ?: return@withContext emptyList()
-        val payload = JSONObject().put("uid", uid)
+        val payload = JSONObject()
+            .put("uid", uid)
+            .put("timestamp", System.currentTimeMillis())
         val resp = postEapi(
             apiPath = "/api/song/like/get",
             payload = payload,
@@ -827,34 +829,38 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     /**
-     * Likes or unlikes a song in NetEase Cloud Music by syncing BOTH the official `/api/radio/like`
-     * endpoint (which updates `/api/song/like/get`) AND the user's "我喜欢的音乐" playlist
-     * (`/api/playlist/manipulate/tracks` with `imme=true`), plus a 10-minute local override window
-     * so NetEase's server-side cache lag never reverts the user's red heart.
+     * Likes or unlikes a song in NetEase Cloud Music using the official `/api/song/like` mobile EAPI
+     * contract (string `trackId` / `like` / `time=3`, avoiding `/api/radio/like` Private FM channel
+     * which returns 200 without persisting to "我喜欢的音乐"), with playlist manipulation fallback
+     * only if `/api/song/like` fails.
      */
     suspend fun toggleLikeSong(songId: Long, like: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
-        val likedPlaylistId = fetchLikedPlaylistId()
-        val radioPayload = JSONObject()
+        val likePayload = JSONObject()
             .put("alg", "itembased")
-            .put("trackId", songId)
-            .put("like", like)
-            .put("time", 3)
-        val radioOk = postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = true)
+            .put("trackId", songId.toString())
+            .put("like", like.toString())
+            .put("time", "3")
+        val songLikeOk = postEapi("/api/song/like", likePayload, useAuthCookie = true, mobileProfile = true)
             ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-            postEapi("/api/radio/like", radioPayload, useAuthCookie = true, mobileProfile = false)
+            postEapi("/api/song/like", likePayload, useAuthCookie = true, mobileProfile = false)
                 ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-            postWatchEapi("/api/radio/like", radioPayload, useAuthCookie = true)
+            postWatchEapi("/api/song/like", likePayload, useAuthCookie = true)
                 ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-            postWeapi("/weapi/radio/like", radioPayload, useAuthCookie = true)
+            postWeapi("/weapi/song/like", likePayload, useAuthCookie = true)
                 ?.takeIf { it.json.optInt("code", -1) == 200 } != null
-        val playlistOk = if (likedPlaylistId != null && likedPlaylistId > 0L) {
-            manipulatePlaylistTrack(likedPlaylistId, songId, add = like)
+        val persisted = if (songLikeOk) {
+            true
         } else {
-            false
+            val likedPlaylistId = fetchLikedPlaylistId()
+            if (likedPlaylistId != null && likedPlaylistId > 0L) {
+                manipulatePlaylistTrack(likedPlaylistId, songId, add = like)
+            } else {
+                false
+            }
         }
-        if (radioOk || playlistOk) {
-            recentLikeOverrides[songId] = like to (System.currentTimeMillis() + 600_000L)
+        if (persisted) {
+            recentLikeOverrides[songId] = like to (System.currentTimeMillis() + 30_000L)
             _likedSongIds.value = if (like) _likedSongIds.value + songId else _likedSongIds.value - songId
             true
         } else {
@@ -1524,6 +1530,7 @@ class NetEaseDirectRepository(context: Context) {
         musicU()?.let { map["MUSIC_U"] = it }
         csrf().takeIf { it.isNotBlank() }?.let { map["__csrf"] = it }
         map["NMTID"] = nmtid()
+        map["_ntes_nuid"] = nuid()
         map["WNMCID"] = persistentWnmcid()
         map["WEVNSM"] = map["WEVNSM"]?.takeIf { it.isNotBlank() } ?: "1.0.0"
         map["deviceId"] = deviceId()
@@ -1576,8 +1583,8 @@ class NetEaseDirectRepository(context: Context) {
             )
         }.getOrNull()
 
-        // Dual-channel startplay: send clientlog.music.163.com EAPI (os=osx) alongside NCBL v3
-        // so both Recent Plays and cumulative song count (listenSongs) are paired on NetEase servers.
+        if (ncblRes?.accepted == true) return@withContext true
+        // Fallback to clientlog EAPI only when NCBL v3 fails (never dual-send conflicting OS fingerprints).
         val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
         val resp = runCatching {
             postEapi(
@@ -1587,7 +1594,7 @@ class NetEaseDirectRepository(context: Context) {
                 clientLogProfile = true,
             )
         }.getOrNull()
-        (ncblRes?.accepted == true) || (resp?.json?.optInt("code", -1) == 200)
+        resp?.json?.optInt("code", -1) == 200
     }
 
     /**
@@ -1624,7 +1631,9 @@ class NetEaseDirectRepository(context: Context) {
             playedSeconds >= 60L ||
             (effectiveTotal > 0L && playedSeconds * 100L >= effectiveTotal * 70L)
 
+        val nowSec = System.currentTimeMillis() / 1000L
         if (sendStartPlay) {
+            val startSec = (nowSec - playedSeconds).coerceAtLeast(1L)
             runCatching {
                 NetEaseNcblReporter.uploadPlaybackReport(
                     req = NetEaseNcblReporter.PlaybackReport(
@@ -1641,6 +1650,7 @@ class NetEaseDirectRepository(context: Context) {
                     ),
                     cookies = cookies,
                     fallbackDeviceId = devId,
+                    eventTimeSec = startSec,
                 )
             }
         }
@@ -1660,13 +1670,16 @@ class NetEaseDirectRepository(context: Context) {
                 ),
                 cookies = cookies,
                 fallbackDeviceId = devId,
+                eventTimeSec = nowSec,
             )
         }.getOrNull()
         val ncblOk = ncblPld?.accepted == true
+        if (ncblOk) {
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · NCBL v3 ✓ (歌单 $effectiveSourceIdStr)"
+            return@withContext true
+        }
 
-        // Always send clientlog.music.163.com EAPI weblog (os=osx) as well:
-        // NCBL v3 secures desktop listening duration / Recent Plays, while EAPI weblog
-        // ensures cumulative song count (listenSongs) and weekly/all-time rankings increment.
+        // Single-channel fallback: only send clientlog EAPI if NCBL v3 was rejected/unreachable.
         if (sendStartPlay) {
             val startLogs = buildStartPlayLogsJson(songId = songId, sourceId = effectiveSourceId)
             runCatching {
@@ -1694,14 +1707,8 @@ class NetEaseDirectRepository(context: Context) {
             )
         }.getOrNull()
         val clCode = clientLogResp?.json?.optInt("code", -1) ?: -1
-        val clOk = clCode == 200
-        if (ncblOk || clOk) {
-            val tag = when {
-                ncblOk && clOk -> "双通道(NCBL✓+EAPI✓)"
-                ncblOk -> "NCBL v3 200"
-                else -> "clientlog EAPI 200"
-            }
-            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · $tag (歌单 $effectiveSourceIdStr)"
+        if (clCode == 200) {
+            _lastScrobbleStatus.value = "已上报 ${playedSeconds}s · clientlog EAPI 200 (歌单 $effectiveSourceIdStr)"
             return@withContext true
         }
         val weapiResp = postWeapi("/weapi/feedback/weblog", JSONObject().put("logs", logsJson), useAuthCookie = true)

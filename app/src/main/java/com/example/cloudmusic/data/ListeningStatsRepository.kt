@@ -163,6 +163,17 @@ class ListeningStatsRepository(context: Context) {
     companion object {
         private const val MAX_SESSIONS = 4_000
 
+        @Volatile
+        private var sharedInstance: ListeningStatsRepository? = null
+
+        fun getInstance(context: Context): ListeningStatsRepository {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: ListeningStatsRepository(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
+        }
+
         private fun defaultDeviceLabel(): String =
             runCatching { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }.getOrDefault("Device")
 

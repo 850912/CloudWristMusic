@@ -434,8 +434,8 @@ class MusicService : MediaSessionService() {
         super.onCreate()
         netEaseRepository = NetEaseDirectRepository.getInstance(this)
         netEaseDownloadRepository = NetEaseDownloadRepository(this)
-        statsRepository = ListeningStatsRepository(this)
-        favoritesRepository = UnifiedFavoritesRepository(this)
+        statsRepository = ListeningStatsRepository.getInstance(this)
+        favoritesRepository = UnifiedFavoritesRepository.getInstance(this)
         audioEffects = AudioEffectsManager(this)
         PlaybackExtrasHost.syncInitial(
             preset = audioEffects.currentPreset,

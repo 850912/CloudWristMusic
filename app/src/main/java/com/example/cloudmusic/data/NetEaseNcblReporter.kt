@@ -411,9 +411,10 @@ internal object NetEaseNcblReporter {
         req: PlaybackReport,
         cookies: Map<String, String>,
         fallbackDeviceId: String,
+        eventTimeSec: Long = System.currentTimeMillis() / 1000L,
     ): UploadResult? {
         val (metaJson, cookieHeader) = buildMetadataAndCookie(cookies, fallbackDeviceId) ?: return null
-        val record = buildLogRecord(req, System.currentTimeMillis() / 1000L)
+        val record = buildLogRecord(req, eventTimeSec)
         val packet = encryptNcbl(metaJson.toByteArray(Charsets.UTF_8), record)
         val (boundary, fileName, multipartBody) = buildMultipart(packet)
 
