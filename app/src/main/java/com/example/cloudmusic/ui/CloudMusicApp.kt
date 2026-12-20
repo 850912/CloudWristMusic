@@ -177,11 +177,11 @@ internal enum class BackdropMode(val title: String, val subtitle: String) {
 }
 private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, LYRIC_TUNING, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER, QUALITY_PICKER }
 internal enum class SettingsSection(val title: String, val icon: ImageVector) {
-    APPEARANCE("外观与动效", Icons.Rounded.Palette),
-    LYRICS("歌词显示", Icons.Rounded.Lyrics),
-    DOWNLOAD("下载音质", Icons.Rounded.Download),
+    LYRICS("歌词与动效", Icons.Rounded.Lyrics),
+    APPEARANCE("外观与主题", Icons.Rounded.Palette),
+    DOWNLOAD("音质与缓存", Icons.Rounded.HighQuality),
     DEVICE("设备与同步", Icons.Rounded.Devices),
-    POWER("省电模式", Icons.Rounded.BatterySaver),
+    POWER("省电与屏幕", Icons.Rounded.BatterySaver),
 }
 private val LocalAccent = staticCompositionLocalOf { Color(0xFFFA425A) }
 internal val LocalReducedMotion = staticCompositionLocalOf { false }

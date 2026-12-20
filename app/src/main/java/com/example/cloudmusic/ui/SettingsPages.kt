@@ -270,11 +270,11 @@ internal fun SettingsRootPage(
         item { SectionTitle("偏好设置") }
         items(SettingsSection.entries, key = { it.name }) { entry ->
             val sub = when (entry) {
-                SettingsSection.APPEARANCE -> "字体 · 背景 · 动效($motionLabel)"
-                SettingsSection.LYRICS -> "字号 · 模糊 · 离线缓存"
-                SettingsSection.DOWNLOAD -> customization.downloadQuality.label
-                SettingsSection.DEVICE -> if (isPhone) "手机手表数据同步" else "数据同步 · OLED息屏 · 旋钮"
-                SettingsSection.POWER -> customization.powerSavingMode.title
+                SettingsSection.LYRICS -> "${customization.lyricAnimationStyle.title} · 排版 · 翻译与模糊"
+                SettingsSection.APPEARANCE -> "背景流光 · 字体 · 界面动效($motionLabel)"
+                SettingsSection.DOWNLOAD -> "${customization.downloadQuality.label} · 边听边存与清理"
+                SettingsSection.DEVICE -> if (isPhone) "手表数据同步 · 蓝牙自动续播" else "手机同步 · OLED息屏 · 旋钮"
+                SettingsSection.POWER -> "${customization.powerSavingMode.title}${if (customization.keepLyricsScreenOn) " · 歌词常亮" else ""}"
             }
             MenuRow(
                 icon = entry.icon,
@@ -285,32 +285,7 @@ internal fun SettingsRootPage(
                 transformation = SurfaceTransformation(spec),
             )
         }
-        item { SectionTitle("存储与关于") }
-        item {
-            val cacheSubtitle = when {
-                cacheCleared -> "已清理封面与歌词缓存"
-                cacheBytes >= 1_048_576L -> "%.1f MB · 封面与歌词".format(cacheBytes / 1_048_576.0)
-                cacheBytes > 0L -> "${(cacheBytes / 1024L).coerceAtLeast(1L)} KB · 封面与歌词"
-                else -> "暂无缓存"
-            }
-            MenuRow(
-                icon = Icons.Rounded.CleaningServices,
-                title = "清理缓存",
-                subtitle = cacheSubtitle,
-                click = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            ArtworkRepository.clearDiskCache(context)
-                            lyricsRepository.clearCache()
-                        }
-                        cacheBytes = 0L
-                        cacheCleared = true
-                    }
-                },
-                modifier = Modifier.transformedHeight(this, spec),
-                transformation = SurfaceTransformation(spec),
-            )
-        }
+        item { SectionTitle("关于与反馈") }
         item {
             val appVersion = remember(context) {
                 runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "1.0.0.0" }
@@ -713,19 +688,7 @@ internal fun SettingsSectionPage(
                         )
                     }
                 }
-                item { SectionTitle("歌词滚动动效") }
-                items(LyricAnimationStyle.entries, key = { "lyric_anim_${it.name}" }) { style ->
-                    MenuRow(
-                        Icons.Rounded.Lyrics,
-                        style.title,
-                        style.subtitle,
-                        { customize(customization.copy(lyricAnimationStyle = style)) },
-                        customization.lyricAnimationStyle == style,
-                        modifier = Modifier.transformedHeight(this, spec),
-                        transformation = SurfaceTransformation(spec),
-                    )
-                }
-                                item { SectionTitle("动效风格") }
+                item { SectionTitle("界面全局动效") }
                 if (reduced) item { Text("省电模式已暂停动效", fontSize = 11.sp, color = Secondary, textAlign = TextAlign.Center) }
                 item {
                     MenuRow(
@@ -762,7 +725,19 @@ internal fun SettingsSectionPage(
                 }
             }
             SettingsSection.LYRICS -> {
-                item { SectionTitle("排版与预览") }
+                item { SectionTitle("歌词滚动动效") }
+                items(LyricAnimationStyle.entries, key = { "lyric_anim_${it.name}" }) { style ->
+                    MenuRow(
+                        Icons.Rounded.Lyrics,
+                        style.title,
+                        style.subtitle,
+                        { customize(customization.copy(lyricAnimationStyle = style)) },
+                        customization.lyricAnimationStyle == style,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                                item { SectionTitle("排版与字重") }
                 item {
                     SliderAdjustmentRow(
                         title = "歌词字号",

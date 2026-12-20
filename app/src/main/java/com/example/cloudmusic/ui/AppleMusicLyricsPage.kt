@@ -506,6 +506,8 @@ internal fun AppleLyricsPage(
 
     val blurCache = rememberLyricBlurCache(blurLyrics, radius, strength)
     val state = rememberLazyListState()
+    val virtualScrollPx = remember(trackKey) { mutableFloatStateOf(0f) }
+    val targetVirtualScrollPx = remember(trackKey) { mutableFloatStateOf(0f) }
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val dragged by state.interactionSource.collectIsDraggedAsState()
@@ -627,7 +629,22 @@ internal fun AppleLyricsPage(
                             stiffness = 185f,
                         )
                     }
-                    state.animateScrollBy(delta, animation)
+                    targetVirtualScrollPx.floatValue = virtualScrollPx.floatValue + delta
+                    state.scroll {
+                        var prev = 0f
+                        androidx.compose.animation.core.animate(
+                            initialValue = 0f,
+                            targetValue = delta,
+                            animationSpec = animation,
+                        ) { value, _ ->
+                            val step = value - prev
+                            prev = value
+                            if (abs(step) > 0.001f) {
+                                val consumed = scrollBy(step)
+                                virtualScrollPx.floatValue += consumed
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -853,6 +870,8 @@ internal fun AppleLyricsPage(
                             current = isCurrent,
                             signedDelta = signedDelta,
                             activeWaveKey = scrollActive,
+                            virtualScrollPx = virtualScrollPx,
+                            targetVirtualScrollPx = targetVirtualScrollPx,
                             browsing = !following,
                             synced = synced,
                             playing = playing,
@@ -1683,6 +1702,8 @@ internal fun AppleLyricRow(
     hasDuet: Boolean = false,
     inLoop: Boolean = false,
     onLongPress: (() -> Unit)? = null,
+    virtualScrollPx: State<Float> = mutableFloatStateOf(0f),
+    targetVirtualScrollPx: State<Float> = mutableFloatStateOf(0f),
     seek: () -> Unit,
 ) {
     val customization = LocalUiCustomization.current
@@ -1727,56 +1748,52 @@ internal fun AppleLyricRow(
     val exitEffectSpec = tween<Float>(if (reduced) 0 else animStyle.exitFadeMs, easing = smoothFadeOutEasing)
     val sungExitSpec = tween<Float>(if (reduced) 0 else animStyle.sungFadeMs, easing = smoothFadeOutEasing)
 
-    // Per-line AMLL / Apple Music staggered spring drag (pure RenderThread GPU translationY/X, zero layout pass!)
+    // True C1-continuous AMLL / Apple Music staggered spring cascade:
+    // At t=0: virtualScrollPx == rowVirtualPos => translationY == 0.0px (ZERO snap/twitch!).
+    // During [0, rank * staggerMs]: LazyColumn glides up while rowVirtualPos holds, so the row
+    // smoothly trails behind like an elastic ribbon, then springs into its resting position.
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val dragY = remember { Animatable(0f) }
-    val dragX = remember { Animatable(0f) }
-    val lastWaveRef = remember { mutableIntStateOf(activeWaveKey) }
+    val rowVirtualPos = remember { Animatable(virtualScrollPx.value) }
     val latestDelta = rememberUpdatedState(signedDelta)
     val latestBrowsing = rememberUpdatedState(browsing)
+    val waveFocusX by animateFloatAsState(
+        targetValue = if (!reduced && !browsing && animStyle == LyricAnimationStyle.BETTER_WAVE && current && !centered) {
+            with(density) { (if (isDuet) -5f else 5f).dp.toPx() }
+        } else 0f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 170f),
+        label = "better-wave-x",
+    )
     LaunchedEffect(browsing, reduced, animStyle) {
         if (browsing || reduced || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
-            dragY.snapTo(0f)
-            dragX.snapTo(0f)
+            rowVirtualPos.snapTo(virtualScrollPx.value)
         }
     }
-    LaunchedEffect(activeWaveKey, animStyle, reduced) {
-        val prev = lastWaveRef.intValue
-        lastWaveRef.intValue = activeWaveKey
-        if (prev == activeWaveKey || prev < 0 || activeWaveKey < 0) return@LaunchedEffect
-        if (reduced || latestBrowsing.value || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) return@LaunchedEffect
+    LaunchedEffect(targetVirtualScrollPx.value, animStyle, reduced) {
+        val target = targetVirtualScrollPx.value
+        if (reduced || latestBrowsing.value || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
+            rowVirtualPos.snapTo(virtualScrollPx.value)
+            return@LaunchedEffect
+        }
         val delta = latestDelta.value
-        if (delta !in -3..6) return@LaunchedEffect
-        val dir = if (activeWaveKey > prev) 1f else -1f
+        if (delta !in -3..6) {
+            rowVirtualPos.snapTo(target)
+            return@LaunchedEffect
+        }
+        val dir = if (target >= rowVirtualPos.value) 1f else -1f
         val rank = if (dir > 0f) {
             (delta + 1).coerceIn(0, 6)
         } else {
             (4 - delta).coerceIn(0, 6)
         }
-        val dragPx = with(density) { animStyle.dragDp.dp.toPx() }
-        // Subtle distance attenuation so distant lines still cascade gracefully without clipping
-        val distFactor = when {
-            delta <= 0 -> 0.55f
-            delta == 1 -> 1.00f
-            delta == 2 -> 1.08f
-            delta == 3 -> 0.96f
-            else -> 0.80f
-        }
-        dragY.snapTo(dragPx * distFactor * dir)
-        if (animStyle.enterXDriftDp > 0f && delta == 0) {
-            val xPx = with(density) { animStyle.enterXDriftDp.dp.toPx() }
-            dragX.snapTo(if (isDuet) -xPx else xPx)
-        }
         val delayMs = rank * animStyle.staggerMs
         if (delayMs > 0L) delay(delayMs)
-        val springSpec = spring<Float>(
-            dampingRatio = animStyle.damping,
-            stiffness = animStyle.stiffness,
+        rowVirtualPos.animateTo(
+            targetValue = target,
+            animationSpec = spring(
+                dampingRatio = animStyle.damping,
+                stiffness = animStyle.stiffness,
+            ),
         )
-        if (dragX.value != 0f) {
-            launch { dragX.animateTo(0f, springSpec) }
-        }
-        dragY.animateTo(0f, springSpec)
     }
 
     val bgDim = if (isBg) 0.78f else 1.0f
@@ -1883,8 +1900,13 @@ internal fun AppleLyricRow(
                 .fillMaxWidth()
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.Auto
-                    translationY = dragY.value
-                    translationX = dragX.value
+                    val maxLagPx = (animStyle.dragDp.coerceAtLeast(24f) * 2.5f).dp.toPx()
+                    translationY = if (browsing || reduced || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
+                        0f
+                    } else {
+                        (virtualScrollPx.value - rowVirtualPos.value).coerceIn(-maxLagPx, maxLagPx)
+                    }
+                    translationX = waveFocusX
                     scaleX = scale.value
                     scaleY = scale.value
                     transformOrigin = TransformOrigin(pivotX, 0.5f)
