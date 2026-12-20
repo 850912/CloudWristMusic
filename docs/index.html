@@ -3,16 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>云腕音乐 · 反馈与联系</title>
+  <title>云腕音乐 CloudWrist Music · 官方网站与反馈中心</title>
   <style>
     :root {
-      --bg: #0d1016;
-      --surface: #171b24;
-      --surface-hover: #1f2532;
+      --bg: #0b0e14;
+      --surface: rgba(23, 27, 37, 0.86);
+      --surface-solid: #171b25;
+      --surface-hover: #202736;
       --border: rgba(255, 255, 255, 0.09);
-      --text: #f3f5f9;
-      --muted: rgba(243, 245, 249, 0.66);
-      --accent: #7aa2ff;
+      --text: #f3f5fa;
+      --muted: rgba(243, 245, 250, 0.66);
+      --accent: #7ea8ff;
+      --accent-soft: rgba(126, 168, 255, 0.14);
+      --mint: #4de0b2;
       --coolapk: #11ab60;
       --douyin: #fe2c55;
     }
@@ -20,56 +23,146 @@
     body {
       min-height: 100vh;
       font-family: -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: radial-gradient(circle at 20% 0%, rgba(122, 162, 255, 0.16), transparent 46%),
-                  radial-gradient(circle at 85% 95%, rgba(17, 171, 96, 0.14), transparent 44%),
-                  var(--bg);
+      background:
+        radial-gradient(circle at 18% 0%, rgba(126, 168, 255, 0.2), transparent 44%),
+        radial-gradient(circle at 86% 24%, rgba(77, 224, 178, 0.13), transparent 42%),
+        radial-gradient(circle at 50% 100%, rgba(254, 44, 85, 0.1), transparent 45%),
+        var(--bg);
       color: var(--text);
+      padding: 28px 16px 40px;
+      line-height: 1.55;
+    }
+    .container {
+      width: 100%;
+      max-width: 780px;
+      margin: 0 auto;
       display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px 16px;
+      flex-direction: column;
+      gap: 18px;
     }
     .card {
-      width: 100%;
-      max-width: 440px;
-      background: rgba(23, 27, 36, 0.88);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      background: var(--surface);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
       border: 1px solid var(--border);
-      border-radius: 28px;
-      padding: 28px 22px 24px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      border-radius: 26px;
+      padding: 26px 24px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42);
     }
-    .header {
+    .hero {
       text-align: center;
-      margin-bottom: 22px;
+      padding: 32px 24px 28px;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 14px;
     }
     .badge {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       font-size: 12px;
       font-weight: 600;
       color: var(--accent);
-      background: rgba(122, 162, 255, 0.14);
+      background: var(--accent-soft);
+      border: 1px solid rgba(126, 168, 255, 0.22);
       padding: 4px 12px;
       border-radius: 999px;
-      margin-bottom: 10px;
+    }
+    .badge.version {
+      color: var(--mint);
+      background: rgba(77, 224, 178, 0.12);
+      border-color: rgba(77, 224, 178, 0.24);
     }
     h1 {
-      font-size: 23px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      margin-bottom: 6px;
+      font-size: clamp(25px, 4.5vw, 34px);
+      font-weight: 750;
+      letter-spacing: 0.015em;
+      margin-bottom: 10px;
     }
-    .sub {
-      font-size: 13px;
+    .hero-sub {
+      max-width: 560px;
+      margin: 0 auto 22px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 650;
+      padding: 11px 20px;
+      border-radius: 14px;
+      transition: transform 0.16s ease, opacity 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+    }
+    .cta:active { transform: scale(0.97); }
+    .cta.primary {
+      color: #09111f;
+      background: linear-gradient(135deg, #9cc0ff, #65e3be);
+    }
+    .cta.primary:hover { opacity: 0.92; }
+    .cta.secondary {
+      color: var(--text);
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+    }
+    .cta.secondary:hover {
+      background: var(--surface-hover);
+      border-color: rgba(126, 168, 255, 0.42);
+    }
+    .section-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .section-tag {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .feat {
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 18px;
+      padding: 15px 16px;
+    }
+    .feat-title {
+      font-size: 14.5px;
+      font-weight: 650;
+      margin-bottom: 5px;
+      color: #ffffff;
+    }
+    .feat-desc {
+      font-size: 12.5px;
       color: var(--muted);
       line-height: 1.6;
     }
     .links {
-      display: flex;
-      flex-direction: column;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 12px;
-      margin-bottom: 20px;
+      margin-bottom: 14px;
     }
     .btn {
       display: flex;
@@ -77,10 +170,10 @@
       justify-content: space-between;
       text-decoration: none;
       color: var(--text);
-      background: var(--surface);
+      background: var(--surface-solid);
       border: 1px solid var(--border);
       border-radius: 18px;
-      padding: 15px 16px;
+      padding: 14px 15px;
       transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
     }
     .btn:active { transform: scale(0.98); }
@@ -91,6 +184,7 @@
       display: flex;
       align-items: center;
       gap: 12px;
+      min-width: 0;
     }
     .dot {
       width: 40px;
@@ -107,7 +201,7 @@
     .dot.coolapk { background: linear-gradient(135deg, #11ab60, #0b874a); }
     .dot.douyin { background: linear-gradient(135deg, #fe2c55, #1e1e26); }
     .btn-title {
-      font-size: 15px;
+      font-size: 14.5px;
       font-weight: 650;
       margin-bottom: 2px;
     }
@@ -124,16 +218,17 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       background: rgba(255, 255, 255, 0.04);
       border: 1px dashed var(--border);
       border-radius: 14px;
       padding: 11px 14px;
-      margin-bottom: 18px;
+      margin-bottom: 14px;
       font-size: 12.5px;
       color: var(--muted);
     }
     .copy-btn {
-      background: rgba(122, 162, 255, 0.16);
+      background: var(--accent-soft);
       color: var(--accent);
       border: none;
       border-radius: 10px;
@@ -141,59 +236,114 @@
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+      flex-shrink: 0;
     }
     .copy-btn:active { opacity: 0.75; }
     .notice {
-      font-size: 11.5px;
-      line-height: 1.65;
-      color: rgba(243, 245, 249, 0.5);
+      font-size: 12px;
+      line-height: 1.68;
+      color: rgba(243, 245, 250, 0.54);
       background: rgba(255, 255, 255, 0.03);
       border-radius: 14px;
       padding: 12px 14px;
     }
-    .notice strong { color: rgba(243, 245, 249, 0.78); font-weight: 600; }
+    .notice strong { color: rgba(243, 245, 250, 0.82); font-weight: 600; }
+    @media (max-width: 640px) {
+      .grid, .links { grid-template-columns: 1fr; }
+      .card { padding: 22px 18px; }
+      .hero { padding: 26px 18px 22px; }
+    }
   </style>
 </head>
 <body>
-  <main class="card">
-    <header class="header">
-      <div class="badge">CloudWrist Music · 反馈中心</div>
-      <h1>云腕音乐 · 问题反馈与联系</h1>
-      <p class="sub">开发者：黑白君<br />Bug 反馈、功能建议或权益沟通均可通过下方渠道直达</p>
-    </header>
-
-    <section class="links">
-      <a class="btn coolapk" href="https://www.coolapk.com/u/22532694" target="_blank" rel="noopener noreferrer">
-        <div class="btn-left">
-          <div class="dot coolapk">酷</div>
-          <div>
-            <div class="btn-title">酷安主页 · 黑白君本君</div>
-            <div class="btn-desc">查看更新动态、提交 Bug 与功能建议</div>
-          </div>
-        </div>
-        <span class="arrow">›</span>
-      </a>
-
-      <a class="btn douyin" href="https://v.douyin.com/Cazxzljymcs/" target="_blank" rel="noopener noreferrer">
-        <div class="btn-left">
-          <div class="dot douyin">抖</div>
-          <div>
-            <div class="btn-title">抖音主页 · 黑白君</div>
-            <div class="btn-desc">直达抖音主页（抖音号：heibaijunbenjun）</div>
-          </div>
-        </div>
-        <span class="arrow">›</span>
-      </a>
+  <main class="container">
+    <section class="card hero">
+      <div class="badges">
+        <span class="badge">Android Phone + Wear OS 通用版</span>
+        <span class="badge version">v1.1.0.0-beta67 · Build 192</span>
+      </div>
+      <h1>云腕音乐 · CloudWrist Music</h1>
+      <p class="hero-sub">
+        基于 Jetpack Compose &amp; Material 3 Expressive 构建的跨端音乐播放器。单安装包覆盖手机大屏与圆形智能手表，融合 AMLL 逐字物理歌词、AGSL 流光莫奈主题与专业音频 DSP。
+      </p>
+      <div class="cta-row">
+        <a class="cta primary" href="https://github.com/850912/CloudWristMusic/releases" target="_blank" rel="noopener noreferrer">前往 Releases 下载</a>
+        <a class="cta secondary" href="https://github.com/850912/CloudWristMusic" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a>
+        <a class="cta secondary" href="https://github.com/850912/CloudWristMusic/issues" target="_blank" rel="noopener noreferrer">提交 Issue</a>
+      </div>
     </section>
 
-    <div class="copy-bar">
-      <span>抖音号：heibaijunbenjun</span>
-      <button class="copy-btn" id="copyBtn" type="button">复制抖音号</button>
-    </div>
+    <section class="card">
+      <div class="section-title">
+        <span>核心亮点</span>
+        <span class="section-tag">近期更新至 beta67</span>
+      </div>
+      <div class="grid">
+        <article class="feat">
+          <div class="feat-title">AMLL 二阶物理逐字歌词</div>
+          <p class="feat-desc">内置经典平滑、果冻阶梯、波浪浮起、弹簧瀑布、电影浮现 5 款动效，速度保持非取消弹簧引擎，支持 0.05s 精度逐曲歌词偏移与双语/音译显示。</p>
+        </article>
+        <article class="feat">
+          <div class="feat-title">手表端零重组 AGSL 与原生表圈音量</div>
+          <p class="feat-desc">手表端单通道 AGSL 流光背景、0ms 切歌响应与 64 项莫奈 LRU 缓存；三星 Galaxy Watch 虚拟表圈接入系统原生曲面音量条，并兼容国行手表表冠触觉。</p>
+        </article>
+        <article class="feat">
+          <div class="feat-title">交互式聚光灯新手引导</div>
+          <p class="feat-desc">首次启动结合真实页面挖孔聚焦实操（曲库切换、液态玻璃 Dock 导航），完成操作即触发鼓励语与彩带粒子动效，支持在设置中随时重看。</p>
+        </article>
+        <article class="feat">
+          <div class="feat-title">空载壁纸/表盘莫奈取色</div>
+          <p class="feat-desc">未播放音乐时展示云腕音乐图标封面，并自动同步当前手机壁纸或手表表盘的 Material You 主题色；播放时平滑过渡为封面莫奈动态色。</p>
+        </article>
+        <article class="feat">
+          <div class="feat-title">10 段 DSP / AutoEQ 与人声衰减</div>
+          <p class="feat-desc">自研 MasterAudioDspProcessor 支持 10 段均衡器、AutoEQ 耳机频响预设、Sing 伴唱人声衰减、响度均衡与三星/vivo/华为/索尼蓝牙耳机控制。</p>
+        </article>
+        <article class="feat">
+          <div class="feat-title">网易云直连与实况海报分享</div>
+          <p class="feat-desc">支持歌单管理、双通道听歌打卡、Wi-Fi 传歌与本地备份；支持 2160px 超清歌词海报及 Motion Photo / 三星 SEF 实况动态照片导出。</p>
+        </article>
+      </div>
+    </section>
 
-    <footer class="notice">
-      <strong>说明：</strong>云腕音乐为个人学习交流与自用项目，免费且不含商业收费。如您在使用过程中遇到问题，或发现任何涉及版权与合法权益的内容，欢迎通过以上任一方式联系开发者，核实后将第一时间配合处理。
-    </footer>
+    <section class="card">
+      <div class="section-title">
+        <span>反馈与联系</span>
+        <span class="section-tag">开发者：黑白君</span>
+      </div>
+      <div class="links">
+        <a class="btn coolapk" href="https://www.coolapk.com/u/22532694" target="_blank" rel="noopener noreferrer">
+          <div class="btn-left">
+            <div class="dot coolapk">酷</div>
+            <div>
+              <div class="btn-title">酷安主页 · 黑白君本君</div>
+              <div class="btn-desc">查看更新动态、提交 Bug 与功能建议</div>
+            </div>
+          </div>
+          <span class="arrow">›</span>
+        </a>
+
+        <a class="btn douyin" href="https://v.douyin.com/Cazxzljymcs/" target="_blank" rel="noopener noreferrer">
+          <div class="btn-left">
+            <div class="dot douyin">抖</div>
+            <div>
+              <div class="btn-title">抖音主页 · 黑白君</div>
+              <div class="btn-desc">直达抖音主页（heibaijunbenjun）</div>
+            </div>
+          </div>
+          <span class="arrow">›</span>
+        </a>
+      </div>
+
+      <div class="copy-bar">
+        <span>抖音号：heibaijunbenjun</span>
+        <button class="copy-btn" id="copyBtn" type="button">复制抖音号</button>
+      </div>
+
+      <footer class="notice">
+        <strong>说明：</strong>云腕音乐为个人技术学习交流与自用开源项目（GPL-3.0），完全免费且不含商业收费。如您在使用过程中遇到问题，或发现任何涉及版权与合法权益的内容，欢迎通过上方渠道或 GitHub Issues 联系开发者，核实后将第一时间配合处理。
+      </footer>
+    </section>
   </main>
 
   <script>
