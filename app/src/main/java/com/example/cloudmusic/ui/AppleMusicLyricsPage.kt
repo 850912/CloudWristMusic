@@ -295,6 +295,7 @@ internal fun AppleLyricsPage(
     onAdjustLyricOffset: ((Int) -> Unit)? = null,
     onToggleTranslation: (() -> Unit)? = null,
     onToggleRomanization: (() -> Unit)? = null,
+    onSelectLyricAnimStyle: ((LyricAnimationStyle) -> Unit)? = null,
 ) {
     val haptics = rememberWatchHaptics()
     var rotaryTickAccum by remember { mutableFloatStateOf(0f) }
@@ -610,15 +611,20 @@ internal fun AppleLyricsPage(
                 val itemCenter = item.offset + item.size / 2f
                 val delta = itemCenter - focalY
                 if (abs(delta) > 1.5f) {
+                    val animStyle = customization.lyricAnimationStyle
                     val animation: FiniteAnimationSpec<Float> = when {
                         animationsOff -> snap()
+                        animStyle == LyricAnimationStyle.CINEMATIC_FLOAT -> spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = 110f,
+                        )
                         customization.animationMode == AnimationMode.SOFT -> spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = 140f,
+                            stiffness = 145f,
                         )
                         else -> spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = 180f,
+                            stiffness = 185f,
                         )
                     }
                     state.animateScrollBy(delta, animation)
@@ -1143,6 +1149,7 @@ internal fun AppleLyricsPage(
                 onAdjustLyricOffset = onAdjustLyricOffset,
                 onToggleTranslation = onToggleTranslation,
                 onToggleRomanization = onToggleRomanization,
+                onSelectLyricAnimStyle = onSelectLyricAnimStyle,
                 onDismiss = { showLyricTools = false },
             )
         }
@@ -1155,6 +1162,7 @@ internal fun LyricTuningOverlay(
     onAdjustLyricOffset: ((Int) -> Unit)?,
     onToggleTranslation: (() -> Unit)?,
     onToggleRomanization: (() -> Unit)?,
+    onSelectLyricAnimStyle: ((LyricAnimationStyle) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val isPhone = LocalIsPhone.current
@@ -1312,7 +1320,61 @@ internal fun LyricTuningOverlay(
                         click = { haptics.tap(); onToggleRomanization() },
                     )
                 }
-                Text(
+                if (onSelectLyricAnimStyle != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("歌词滚动动效", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(
+                                currentCustomization.lyricAnimationStyle.title,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        val styles = LyricAnimationStyle.entries
+                        styles.chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                pair.forEach { st ->
+                                    val active = currentCustomization.lyricAnimationStyle == st
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.09f))
+                                            .clickable {
+                                                haptics.tap()
+                                                onSelectLyricAnimStyle(st)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            st.title,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                                Text(
                     "提示：歌词页长按「回到当前」也可快速调出；长按任意歌词行可单句/A-B 区间复读",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1657,14 +1719,64 @@ internal fun AppleLyricRow(
         else -> signedDelta.coerceAtMost(5)
     }
 
+    val animStyle = customization.lyricAnimationStyle
     val transition = updateTransition(bucket, label = "apple-lyric-focus")
-    val enterEffectSpec = tween<Float>(if (reduced) 0 else 220, easing = FastOutSlowInEasing)
-    val exitEffectSpec = tween<Float>(if (reduced) 0 else 110, easing = FastOutSlowInEasing)
-    val sungExitSpec = tween<Float>(if (reduced) 0 else 75, easing = LinearEasing)
-    val spatialSpec: FiniteAnimationSpec<Float> = if (reduced) {
-        snap()
-    } else {
-        spring(dampingRatio = 1.0f, stiffness = 220f)
+    val smoothFadeOutEasing = CubicBezierEasing(0.22f, 0.0f, 0.25f, 1.0f)
+    val enterEffectSpec = tween<Float>(if (reduced) 0 else 280, easing = FastOutSlowInEasing)
+    // Slow AM-style post-sing fade-out so finished lines stay softly luminous while drifting upward
+    val exitEffectSpec = tween<Float>(if (reduced) 0 else animStyle.exitFadeMs, easing = smoothFadeOutEasing)
+    val sungExitSpec = tween<Float>(if (reduced) 0 else animStyle.sungFadeMs, easing = smoothFadeOutEasing)
+
+    // Per-line AMLL / Apple Music staggered spring drag (pure RenderThread GPU translationY/X, zero layout pass!)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dragY = remember { Animatable(0f) }
+    val dragX = remember { Animatable(0f) }
+    val lastWaveRef = remember { mutableIntStateOf(activeWaveKey) }
+    val latestDelta = rememberUpdatedState(signedDelta)
+    val latestBrowsing = rememberUpdatedState(browsing)
+    LaunchedEffect(browsing, reduced, animStyle) {
+        if (browsing || reduced || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
+            dragY.snapTo(0f)
+            dragX.snapTo(0f)
+        }
+    }
+    LaunchedEffect(activeWaveKey, animStyle, reduced) {
+        val prev = lastWaveRef.intValue
+        lastWaveRef.intValue = activeWaveKey
+        if (prev == activeWaveKey || prev < 0 || activeWaveKey < 0) return@LaunchedEffect
+        if (reduced || latestBrowsing.value || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) return@LaunchedEffect
+        val delta = latestDelta.value
+        if (delta !in -3..6) return@LaunchedEffect
+        val dir = if (activeWaveKey > prev) 1f else -1f
+        val rank = if (dir > 0f) {
+            (delta + 1).coerceIn(0, 6)
+        } else {
+            (4 - delta).coerceIn(0, 6)
+        }
+        val dragPx = with(density) { animStyle.dragDp.dp.toPx() }
+        // Subtle distance attenuation so distant lines still cascade gracefully without clipping
+        val distFactor = when {
+            delta <= 0 -> 0.55f
+            delta == 1 -> 1.00f
+            delta == 2 -> 1.08f
+            delta == 3 -> 0.96f
+            else -> 0.80f
+        }
+        dragY.snapTo(dragPx * distFactor * dir)
+        if (animStyle.enterXDriftDp > 0f && delta == 0) {
+            val xPx = with(density) { animStyle.enterXDriftDp.dp.toPx() }
+            dragX.snapTo(if (isDuet) -xPx else xPx)
+        }
+        val delayMs = rank * animStyle.staggerMs
+        if (delayMs > 0L) delay(delayMs)
+        val springSpec = spring<Float>(
+            dampingRatio = animStyle.damping,
+            stiffness = animStyle.stiffness,
+        )
+        if (dragX.value != 0f) {
+            launch { dragX.animateTo(0f, springSpec) }
+        }
+        dragY.animateTo(0f, springSpec)
     }
 
     val bgDim = if (isBg) 0.78f else 1.0f
@@ -1771,6 +1883,8 @@ internal fun AppleLyricRow(
                 .fillMaxWidth()
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.Auto
+                    translationY = dragY.value
+                    translationX = dragX.value
                     scaleX = scale.value
                     scaleY = scale.value
                     transformOrigin = TransformOrigin(pivotX, 0.5f)

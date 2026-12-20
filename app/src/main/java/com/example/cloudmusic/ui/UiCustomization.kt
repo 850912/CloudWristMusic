@@ -8,6 +8,70 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.wear.compose.material3.MotionScheme
 import com.cloudwrist.music.data.NetEaseQuality
 
+internal enum class LyricAnimationStyle(
+    val title: String,
+    val subtitle: String,
+    val dragDp: Float,
+    val staggerMs: Long,
+    val damping: Float,
+    val stiffness: Float,
+    val exitFadeMs: Int,
+    val sungFadeMs: Int,
+    val enterXDriftDp: Float = 0f,
+) {
+    APPLE_SPRING(
+        title = "Apple Music 弹簧瀑布",
+        subtitle = "每句错峰弹性拖动，唱完偏缓渐隐（推荐）",
+        dragDp = 28f,
+        staggerMs = 46L,
+        damping = 0.84f,
+        stiffness = 185f,
+        exitFadeMs = 580,
+        sungFadeMs = 540,
+    ),
+    BETTER_WAVE(
+        title = "波浪浮起 · BetterLyrics",
+        subtitle = "错峰拖尾配合轻柔侧向入场与柔光退场",
+        dragDp = 22f,
+        staggerMs = 38L,
+        damping = 0.86f,
+        stiffness = 195f,
+        exitFadeMs = 540,
+        sungFadeMs = 500,
+        enterXDriftDp = 10f,
+    ),
+    CASCADE_ELASTIC(
+        title = "果冻阶梯 · 强弹性",
+        subtitle = "更大幅度的瀑布拖拽与轻快果冻回弹",
+        dragDp = 36f,
+        staggerMs = 56L,
+        damping = 0.72f,
+        stiffness = 175f,
+        exitFadeMs = 520,
+        sungFadeMs = 480,
+    ),
+    CINEMATIC_FLOAT(
+        title = "电影浮现 · 柔缓漂浮",
+        subtitle = "慢速柔缓上浮与超长余辉渐隐",
+        dragDp = 18f,
+        staggerMs = 64L,
+        damping = 0.96f,
+        stiffness = 105f,
+        exitFadeMs = 740,
+        sungFadeMs = 700,
+    ),
+    MINIMAL_GLIDE(
+        title = "极简平顺",
+        subtitle = "经典同步滚动，无错峰延迟，平顺淡出",
+        dragDp = 0f,
+        staggerMs = 0L,
+        damping = 1.0f,
+        stiffness = 220f,
+        exitFadeMs = 440,
+        sungFadeMs = 400,
+    ),
+}
+
 internal enum class AnimationMode(val title: String) {
     EXPRESSIVE("灵动"), SOFT("柔和"), OFF("关闭")
 }
@@ -55,6 +119,7 @@ internal enum class UiFontWeight(val title: String, val weightValue: Int) {
 @androidx.compose.runtime.Immutable
 internal data class UiCustomization(
     val animationMode: AnimationMode = AnimationMode.EXPRESSIVE,
+    val lyricAnimationStyle: LyricAnimationStyle = LyricAnimationStyle.APPLE_SPRING,
     val lyricSpacing: Int = 10,
     val lyricLetterSpacing: Int = 0,
     val backgroundStrength: Int = 60,
@@ -112,6 +177,7 @@ internal data class UiCustomization(
     fun save(preferences: SharedPreferences) {
         preferences.edit()
             .putString("animation_mode", animationMode.name)
+            .putString("lyric_animation_style", lyricAnimationStyle.name)
             .putInt("lyric_spacing", lyricSpacing)
             .putInt("lyric_letter_spacing", lyricLetterSpacing)
             .putInt("background_strength", backgroundStrength)
@@ -149,6 +215,9 @@ internal data class UiCustomization(
             animationMode = runCatching {
                 AnimationMode.valueOf(preferences.getString("animation_mode", AnimationMode.EXPRESSIVE.name)!!)
             }.getOrDefault(AnimationMode.EXPRESSIVE),
+            lyricAnimationStyle = runCatching {
+                LyricAnimationStyle.valueOf(preferences.getString("lyric_animation_style", LyricAnimationStyle.APPLE_SPRING.name)!!)
+            }.getOrDefault(LyricAnimationStyle.APPLE_SPRING),
             lyricSpacing = preferences.getInt("lyric_spacing", 10).coerceIn(0, 24),
             lyricLetterSpacing = preferences.getInt("lyric_letter_spacing", 0).coerceIn(-5, 20),
             backgroundStrength = preferences.getInt("background_strength", 60).coerceIn(0, 100),

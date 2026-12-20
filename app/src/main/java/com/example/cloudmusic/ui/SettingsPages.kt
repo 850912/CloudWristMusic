@@ -713,7 +713,19 @@ internal fun SettingsSectionPage(
                         )
                     }
                 }
-                item { SectionTitle("动效风格") }
+                item { SectionTitle("歌词滚动动效") }
+                items(LyricAnimationStyle.entries, key = { "lyric_anim_${it.name}" }) { style ->
+                    MenuRow(
+                        Icons.Rounded.Lyrics,
+                        style.title,
+                        style.subtitle,
+                        { customize(customization.copy(lyricAnimationStyle = style)) },
+                        customization.lyricAnimationStyle == style,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                                item { SectionTitle("动效风格") }
                 if (reduced) item { Text("省电模式已暂停动效", fontSize = 11.sp, color = Secondary, textAlign = TextAlign.Center) }
                 item {
                     MenuRow(

@@ -978,6 +978,12 @@ fun CloudMusicApp(
                                     next.save(preferences)
                                     Toast.makeText(context, if (next.showRomanization) "已开启音译" else "已关闭音译", Toast.LENGTH_SHORT).show()
                                 },
+                                onSelectLyricAnimStyle = { style ->
+                                    val next = customization.copy(lyricAnimationStyle = style)
+                                    customization = next
+                                    next.save(preferences)
+                                    Toast.makeText(context, "歌词动效：${style.title}", Toast.LENGTH_SHORT).show()
+                                },
                                 onResumeLastPlayback = { resume ->
                                     cloudActive = false
                                     if (resume.isNetEase && resume.netEaseSongId > 0L) {
@@ -2035,6 +2041,11 @@ fun CloudMusicApp(
                                                 },
                                                 onToggleRomanization = {
                                                     val next = customization.copy(showRomanization = !customization.showRomanization)
+                                                    customization = next
+                                                    next.save(preferences)
+                                                },
+                                                onSelectLyricAnimStyle = { style ->
+                                                    val next = customization.copy(lyricAnimationStyle = style)
                                                     customization = next
                                                     next.save(preferences)
                                                 },
@@ -3632,6 +3643,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                      onAdjustSongLyricOffset: ((Int) -> Unit)? = null,
                      onToggleTranslation: (() -> Unit)? = null,
                      onToggleRomanization: (() -> Unit)? = null,
+    onSelectLyricAnimStyle: ((LyricAnimationStyle) -> Unit)? = null,
                      onResumeLastPlayback: ((com.cloudwrist.music.playback.LastPlaybackResume) -> Unit)? = null,
                      localSourceBadge: String? = null,
                      netEaseLoggedIn: Boolean = false,
@@ -3779,6 +3791,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                             onAdjustLyricOffset = onAdjustSongLyricOffset,
                             onToggleTranslation = onToggleTranslation,
                             onToggleRomanization = onToggleRomanization,
+                            onSelectLyricAnimStyle = onSelectLyricAnimStyle,
                         )
                     }
                 }
@@ -3933,6 +3946,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                         onAdjustLyricOffset = onAdjustSongLyricOffset,
                         onToggleTranslation = onToggleTranslation,
                         onToggleRomanization = onToggleRomanization,
+                        onSelectLyricAnimStyle = onSelectLyricAnimStyle,
                     )
                 }
             }
