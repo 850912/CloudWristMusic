@@ -494,52 +494,85 @@ internal fun SettingsSectionPage(
                         MediaCacheManager.setWifiAutoCache(ctx, !wifiAutoCache)
                     }
                 }
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val clearOne: (String, suspend () -> Unit) -> Unit = { label, block ->
-                            if (!cacheBusy) {
-                                cacheBusy = true
-                                cacheScope.launch {
-                                    block()
-                                    cacheUsage = MediaCacheManager.computeUsage(ctx)
-                                    cacheBusy = false
-                                    android.widget.Toast.makeText(ctx, "已清理${label}缓存", android.widget.Toast.LENGTH_SHORT).show()
+                val clearOne: (String, suspend () -> Unit) -> Unit = { label, block ->
+                    if (!cacheBusy) {
+                        cacheBusy = true
+                        cacheScope.launch {
+                            block()
+                            cacheUsage = MediaCacheManager.computeUsage(ctx)
+                            cacheBusy = false
+                            android.widget.Toast.makeText(ctx, "已清理${label}缓存", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                if (isPhone) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SurfaceButton(
+                                modifier = Modifier.weight(1f),
+                                click = { clearOne("音频") { MediaCacheManager.clearAudioCache(ctx) } },
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("清音频", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(MediaCacheManager.formatSize(cacheUsage.audioBytes), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                            }
+                            SurfaceButton(
+                                modifier = Modifier.weight(1f),
+                                click = { clearOne("封面") { MediaCacheManager.clearArtworkCache(ctx) } },
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("清封面", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(MediaCacheManager.formatSize(cacheUsage.artworkBytes), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                            }
+                            SurfaceButton(
+                                modifier = Modifier.weight(1f),
+                                click = { clearOne("歌词") { MediaCacheManager.clearLyricsCache(ctx) } },
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("清歌词", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(MediaCacheManager.formatSize(cacheUsage.lyricsBytes), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                             }
                         }
-                        SurfaceButton(
-                            modifier = Modifier.weight(1f),
+                    }
+                } else {
+                    item {
+                        MenuRow(
+                            icon = Icons.Rounded.GraphicEq,
+                            title = "清理音频缓存",
+                            subtitle = MediaCacheManager.formatSize(cacheUsage.audioBytes),
                             click = { clearOne("音频") { MediaCacheManager.clearAudioCache(ctx) } },
+                            modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("清音频", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text(MediaCacheManager.formatSize(cacheUsage.audioBytes), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        SurfaceButton(
-                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    item {
+                        MenuRow(
+                            icon = Icons.Rounded.Image,
+                            title = "清理封面缓存",
+                            subtitle = MediaCacheManager.formatSize(cacheUsage.artworkBytes),
                             click = { clearOne("封面") { MediaCacheManager.clearArtworkCache(ctx) } },
+                            modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("清封面", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text(MediaCacheManager.formatSize(cacheUsage.artworkBytes), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        SurfaceButton(
-                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    item {
+                        MenuRow(
+                            icon = Icons.Rounded.Lyrics,
+                            title = "清理歌词缓存",
+                            subtitle = MediaCacheManager.formatSize(cacheUsage.lyricsBytes),
                             click = { clearOne("歌词") { MediaCacheManager.clearLyricsCache(ctx) } },
+                            modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("清歌词", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text(MediaCacheManager.formatSize(cacheUsage.lyricsBytes), fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        )
                     }
                 }
                                 item {
@@ -1035,7 +1068,7 @@ internal fun SettingsSectionPage(
                     val cond = "Wi-Fi:${if (syncState.wifiConnected) "已连" else "未连"} · 蓝牙:${if (syncState.bluetoothConnected) "已连" else "未连"}"
                     ToggleRow(
                         title = "每小时自动同步",
-                        subtitle = "需同时连接 Wi-Fi 与手机蓝牙；失败每10分钟重试(最多3次)；打开手机端自动同步 · $cond",
+                        subtitle = if (isPhone) "需同时连接 Wi-Fi 与手机蓝牙；失败每10分钟重试(最多3次)；打开手机端自动同步 · $cond" else "Wi-Fi+蓝牙在线自动同步 · $cond",
                         checked = syncState.autoSyncEnabled,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1048,7 +1081,7 @@ internal fun SettingsSectionPage(
                     val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步听歌统计",
-                        subtitle = "听歌时长、播放次数、最常听歌曲与每日热力图",
+                        subtitle = if (isPhone) "听歌时长、播放次数、最常听歌曲与每日热力图" else "听歌时长、次数与常听排行",
                         checked = syncState.syncStats,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1060,7 +1093,7 @@ internal fun SettingsSectionPage(
                     val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步聚合收藏",
-                        subtitle = "本地与网易云红心收藏列表双向合并",
+                        subtitle = if (isPhone) "本地与网易云红心收藏列表双向合并" else "本地与网易云收藏双向合并",
                         checked = syncState.syncFavorites,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1072,7 +1105,7 @@ internal fun SettingsSectionPage(
                     val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步已下载的歌曲",
-                        subtitle = "局域网增量比对，仅传输缺失曲目并随曲打包封面与缓存歌词（单次最多20首）",
+                        subtitle = if (isPhone) "局域网增量比对，仅传输缺失曲目并随曲打包封面与缓存歌词（单次最多20首）" else "局域网增量同步缺失曲目（≤20首/次）",
                         checked = syncState.syncDownloads,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1084,7 +1117,7 @@ internal fun SettingsSectionPage(
                     val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步音效预设与歌词偏移",
-                        subtitle = "自定义均衡器预设与单曲歌词时间偏移双向合并",
+                        subtitle = if (isPhone) "自定义均衡器预设与单曲歌词时间偏移双向合并" else "均衡器预设与单曲歌词偏移",
                         checked = syncState.syncAudioAndOffsets,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1096,7 +1129,7 @@ internal fun SettingsSectionPage(
                     val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步外观与歌词偏好",
-                        subtitle = "翻译/罗马音、逐字高亮、背景流光与下载音质偏好",
+                        subtitle = if (isPhone) "翻译/罗马音、逐字高亮、背景流光与下载音质偏好" else "歌词显示、流光与下载音质",
                         checked = syncState.syncSettings,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1119,7 +1152,7 @@ internal fun SettingsSectionPage(
                     val btAutoResume by com.cloudwrist.music.playback.PlaybackExtrasHost.btAutoResume.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "连接蓝牙耳机自动续播",
-                        subtitle = "连上 A2DP 蓝牙耳机或车载蓝牙时自动恢复上次播放",
+                        subtitle = if (isPhone) "连上 A2DP 蓝牙耳机或车载蓝牙时自动恢复上次播放" else "连上蓝牙耳机自动恢复播放",
                         checked = btAutoResume,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
@@ -1132,7 +1165,7 @@ internal fun SettingsSectionPage(
                     item {
                         ToggleRow(
                             title = "省电息屏模式 (AOD)",
-                            subtitle = "纯黑 OLED 极简息屏显示，支持盲操切歌与防烧屏位移",
+                            subtitle = "纯黑极简息屏，支持盲操与防烧屏",
                             checked = customization.watchAodEnabled,
                             modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
@@ -1144,7 +1177,7 @@ internal fun SettingsSectionPage(
                         item {
                             ToggleRow(
                                 title = "省电息屏防烧屏保护",
-                                subtitle = "省电模式下启用低亮细字轮廓、边缘安全留白与每分钟像素微移",
+                                subtitle = "低亮细字轮廓与每分钟像素微移",
                                 checked = customization.watchAodBurnInProtection,
                                 modifier = Modifier.transformedHeight(this, spec),
                                 transformation = SurfaceTransformation(spec),
@@ -1155,7 +1188,7 @@ internal fun SettingsSectionPage(
                         item {
                             ToggleRow(
                                 title = "表盘/息屏盲操手势",
-                                subtitle = if (customization.watchAodBlindGestures) "已开启：单击暂停/续播、左右滑切歌、双击退出"
+                                subtitle = if (customization.watchAodBlindGestures) "单击播停 · 左右滑切歌 · 双击退出"
                                 else "已关闭：防误触，仅保留双击退出",
                                 checked = customization.watchAodBlindGestures,
                                 modifier = Modifier.transformedHeight(this, spec),

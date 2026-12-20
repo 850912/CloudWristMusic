@@ -5358,8 +5358,8 @@ internal fun ToggleRow(title: String, subtitle: String, checked: Boolean,
             checkedContainerColor = optionFill(true), uncheckedContainerColor = optionFill(),
             checkedContentColor = Foreground, uncheckedContentColor = Foreground,
             checkedSecondaryContentColor = Secondary, uncheckedSecondaryContentColor = Secondary),
-        label = { Text(title, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold) },
-        secondaryLabel = if (subtitle.isBlank()) null else { { Text(subtitle, fontSize = 10.sp, lineHeight = 14.sp) } },
+        label = { Text(title, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        secondaryLabel = if (subtitle.isBlank()) null else { { Text(subtitle, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis) } },
     )
 }
 
