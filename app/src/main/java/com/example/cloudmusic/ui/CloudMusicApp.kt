@@ -424,7 +424,9 @@ fun CloudMusicApp(
 
     val preferences = remember { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
     val songInfo = remember { SongInfoRepository(context) }
-    val catalog by songInfo.catalog.collectAsStateWithLifecycle()
+    val catalogReady by remember(songInfo) {
+        songInfo.catalog.map { it.ready }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     LaunchedEffect(songInfo) { songInfo.load() }
     val songs by produceState(sourceSongs, sourceSongs, songInfo) {
         val keyed = withContext(Dispatchers.Default) { sourceSongs.map { it to SongInfoMatch.key(it) } }
@@ -448,15 +450,17 @@ fun CloudMusicApp(
     var skipExistingInfo by remember { mutableStateOf(preferences.getBoolean("skip_song_info", true)) }
     val activeSong = remember(songs, local.mediaId) { songs.firstOrNull { it.id.toString() == local.mediaId } }
     val isPhoneDevice = rememberIsPhoneDevice()
-    LaunchedEffect(automaticInfo, isPhoneDevice, activeSong?.contentUri, catalog.ready) {
-        if (catalog.ready && activeSong != null && (automaticInfo || isPhoneDevice)) {
+    LaunchedEffect(automaticInfo, isPhoneDevice, activeSong?.contentUri, catalogReady) {
+        if (catalogReady && activeSong != null && (automaticInfo || isPhoneDevice)) {
             songInfo.fetch(activeSong, skipExisting = true, automatic = !isPhoneDevice)
         }
     }
     var customization by remember { mutableStateOf(UiCustomization.load(preferences)) }
-    val syncUiPrefsRevision by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
-    LaunchedEffect(syncUiPrefsRevision.uiPrefsRevision) {
-        if (syncUiPrefsRevision.uiPrefsRevision > 0) {
+    val syncUiPrefsRevision by remember {
+        DeviceSyncScheduler.state.map { it.uiPrefsRevision }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    LaunchedEffect(syncUiPrefsRevision) {
+        if (syncUiPrefsRevision > 0) {
             customization = UiCustomization.load(preferences)
         }
     }
@@ -674,11 +678,14 @@ fun CloudMusicApp(
 
     val themeArtwork = if (cloudActive && remote.connected) remote.artwork else artwork
     var backdropArtwork by remember { mutableStateOf(themeArtwork) }
-    LaunchedEffect(themeArtwork, artworkLoading, isRemote) {
+    LaunchedEffect(themeArtwork, artworkLoading, isRemote, isPhoneDevice) {
         if (themeArtwork == null && !isRemote && artworkLoading) return@LaunchedEffect
         backdropArtwork = themeArtwork
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.cloudwrist.music.playback.WidgetStateStore.saveCoverAndNotify(context, themeArtwork)
+        if (isPhoneDevice) {
+            delay(450L)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.cloudwrist.music.playback.WidgetStateStore.saveCoverAndNotify(context, themeArtwork)
+            }
         }
     }
     val systemColors = remember(context) { runCatching { dynamicColorScheme(context) }.getOrNull() }
@@ -686,7 +693,16 @@ fun CloudMusicApp(
         val seed = systemColors?.primary
         if (seed != null) mediaColorScheme(seed) else mediaColorScheme(null)
     }
-    val artworkTheme = rememberArtworkTheme(themeArtwork, fallbackColors, !isRemote && artworkLoading)
+    val themeCacheKey = remember(isRemote, remote.title, remote.artist, effectiveArtworkUri, localTrackUri) {
+        if (isRemote) "r:${remote.title}|${remote.artist}" else (effectiveArtworkUri ?: localTrackUri)
+    }
+    val artworkTheme = rememberArtworkTheme(
+        artwork = themeArtwork,
+        fallback = fallbackColors,
+        awaitingArtwork = !isRemote && artworkLoading,
+        cacheKey = themeCacheKey,
+        compactSample = !isPhoneDevice,
+    )
     val colors = artworkTheme.colors
     val coverTone = artworkTheme.seed
     val secondaryCoverTone = artworkTheme.secondarySeed
@@ -708,7 +724,7 @@ fun CloudMusicApp(
         LocalReducedMotion provides reduced,
         LocalCoverRefreshNonce provides coverRefreshNonce,
         LocalUiCustomization provides customization,
-        LocalIndication provides remember(accent) { ripple(color = accent) },
+        LocalIndication provides remember { ripple() },
     ) {
         val appTypography = remember(customization.useSystemFont, customization.globalFontWeight) {
             // Register ONLY Normal (400) for HarmonyOS Sans so Android Skia enables real FontSynthesis.Weight
@@ -775,20 +791,22 @@ fun CloudMusicApp(
             }
 
             val backdropImage by produceState<ImageBitmap?>(
-                initialValue = remember(backdropArtwork) { backdropArtwork?.asImageBitmap() },
+                initialValue = null,
                 backdropArtwork,
                 backdropMode,
                 backdropBlur,
             ) {
-                val bmp = backdropArtwork
-                if (bmp == null) {
+                if (backdropMode != BackdropMode.BLUR) {
                     value = null
-                } else if (backdropMode == BackdropMode.BLUR) {
-                    value = withContext(Dispatchers.Default) {
+                    return@produceState
+                }
+                val bmp = backdropArtwork
+                value = if (bmp == null) {
+                    null
+                } else {
+                    withContext(Dispatchers.Default) {
                         preBlurBackdropBitmap(bmp, backdropBlur).asImageBitmap()
                     }
-                } else {
-                    value = bmp.asImageBitmap()
                 }
             }
             val isCurrentlyPlaying = if (isRemote) remote.playing else local.playing
@@ -2239,6 +2257,42 @@ private fun rememberLyrics(
 
 private enum class BackdropSurface { PLAYER, LIST, LYRICS }
 
+private const val WATCH_FLUID_AGSL = """
+uniform float2 uRes;
+uniform float uPhase;
+uniform float uOrbit;
+uniform float uIntensity;
+uniform float uScrim;
+uniform float3 uTone;
+uniform float3 uContainer;
+uniform float3 uAccent;
+uniform float3 uSecondary;
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(uRes, float2(1.0));
+    float p = uPhase;
+    float2 c1 = float2(0.42, 0.28) + float2(sin(p), cos(p * 0.85)) * uOrbit;
+    float2 c2 = float2(0.82, 0.76) + float2(cos(p * 1.15 + 1.2), sin(p * 0.9 + 2.1)) * uOrbit;
+    float2 c3 = float2(0.18, 0.82) + float2(sin(p * 0.7 + 3.4), cos(p * 1.1 + 0.6)) * uOrbit;
+
+    float d1 = clamp(1.0 - length(uv - c1) / 0.98, 0.0, 1.0);
+    float d2 = clamp(1.0 - length(uv - c2) / 0.86, 0.0, 1.0);
+    float d3 = clamp(1.0 - length(uv - c3) / 0.80, 0.0, 1.0);
+
+    float3 col = float3(0.039, 0.043, 0.055);
+    float3 g1 = mix(uContainer * 0.55, uTone, smoothstep(0.0, 0.65, d1));
+    col = mix(col, g1, d1 * d1 * 0.84 * uIntensity);
+    col += uAccent * (d2 * d2 * 0.42 * uIntensity);
+    col += uSecondary * (d3 * d3 * 0.36 * uIntensity);
+
+    // Legibility scrim + subtle outer bezel vignette in the same single GPU pass
+    col = mix(col, float3(0.039, 0.043, 0.055), uScrim);
+    float vig = smoothstep(0.40, 0.62, length(uv - float2(0.5, 0.5)));
+    col *= (1.0 - vig * 0.26);
+    return half4(half3(clamp(col, 0.0, 1.0)), 1.0h);
+}
+"""
+
 @Composable
 private fun Backdrop(
     artworkImage: ImageBitmap?,
@@ -2251,28 +2305,37 @@ private fun Backdrop(
     val strength = customization.backgroundStrength / 100f
     val colors = MaterialTheme.colorScheme
     val colorDuration = if (!LocalReducedMotion.current && customization.animationsEnabled) {
-        (customization.coverDuration * 2).coerceIn(280, 640)
+        (customization.coverDuration * 2).coerceIn(260, 520)
     } else 0
-    val tone by animateColorAsState(LocalCoverTone.current, tween(colorDuration), label = "backdrop-tone")
-    val primaryContainer by animateColorAsState(colors.primaryContainer, tween(colorDuration), label = "backdrop-primary-container")
-    val accent by animateColorAsState(Accent, tween(colorDuration), label = "backdrop-accent")
-    val secondaryTone by animateColorAsState(LocalSecondaryCoverTone.current, tween(colorDuration), label = "backdrop-secondary")
+    // Keep State<Color> handles (read ONLY inside Draw phase -> ZERO recompositions per frame on track switch!)
+    val toneState = animateColorAsState(LocalCoverTone.current, tween(colorDuration), label = "backdrop-tone")
+    val primaryContainerState = animateColorAsState(colors.primaryContainer, tween(colorDuration), label = "backdrop-primary-container")
+    val accentState = animateColorAsState(Accent, tween(colorDuration), label = "backdrop-accent")
+    val secondaryToneState = animateColorAsState(LocalSecondaryCoverTone.current, tween(colorDuration), label = "backdrop-secondary")
 
     if (LocalReducedMotion.current || mode == BackdropMode.PLAIN) {
         Box(
-            Modifier.fillMaxSize().drawWithCache {
+            Modifier.fillMaxSize().drawBehind {
                 val subtleWash = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to primaryContainer.copy(alpha = 0.34f),
+                        0.0f to primaryContainerState.value.copy(alpha = 0.34f),
                         0.70f to Color.Transparent,
                     ),
                     center = Offset(size.width * 0.5f, size.height * 0.32f),
                     radius = size.maxDimension * 0.82f,
                 )
-                onDrawBehind { drawRect(subtleWash) }
+                drawRect(subtleWash)
             },
         )
         return
+    }
+
+    val coverLum = LocalCoverLuminance.current
+    val brightCoverBoost = ((coverLum - 0.38f).coerceAtLeast(0f) * 0.56f).coerceIn(0f, 0.34f)
+    val legibilityScrim = when (mode) {
+        BackdropMode.PLAIN -> 0.84f
+        BackdropMode.FLUID -> (0.28f - strength * 0.14f + brightCoverBoost * 0.7f).coerceIn(0.16f, 0.58f)
+        BackdropMode.BLUR -> (0.52f - strength * 0.28f + brightCoverBoost).coerceIn(0.26f, 0.78f)
     }
 
     if (mode == BackdropMode.BLUR && artworkImage != null) {
@@ -2285,14 +2348,13 @@ private fun Backdrop(
         )
     } else if (mode == BackdropMode.FLUID) {
         if (LocalIsPhone.current) {
-            val coverLum = LocalCoverLuminance.current
             val adaptivePhoneScrim = (0.14f + ((coverLum - 0.42f).coerceAtLeast(0f) * 0.48f)).coerceIn(0.14f, 0.44f)
             Box(Modifier.fillMaxSize()) {
                 AppleMusicFluidMeshBackground(
-                    tone = tone,
-                    secondaryTone = secondaryTone,
-                    primaryContainer = primaryContainer,
-                    accent = accent,
+                    tone = toneState.value,
+                    secondaryTone = secondaryToneState.value,
+                    primaryContainer = primaryContainerState.value,
+                    accent = accentState.value,
                     phase = phase,
                     strength = strength,
                     amplitude = (customization.fluidAmplitude / 7f).coerceIn(0.45f, 1.4f),
@@ -2305,9 +2367,32 @@ private fun Backdrop(
         val orbitScale = (customization.fluidAmplitude / 10f).coerceIn(0.15f, 1f) * if (lyrics) 0.16f else 0.10f
         val fluidIntensity = (0.35f + 0.65f * strength).coerceIn(0f, 1f)
         val staticFluid = !customization.fluidDrift || customization.animationMode == AnimationMode.OFF || LocalReducedMotion.current
-        // Zero-allocation cached radial shaders: when drifting, only translate the canvas matrix (0 Brush/Shader allocations per frame!)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Single-pass AGSL RuntimeShader on Wear OS 4+/5/6: 1 GPU draw call, 0 recompositions, 0 allocations/frame!
+            val watchShader = remember { android.graphics.RuntimeShader(WATCH_FLUID_AGSL) }
+            val watchBrush = remember(watchShader) { androidx.compose.ui.graphics.ShaderBrush(watchShader) }
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    val t = toneState.value
+                    val pc = primaryContainerState.value
+                    val ac = accentState.value
+                    val sc = secondaryToneState.value
+                    watchShader.setFloatUniform("uRes", size.width, size.height)
+                    watchShader.setFloatUniform("uPhase", if (staticFluid) 0f else phase.value)
+                    watchShader.setFloatUniform("uOrbit", if (staticFluid) 0f else orbitScale)
+                    watchShader.setFloatUniform("uIntensity", fluidIntensity)
+                    watchShader.setFloatUniform("uScrim", legibilityScrim)
+                    watchShader.setFloatUniform("uTone", t.red, t.green, t.blue)
+                    watchShader.setFloatUniform("uContainer", pc.red, pc.green, pc.blue)
+                    watchShader.setFloatUniform("uAccent", ac.red, ac.green, ac.blue)
+                    watchShader.setFloatUniform("uSecondary", sc.red, sc.green, sc.blue)
+                    drawRect(watchBrush)
+                },
+            )
+            return
+        }
         Box(
-            Modifier.fillMaxSize().drawWithCache {
+            Modifier.fillMaxSize().drawBehind {
                 val r1 = size.maxDimension * 0.98f
                 val r2 = size.maxDimension * 0.86f
                 val r3 = size.maxDimension * 0.80f
@@ -2316,57 +2401,47 @@ private fun Backdrop(
                 val c3 = Offset(size.width * 0.18f, size.height * 0.82f)
                 val primaryGlow = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to tone.copy(alpha = 0.84f * fluidIntensity),
-                        0.50f to primaryContainer.copy(alpha = 0.48f * fluidIntensity),
+                        0.0f to toneState.value.copy(alpha = 0.84f * fluidIntensity),
+                        0.50f to primaryContainerState.value.copy(alpha = 0.48f * fluidIntensity),
                         1.0f to Color.Transparent,
                     ),
                     center = c1,
                     radius = r1,
                 )
                 val accentField = Brush.radialGradient(
-                    listOf(accent.copy(alpha = 0.46f * fluidIntensity), Color.Transparent),
+                    listOf(accentState.value.copy(alpha = 0.46f * fluidIntensity), Color.Transparent),
                     center = c2,
                     radius = r2,
                 )
                 val secondaryField = Brush.radialGradient(
-                    listOf(secondaryTone.copy(alpha = 0.40f * fluidIntensity), Color.Transparent),
+                    listOf(secondaryToneState.value.copy(alpha = 0.40f * fluidIntensity), Color.Transparent),
                     center = c3,
                     radius = r3,
                 )
-                onDrawBehind {
-                    if (staticFluid) {
+                if (staticFluid) {
+                    drawCircle(primaryGlow, radius = r1, center = c1)
+                    drawCircle(accentField, radius = r2, center = c2)
+                    drawCircle(secondaryField, radius = r3, center = c3)
+                } else {
+                    val p = phase.value.toDouble()
+                    val dx1 = (sin(p) * size.width * orbitScale).toFloat()
+                    val dy1 = (cos(p * 0.85) * size.height * orbitScale).toFloat()
+                    val dx2 = (cos(p * 1.15 + 1.2) * size.width * orbitScale).toFloat()
+                    val dy2 = (sin(p * 0.9 + 2.1) * size.height * orbitScale).toFloat()
+                    val dx3 = (sin(p * 0.7 + 3.4) * size.width * orbitScale).toFloat()
+                    val dy3 = (cos(p * 1.1 + 0.6) * size.height * orbitScale).toFloat()
+                    withTransform({ translate(left = dx1, top = dy1) }) {
                         drawCircle(primaryGlow, radius = r1, center = c1)
+                    }
+                    withTransform({ translate(left = dx2, top = dy2) }) {
                         drawCircle(accentField, radius = r2, center = c2)
+                    }
+                    withTransform({ translate(left = dx3, top = dy3) }) {
                         drawCircle(secondaryField, radius = r3, center = c3)
-                    } else {
-                        val p = phase.value.toDouble()
-                        val dx1 = (sin(p) * size.width * orbitScale).toFloat()
-                        val dy1 = (cos(p * 0.85) * size.height * orbitScale).toFloat()
-                        val dx2 = (cos(p * 1.15 + 1.2) * size.width * orbitScale).toFloat()
-                        val dy2 = (sin(p * 0.9 + 2.1) * size.height * orbitScale).toFloat()
-                        val dx3 = (sin(p * 0.7 + 3.4) * size.width * orbitScale).toFloat()
-                        val dy3 = (cos(p * 1.1 + 0.6) * size.height * orbitScale).toFloat()
-                        withTransform({ translate(left = dx1, top = dy1) }) {
-                            drawCircle(primaryGlow, radius = r1, center = c1)
-                        }
-                        withTransform({ translate(left = dx2, top = dy2) }) {
-                            drawCircle(accentField, radius = r2, center = c2)
-                        }
-                        withTransform({ translate(left = dx3, top = dy3) }) {
-                            drawCircle(secondaryField, radius = r3, center = c3)
-                        }
                     }
                 }
             },
         )
-    }
-    // Gentle legibility scrim + subtle outer bezel vignette so Fluid and Blur stay vividly visible!
-    val coverLum = LocalCoverLuminance.current
-    val brightCoverBoost = ((coverLum - 0.38f).coerceAtLeast(0f) * 0.56f).coerceIn(0f, 0.34f)
-    val legibilityScrim = when (mode) {
-        BackdropMode.PLAIN -> 0.84f
-        BackdropMode.FLUID -> (0.28f - strength * 0.14f + brightCoverBoost * 0.7f).coerceIn(0.16f, 0.58f)
-        BackdropMode.BLUR -> (0.52f - strength * 0.28f + brightCoverBoost).coerceIn(0.26f, 0.78f)
     }
     Box(
         Modifier.fillMaxSize().drawWithCache {
@@ -2793,7 +2868,8 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
                        toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
                        openVolume: () -> Unit, openProgress: () -> Unit, openOptions: () -> Unit, inputActive: Boolean,
                        sourceBadge: String? = null, playbackError: String? = null, onDismissError: () -> Unit = {},
-                       seek: (Long) -> Unit = {}, canSeek: Boolean = false, artworkKey: String = "", openQualityPicker: (() -> Unit)? = null) {
+                       seek: (Long) -> Unit = {}, canSeek: Boolean = false, artworkKey: String = "", openQualityPicker: (() -> Unit)? = null,
+                       watchVolume: MusicVolume? = null) {
     LaunchedEffect(playbackError) {
         if (!playbackError.isNullOrBlank()) {
             delay(4_000)
@@ -2801,10 +2877,11 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
         }
     }
     val haptics = rememberWatchHaptics()
+    val isPhone = LocalIsPhone.current
     var trackDirection by remember { mutableIntStateOf(1) }
     var lastDirActionMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(lastDirActionMs) {
-        if (lastDirActionMs > 0L) {
+    LaunchedEffect(isPhone, lastDirActionMs) {
+        if (isPhone && lastDirActionMs > 0L) {
             delay(450L)
             lastDirActionMs = 0L
         }
@@ -2812,20 +2889,19 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
     val previousTrack = {
         haptics.tap()
         trackDirection = -1
-        lastDirActionMs = SystemClock.uptimeMillis()
+        if (isPhone) lastDirActionMs = SystemClock.uptimeMillis()
         previous()
     }
     val nextTrack = {
         haptics.tap()
         trackDirection = 1
-        lastDirActionMs = SystemClock.uptimeMillis()
+        if (isPhone) lastDirActionMs = SystemClock.uptimeMillis()
         next()
     }
     val togglePlayback = {
         haptics.confirm()
         toggle()
     }
-    val isPhone = LocalIsPhone.current
     if (isPhone) {
         PhonePlayerPage(
             title = title,
@@ -2853,7 +2929,7 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
         return
     }
     val rotaryAction = LocalUiCustomization.current.rotaryAction
-    val watchVolume = rememberMusicVolume()
+    val effectiveWatchVolume = watchVolume ?: rememberMusicVolume()
     val useSamsungNativeBezelVolume = isSamsungWatchDevice(isPhone = false) &&
         rotaryAction == RotaryAction.VOLUME
     BoxWithConstraints(Modifier.fillMaxSize().rotaryControl(
@@ -2864,39 +2940,34 @@ private fun PlayerPage(title: String, artist: String, artwork: Bitmap?, playing:
             else -> openProgress
         },
         onSteps = { steps ->
-            if (useSamsungNativeBezelVolume) watchVolume.adjust(steps, showSystemUi = true)
+            if (useSamsungNativeBezelVolume) effectiveWatchVolume.adjust(steps, showSystemUi = true)
         },
     )) {
         val customization = LocalUiCustomization.current
         val reduced = LocalReducedMotion.current
-        val coverMotion = if (reduced) snap<IntOffset>() else MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
-        val coverScaleSpec = if (reduced) snap<Float>() else MaterialTheme.motionScheme.fastSpatialSpec<Float>()
-        val coverFade = motionDuration(customization.coverDuration)
+        val coverMotion = if (reduced) snap<IntOffset>() else tween<IntOffset>(
+            durationMillis = motionDuration(customization.coverDuration).coerceIn(180, 260),
+            easing = FastOutSlowInEasing,
+        )
+        val coverFade = motionDuration(customization.coverDuration).coerceIn(140, 220)
         val compact = maxWidth < 210.dp
         val metadataWidth = maxWidth * 0.80f
+        // Zero-delay track switch on Watch (Watch player renders metadata only, never stalls 180ms waiting on artwork!)
         val trackKey = remember(title, artist) { "$title\u0000$artist" }
-        var displayedCover by remember { mutableStateOf(TrackCover(trackKey, artwork)) }
-        LaunchedEffect(trackKey, artwork) {
-            if (artwork == null) delay(180)
-            displayedCover = TrackCover(trackKey, artwork)
-        }
         AnimatedContent(
-            targetState = displayedCover,
-            contentKey = { it.track },
+            targetState = trackKey,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = maxHeight * if (compact) 0.13f else 0.15f).width(metadataWidth),
             transitionSpec = {
                 val direction = trackDirection
                 ((slideInHorizontally(coverMotion) { width -> direction * width * customization.slideDistance / 100 } +
-                    scaleIn(coverScaleSpec, initialScale = 0.92f) +
                     fadeIn(tween(coverFade))) togetherWith
                     (slideOutHorizontally(coverMotion) { width -> -direction * width * customization.slideDistance / 100 } +
-                        scaleOut(coverScaleSpec, targetScale = 0.92f) +
                         fadeOut(tween(coverFade)))).using(null)
             },
             label = "track-metadata-transition",
-        ) { snapshot ->
-            val trackTitle = snapshot.track.substringBefore('\u0000')
-            val trackArtist = snapshot.track.substringAfter('\u0000')
+        ) { key ->
+            val trackTitle = key.substringBefore('\u0000')
+            val trackArtist = key.substringAfter('\u0000')
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     trackTitle,
@@ -3934,6 +4005,7 @@ private fun HomePager(title: String, artist: String, artwork: Bitmap?, playing: 
                         onDismissError = onDismissError,
                         seek = seek,
                         canSeek = canSeek,
+                        watchVolume = volume,
                     )
                     else -> AppleLyricsPage(
                         title = title,

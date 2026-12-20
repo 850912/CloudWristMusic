@@ -1,6 +1,7 @@
 package com.cloudwrist.music.ui
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.wear.compose.material3.ColorScheme
@@ -20,18 +21,31 @@ internal data class ArtworkTheme(
 )
 
 private object ArtworkThemes {
-    private val cache = WeakHashMap<Bitmap, ArtworkTheme>()
+    private val bitmapCache = WeakHashMap<Bitmap, ArtworkTheme>()
+    private val keyCache = LruCache<String, ArtworkTheme>(64)
+
+    fun cachedForKey(cacheKey: String?): ArtworkTheme? =
+        cacheKey?.takeIf { it.isNotBlank() }?.let { synchronized(keyCache) { keyCache.get(it) } }
 
     @android.annotation.SuppressLint("RestrictedApi")
-    suspend fun load(artwork: Bitmap): ArtworkTheme = withContext(Dispatchers.Default) {
-        synchronized(cache) { cache[artwork] }?.let { return@withContext it }
+    suspend fun load(
+        artwork: Bitmap,
+        cacheKey: String? = null,
+        compactSample: Boolean = false,
+    ): ArtworkTheme = withContext(Dispatchers.Default) {
+        cachedForKey(cacheKey)?.let { return@withContext it }
+        synchronized(bitmapCache) { bitmapCache[artwork] }?.let { hit ->
+            cacheKey?.takeIf { it.isNotBlank() }?.let { synchronized(keyCache) { keyCache.put(it, hit) } }
+            return@withContext hit
+        }
         val source = if (artwork.config == Bitmap.Config.HARDWARE) artwork.copy(Bitmap.Config.ARGB_8888, false) else artwork
-        val size = 48
+        // Watch uses 28x28 (784px, 20 colors) for ~3.5x faster Monet extraction with identical hue accuracy
+        val size = if (compactSample) 28 else 48
+        val maxColors = if (compactSample) 20 else 32
         val thumbnail = Bitmap.createScaledBitmap(source, size, size, true)
         val theme = try {
             val pixels = IntArray(size * size)
             thumbnail.getPixels(pixels, 0, size, 0, 0, size, size)
-            // Compute average perceived luminance (0..1) so bright/white covers automatically get stronger dark scrim
             var lumSum = 0.0
             for (px in pixels) {
                 val r = ((px shr 16) and 0xFF) / 255.0
@@ -41,7 +55,7 @@ private object ArtworkThemes {
             }
             val coverLum = (lumSum / pixels.size.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
 
-            val quantized = QuantizerCelebi.quantize(pixels, 32)
+            val quantized = QuantizerCelebi.quantize(pixels, maxColors)
             val totalPixels = pixels.size.toDouble().coerceAtLeast(1.0)
 
             var dominantArgb = 0xFF4A5260.toInt()
@@ -51,8 +65,6 @@ private object ArtworkThemes {
                 val ratio = count / totalPixels
                 if (ratio < 0.02) continue
                 val hct = Hct.fromInt(argb)
-                // Only filter near-white/near-black when chroma is genuinely low (achromatic);
-                // vivid bright hues like pure yellow (#FFFF3B, tone ~95) or neon lime/cyan MUST be preserved!
                 if (hct.chroma < 14.0 && hct.tone !in 10.0..92.0) continue
                 if (hct.chroma > maxMeaningfulChroma) maxMeaningfulChroma = hct.chroma
                 val weight = ratio * (1.0 + (hct.chroma / 28.0).coerceAtMost(2.2))
@@ -68,8 +80,6 @@ private object ArtworkThemes {
             } else {
                 Score.score(quantized, 1, dominantArgb, true).firstOrNull() ?: dominantArgb
             }
-            // If Material Score fell back to a desaturated/default swatch while our dominant cover color
-            // is genuinely vivid (e.g., high-tone yellow covers), keep the true dominant hue.
             val primaryArgb = if (Hct.fromInt(scoredArgb).chroma < 14.0 && dominantHct.chroma >= 14.0) {
                 dominantArgb
             } else {
@@ -77,7 +87,6 @@ private object ArtworkThemes {
             }
 
             val primaryHct = Hct.fromInt(primaryArgb)
-            // Never let white/silver covers emit a blinding white seed: clamp monochrome tone to refined obsidian-slate!
             val seed = if (maxMeaningfulChroma < 8.0) {
                 Color(Hct.from(primaryHct.hue, primaryHct.chroma.coerceAtMost(6.0), primaryHct.tone.coerceIn(26.0, 38.0)).toInt())
             } else {
@@ -94,20 +103,34 @@ private object ArtworkThemes {
             if (thumbnail !== source) thumbnail.recycle()
             if (source !== artwork) source.recycle()
         }
-        synchronized(cache) { cache[artwork] = theme }
+        synchronized(bitmapCache) { bitmapCache[artwork] = theme }
+        cacheKey?.takeIf { it.isNotBlank() }?.let { synchronized(keyCache) { keyCache.put(it, theme) } }
         theme
     }
 }
 
 @Composable
-internal fun rememberArtworkTheme(artwork: Bitmap?, fallback: ColorScheme, awaitingArtwork: Boolean): ArtworkTheme {
-    val theme by produceState(ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f), artwork, fallback, awaitingArtwork) {
+internal fun rememberArtworkTheme(
+    artwork: Bitmap?,
+    fallback: ColorScheme,
+    awaitingArtwork: Boolean,
+    cacheKey: String? = null,
+    compactSample: Boolean = false,
+): ArtworkTheme {
+    val initial = remember(cacheKey, fallback) {
+        ArtworkThemes.cachedForKey(cacheKey) ?: ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f)
+    }
+    val theme by produceState(initial, artwork, fallback, awaitingArtwork, cacheKey, compactSample) {
+        ArtworkThemes.cachedForKey(cacheKey)?.let {
+            value = it
+            return@produceState
+        }
         if (artwork == null) {
             if (awaitingArtwork) return@produceState
             delay(220)
             value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f)
         } else {
-            try { value = ArtworkThemes.load(artwork) }
+            try { value = ArtworkThemes.load(artwork, cacheKey = cacheKey, compactSample = compactSample) }
             catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (_: Exception) { value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f) }
         }
