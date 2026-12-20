@@ -542,6 +542,8 @@ fun CloudMusicApp(
     var songLyricOffsetNonce by remember { mutableIntStateOf(0) }
     var hideStartupDisclaimer by remember { mutableStateOf(preferences.getBoolean("hide_startup_disclaimer", false)) }
     var showStartupDisclaimer by remember { mutableStateOf(!hideStartupDisclaimer) }
+    var onboardingCompleted by remember { mutableStateOf(preferences.getBoolean("onboarding_completed_v1", false)) }
+    var showOnboarding by remember { mutableStateOf(!onboardingCompleted) }
     val localTrackUri = remember(local.mediaId, activeSong?.contentUri) {
         activeSong?.contentUri ?: local.mediaId?.toLongOrNull()?.takeIf { it > 0L }?.let {
             android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it).toString()
@@ -693,13 +695,18 @@ fun CloudMusicApp(
         val seed = systemColors?.primary
         if (seed != null) mediaColorScheme(seed) else mediaColorScheme(null)
     }
-    val themeCacheKey = remember(isRemote, remote.title, remote.artist, effectiveArtworkUri, localTrackUri) {
-        if (isRemote) "r:${remote.title}|${remote.artist}" else (effectiveArtworkUri ?: localTrackUri)
+    val wallpaperMonetTheme = rememberSystemWallpaperMonetTheme(fallbackColors)
+    val hasActiveTrack = if (isRemote) remote.connected else local.mediaId != null
+    val effectiveThemeArtwork = if (hasActiveTrack) themeArtwork else null
+    val themeCacheKey = remember(hasActiveTrack, isRemote, remote.title, remote.artist, effectiveArtworkUri, localTrackUri) {
+        if (!hasActiveTrack) null
+        else if (isRemote) "r:${remote.title}|${remote.artist}"
+        else (effectiveArtworkUri ?: localTrackUri)
     }
     val artworkTheme = rememberArtworkTheme(
-        artwork = themeArtwork,
-        fallback = fallbackColors,
-        awaitingArtwork = !isRemote && artworkLoading,
+        artwork = effectiveThemeArtwork,
+        fallbackTheme = wallpaperMonetTheme,
+        awaitingArtwork = hasActiveTrack && !isRemote && artworkLoading,
         cacheKey = themeCacheKey,
         compactSample = !isPhoneDevice,
     )
@@ -1496,6 +1503,10 @@ fun CloudMusicApp(
                                 openCredits = { navController.navigate("settings/credits") },
                                 openDisclaimer = { navController.navigate("settings/disclaimer") },
                                 openAbout = { navController.navigate("about") },
+                                openOnboarding = {
+                                    navController.popBackStack("home", inclusive = false)
+                                    showOnboarding = true
+                                },
                                 resetDefaults = {
                                     lyricSize = 16; preferences.edit().putInt("lyric_size", 16).apply()
                                     lyricBlur = true; preferences.edit().putBoolean("lyric_blur_v3", true).apply()
@@ -2190,6 +2201,18 @@ fun CloudMusicApp(
                                 showStartupDisclaimer = false
                             },
                         )
+                    } else if (showOnboarding && currentRoute == "home") {
+                        OnboardingGuideOverlay(
+                            isPhone = isPhone,
+                            onNavigateHomePage = { page -> homePage = page },
+                            onFinish = {
+                                showOnboarding = false
+                                if (!onboardingCompleted) {
+                                    onboardingCompleted = true
+                                    preferences.edit().putBoolean("onboarding_completed_v1", true).apply()
+                                }
+                            },
+                        )
                     }
                     }
                 }
@@ -2663,6 +2686,7 @@ internal fun Cover(
     artist: String = "",
     cornerRadius: Dp? = null,
     loadingPlaceholder: Boolean = false,
+    idleAppIcon: Boolean = false,
 ) {
     val shape = when {
         cornerRadius != null -> RoundedCornerShape(cornerRadius)
@@ -2678,6 +2702,13 @@ internal fun Cover(
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 filterQuality = if (LocalIsPhone.current) androidx.compose.ui.graphics.FilterQuality.High else androidx.compose.ui.graphics.FilterQuality.Low,
+            )
+        } else if (idleAppIcon) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_about_app_icon),
+                contentDescription = "云腕音乐",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
             )
         } else if (!loadingPlaceholder) {
             GeneratedCover(title, artist)
@@ -3167,8 +3198,9 @@ private fun PhonePlayerPage(
                 }
             }
 
-            // Large rounded-square album artwork (keyed by trackKey so Compose never reuses previous track's slot)
-            val waitLoading = safeArtwork == null && !showFallbackCover
+            // Large rounded-square album artwork: show 云腕音乐 app icon immediately when idle (no music playing)
+            val isIdlePlayer = safeArtwork == null && !playing && (title.isBlank() || title == "选择一首歌")
+            val waitLoading = safeArtwork == null && !showFallbackCover && !isIdlePlayer
             key(trackKey) {
                 Cover(
                     artwork = safeArtwork,
@@ -3182,6 +3214,7 @@ private fun PhonePlayerPage(
                     artist = artist,
                     cornerRadius = 24.dp,
                     loadingPlaceholder = waitLoading,
+                    idleAppIcon = isIdlePlayer,
                 )
             }
 

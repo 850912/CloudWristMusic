@@ -240,6 +240,7 @@ internal fun SettingsRootPage(
     openCredits: () -> Unit,
     openDisclaimer: () -> Unit,
     openAbout: () -> Unit,
+    openOnboarding: () -> Unit = {},
     resetDefaults: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -286,6 +287,16 @@ internal fun SettingsRootPage(
             )
         }
         item { SectionTitle("关于与反馈") }
+        item {
+            MenuRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "再次查看新手引导",
+                subtitle = "搭配真实页面重温操作教程",
+                click = openOnboarding,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
         item {
             val appVersion = remember(context) {
                 runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "1.0.0.0" }

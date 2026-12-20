@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.wear.compose.material3.ColorScheme
 import com.google.android.material.color.utilities.Hct
 import com.google.android.material.color.utilities.QuantizerCelebi
@@ -109,31 +110,74 @@ private object ArtworkThemes {
     }
 }
 
+/**
+ * Extracts live Material You Monet colors from the current Watch Face (Wear OS) or Phone Wallpaper (Android 12+),
+ * automatically refreshing on ON_RESUME when the user switches watch faces or wallpapers.
+ */
+@android.annotation.SuppressLint("RestrictedApi")
+@Composable
+internal fun rememberSystemWallpaperMonetTheme(fallbackColors: ColorScheme): ArtworkTheme {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var resumeNonce by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeNonce++
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return remember(context, fallbackColors, resumeNonce) {
+        val primaryArgb = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching { androidx.core.content.ContextCompat.getColor(context, android.R.color.system_accent1_500) }.getOrNull()
+        } else null
+        val secondaryArgb = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching { androidx.core.content.ContextCompat.getColor(context, android.R.color.system_accent2_500) }.getOrNull()
+        } else null
+        if (primaryArgb != null) {
+            val pHct = Hct.fromInt(primaryArgb)
+            val seed = Color(Hct.from(pHct.hue, pHct.chroma.coerceIn(28.0, 62.0), pHct.tone.coerceIn(34.0, 52.0)).toInt())
+            val secHct = if (secondaryArgb != null) Hct.fromInt(secondaryArgb) else Hct.from((pHct.hue + 16.0) % 360.0, pHct.chroma * 0.78, pHct.tone * 0.82)
+            val secondarySeed = Color(Hct.from(secHct.hue, secHct.chroma.coerceIn(20.0, 48.0), secHct.tone.coerceIn(24.0, 44.0)).toInt())
+            ArtworkTheme(seed, secondarySeed, mediaColorScheme(seed), 0.28f)
+        } else {
+            val dynamicPrimary = runCatching { androidx.wear.compose.material3.dynamicColorScheme(context)?.primary }.getOrNull()
+            if (dynamicPrimary != null) {
+                val pHct = Hct.fromInt(dynamicPrimary.toArgb())
+                val seed = Color(Hct.from(pHct.hue, pHct.chroma.coerceIn(28.0, 58.0), pHct.tone.coerceIn(34.0, 50.0)).toInt())
+                val secondarySeed = Color(Hct.from((pHct.hue + 16.0) % 360.0, (pHct.chroma * 0.78).coerceIn(20.0, 44.0), (pHct.tone * 0.82).coerceIn(24.0, 42.0)).toInt())
+                ArtworkTheme(seed, secondarySeed, mediaColorScheme(seed), 0.28f)
+            } else {
+                ArtworkTheme(fallbackColors.primary, fallbackColors.secondary, fallbackColors, 0.28f)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun rememberArtworkTheme(
     artwork: Bitmap?,
-    fallback: ColorScheme,
+    fallbackTheme: ArtworkTheme,
     awaitingArtwork: Boolean,
     cacheKey: String? = null,
     compactSample: Boolean = false,
 ): ArtworkTheme {
-    val initial = remember(cacheKey, fallback) {
-        ArtworkThemes.cachedForKey(cacheKey) ?: ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f)
+    val initial = remember(cacheKey, fallbackTheme) {
+        ArtworkThemes.cachedForKey(cacheKey) ?: fallbackTheme
     }
-    val theme by produceState(initial, artwork, fallback, awaitingArtwork, cacheKey, compactSample) {
+    val theme by produceState(initial, artwork, fallbackTheme, awaitingArtwork, cacheKey, compactSample) {
+        if (artwork == null) {
+            if (awaitingArtwork) return@produceState
+            value = fallbackTheme
+            return@produceState
+        }
         ArtworkThemes.cachedForKey(cacheKey)?.let {
             value = it
             return@produceState
         }
-        if (artwork == null) {
-            if (awaitingArtwork) return@produceState
-            delay(220)
-            value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f)
-        } else {
-            try { value = ArtworkThemes.load(artwork, cacheKey = cacheKey, compactSample = compactSample) }
-            catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (_: Exception) { value = ArtworkTheme(fallback.secondary, fallback.tertiary, fallback, 0.25f) }
-        }
+        try { value = ArtworkThemes.load(artwork, cacheKey = cacheKey, compactSample = compactSample) }
+        catch (error: kotlinx.coroutines.CancellationException) { throw error }
+        catch (_: Exception) { value = fallbackTheme }
     }
     return theme
 }
