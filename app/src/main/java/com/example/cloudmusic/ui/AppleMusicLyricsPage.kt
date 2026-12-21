@@ -325,11 +325,13 @@ internal fun AppleLyricsPage(
     val preferWordSynced = customization.preferWordSyncedLyrics
     val trackKey = remember(title, artist, result) { "$title|$artist|${result?.hashCode() ?: 0}" }
 
-    val lines = remember(result, simplifyTraditional, preferWordSynced) {
+    val lines = remember(result, simplifyTraditional, preferWordSynced, title, artist) {
         val raw = result?.let {
-            LyricTimeline.parse(it, preferWordSynced = preferWordSynced).ifEmpty {
+            LyricTimeline.parse(it, preferWordSynced = preferWordSynced, songTitle = title, songArtist = artist).ifEmpty {
                 LyricTimeline.stripLeadingMetadata(
-                    it.text.lines().map(LyricTimeline::plainText).filter(String::isNotBlank).map { text -> LyricLine(-1, text) }
+                    it.text.lines().map(LyricTimeline::plainText).filter(String::isNotBlank).map { text -> LyricLine(-1, text) },
+                    songTitle = title,
+                    songArtist = artist,
                 )
             }
         }.orEmpty()

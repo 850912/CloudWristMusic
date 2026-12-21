@@ -217,6 +217,7 @@ private data class VersionChangelogEntry(
 )
 
 private val ChangelogFromBeta9 = listOf(
+    VersionChangelogEntry("beta76", "升级智能查重算法，支持跨命名/去音质标签/时长聚类识别同一首歌；增强歌词页过滤，剔除首行歌名、歌词提供、歌曲家等无关信息。"),
     VersionChangelogEntry("beta75", "修复逐字歌词末字收尾抽亮；手表切歌按钮完整播放动效；教程实景打开音效倍速、耳机控制与歌词海报，并适配表圈自定义设置。"),
     VersionChangelogEntry("beta74", "修复逐字歌词经过空格时已点亮文字闪烁变暗问题；更新页新增 beta9 以来详细更新日志。"),
     VersionChangelogEntry("beta73", "重构无界连续 AGSL 极光引导背景与自然文案；双端 6 步用户控速教程；演示歌词驻留末句；新增版本更新自动导览。"),

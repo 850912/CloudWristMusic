@@ -797,11 +797,13 @@ internal fun LyricSharePosterPage(
     val isPhone = LocalIsPhone.current
     val preferWordSynced = LocalUiCustomization.current.preferWordSyncedLyrics
     // Identical parsing pipeline to AppleMusicLyricsPage so poster/motion photo/video text matches 1:1
-    val allLines = remember(lyrics, simplifyTraditional, preferWordSynced) {
+    val allLines = remember(lyrics, simplifyTraditional, preferWordSynced, title, artist) {
         val raw = lyrics?.let {
-            LyricTimeline.parse(it, preferWordSynced = preferWordSynced).ifEmpty {
+            LyricTimeline.parse(it, preferWordSynced = preferWordSynced, songTitle = title, songArtist = artist).ifEmpty {
                 LyricTimeline.stripLeadingMetadata(
-                    it.text.lines().map(LyricTimeline::plainText).filter(String::isNotBlank).map { text -> LyricLine(-1, text) }
+                    it.text.lines().map(LyricTimeline::plainText).filter(String::isNotBlank).map { text -> LyricLine(-1, text) },
+                    songTitle = title,
+                    songArtist = artist,
                 )
             }
         }.orEmpty().filter { it.text.isNotBlank() }

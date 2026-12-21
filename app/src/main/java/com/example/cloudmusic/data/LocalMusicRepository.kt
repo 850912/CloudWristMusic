@@ -489,21 +489,223 @@ class LocalMusicRepository(private val context: Context) {
     }
 
     companion object {
+        private val UNKNOWN_ARTIST_TOKENS = setOf(
+            "", "未知歌手", "未知", "unknown", "<unknown>", "unknownartist", "群星", "variousartists", "various",
+        )
+        private val TRACK_NUM_PREFIX = Regex("""^\s*\d{1,3}\s*[._\-、]+\s*""")
+        private val COPY_SUFFIX_REGEX = Regex("""\s*(?:[-_]?\s*副本|[-_]\s*copy(?:\s*\d+)?|\(\d+\)|（\d+）|\[\d+]|_\d+)$""", RegexOption.IGNORE_CASE)
+        private val NOISE_PAREN_REGEX = Regex(
+            """[（(\[【]\s*(?:flac|mp3|wav|aac|ogg|m4a|ape|dsd|hi[- ]?res|hq|sq|lossless|320k|128k|192k|256k|无损|极高|标准|杜比(?:全景声)?|全景声|空间音频|臻品(?:音质|母带)?|母带|高解析|高清|官方(?:版|音频|mv)?|official(?:\s*(?:audio|video|mv|lyric(?:s)?))?|audio|mv|video|lyric(?:s)?|single|album|ver(?:sion)?\.?|explicit|clean|remaster(?:ed)?(?:\s*\d{2,4})?|网易云|qq音乐|酷狗|酷我|下载|完整版|高音质|纯享版|\d{1,2}|副本)\s*[）)\]】]""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val VERSION_TAG_PATTERNS = listOf(
+            "live" to Regex("""(?:\blive\b|现场|演唱会|音乐会)""", RegexOption.IGNORE_CASE),
+            "inst" to Regex("""(?:\binstrumental\b|\bkaraoke\b|伴奏|纯音乐|消音|卡拉ok)""", RegexOption.IGNORE_CASE),
+            "remix" to Regex("""(?:\bremix\b|\bdj\b|混音版|电音版|热播版)""", RegexOption.IGNORE_CASE),
+            "cover" to Regex("""(?:\bcover\b|翻唱)""", RegexOption.IGNORE_CASE),
+            "acoustic" to Regex("""(?:\bacoustic\b|不插电|木吉他版)""", RegexOption.IGNORE_CASE),
+            "piano" to Regex("""(?:\bpiano\b|钢琴版)""", RegexOption.IGNORE_CASE),
+        )
+        private val NON_ALNUM_REGEX = Regex("""[\s\p{Punct}（）【】《》「」『』·•—–~～、，。！？：；“”‘’]+""")
+        private val ARTIST_SPLIT_REGEX = Regex("""\s*(?:[/／、&,，;；]|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
+        private val DASH_SPLIT_REGEX = Regex("""\s+[-—–]\s+""")
+
+        private fun isUnknownArtist(normArtist: String): Boolean =
+            normArtist.isEmpty() || normArtist in UNKNOWN_ARTIST_TOKENS
+
+        internal fun normalizePrimaryArtist(artist: String): String {
+            val simplified = SongInfoMatch.simplify(artist).lowercase().trim()
+            val primary = simplified.split(ARTIST_SPLIT_REGEX).firstOrNull().orEmpty()
+                .substringBefore('(').substringBefore('（')
+            val cleaned = primary.replace(NON_ALNUM_REGEX, "")
+            return if (cleaned in UNKNOWN_ARTIST_TOKENS) "" else cleaned
+        }
+
+        private fun extractVersionFlags(text: String): Set<String> {
+            val s = SongInfoMatch.simplify(text)
+            val flags = HashSet<String>()
+            for ((tag, regex) in VERSION_TAG_PATTERNS) {
+                if (regex.containsMatchIn(s)) flags += tag
+            }
+            return flags
+        }
+
+        internal fun normalizeCoreTitle(title: String, artist: String = ""): String {
+            var s = SongInfoMatch.simplify(title).lowercase().trim()
+            s = s.replace(Regex("""\.(?:mp3|flac|m4a|wav|aac|ogg|opus|wma)$""", RegexOption.IGNORE_CASE), "")
+            s = s.replace(TRACK_NUM_PREFIX, "")
+            // Strip repeated trailing copy suffixes & non-musical audio/quality/source tags
+            var prev: String
+            do {
+                prev = s
+                s = s.replace(COPY_SUFFIX_REGEX, "").trim()
+                s = s.replace(NOISE_PAREN_REGEX, " ").trim()
+            } while (s != prev && s.isNotBlank())
+            // If filename-derived title contains "Artist - Title" or "Title - Artist", strip the artist half
+            val normArt = normalizePrimaryArtist(artist)
+            if (s.contains(" - ") || s.contains(" — ") || s.contains(" – ")) {
+                val parts = s.split(DASH_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.size == 2) {
+                    val p0 = parts[0].replace(NON_ALNUM_REGEX, "")
+                    val p1 = parts[1].replace(NON_ALNUM_REGEX, "")
+                    if (normArt.isNotEmpty()) {
+                        s = when {
+                            p0 == normArt -> parts[1]
+                            p1 == normArt -> parts[0]
+                            else -> s
+                        }
+                    } else {
+                        // When artist tag is missing, keep the second part of "Artist - Title"
+                        s = parts[1]
+                    }
+                }
+            }
+            return s.replace(NON_ALNUM_REGEX, "")
+        }
+
+        private fun bigramDice(a: String, b: String): Double {
+            if (a == b) return 1.0
+            if (a.length < 2 || b.length < 2) return 0.0
+            val ba = HashMap<String, Int>()
+            for (i in 0 until a.length - 1) {
+                val g = a.substring(i, i + 2)
+                ba[g] = (ba[g] ?: 0) + 1
+            }
+            var inter = 0
+            for (i in 0 until b.length - 1) {
+                val g = b.substring(i, i + 2)
+                val cnt = ba[g] ?: 0
+                if (cnt > 0) {
+                    inter++
+                    ba[g] = cnt - 1
+                }
+            }
+            return (2.0 * inter) / ((a.length - 1) + (b.length - 1))
+        }
+
         fun duplicateKey(song: Song): String {
-            val t = song.title.lowercase().replace(Regex("[\\s\\p{Punct}（）【】《》·—]+"), "")
-            val a = song.artist.lowercase().substringBefore('/').substringBefore('(').replace(Regex("[\\s\\p{Punct}]+"), "")
+            val t = normalizeCoreTitle(song.title, song.artist)
+            val a = normalizePrimaryArtist(song.artist)
             return "$t|$a"
         }
 
+        private fun areLikelyDuplicates(
+            aTitle: String,
+            aArtist: String,
+            aFlags: Set<String>,
+            aDurMs: Long,
+            bTitle: String,
+            bArtist: String,
+            bFlags: Set<String>,
+            bDurMs: Long,
+        ): Boolean {
+            // Never merge distinct musical versions (e.g. studio vs Live / Instrumental / Remix / Cover)
+            if (aFlags != bFlags) return false
+            val bothValidDur = aDurMs >= 20_000L && bDurMs >= 20_000L
+            val durDiffMs = if (bothValidDur) kotlin.math.abs(aDurMs - bDurMs) else Long.MAX_VALUE
+            val artistMatch = aArtist.isNotEmpty() && bArtist.isNotEmpty() &&
+                (aArtist == bArtist || aArtist.contains(bArtist) || bArtist.contains(aArtist))
+            val oneArtistUnknown = isUnknownArtist(aArtist) || isUnknownArtist(bArtist)
+
+            // Rule 1: Exact core title match with same artist (or missing artist + matching/unknown duration)
+            if (aTitle.isNotEmpty() && aTitle == bTitle) {
+                if (artistMatch) return true
+                if (oneArtistUnknown && (!bothValidDur || durDiffMs <= 3_500L)) return true
+            }
+            // Rule 2: Different filenames / slightly different titles with nearly identical duration
+            if (bothValidDur && durDiffMs <= 1_500L && (artistMatch || (oneArtistUnknown && aTitle.isNotEmpty() && bTitle.isNotEmpty()))) {
+                val minLen = minOf(aTitle.length, bTitle.length)
+                if (minLen >= 2 && (aTitle.contains(bTitle) || bTitle.contains(aTitle))) return true
+                if (minLen >= 3 && bigramDice(aTitle, bTitle) >= 0.65) return true
+                // Same artist + exact same duration within 500ms + shared prefix/char overlap (e.g., translated/renamed file)
+                if (artistMatch && durDiffMs <= 500L && aTitle.isNotEmpty() && bTitle.isNotEmpty()) {
+                    val dice = bigramDice(aTitle, bTitle)
+                    if (dice >= 0.35) return true
+                }
+            }
+            return false
+        }
+
         /**
-         * Returns redundant duplicate Song entries grouped by normalized (title, artist),
-         * always preserving the single best copy (preferring NETEASE_DOWNLOAD > LOCAL > WATCH_NETEASE, then longer duration).
+         * Returns redundant duplicate Song entries grouped by smart normalized title, artist,
+         * version tags and audio duration (Union-Find clustering), always preserving the single
+         * best copy (preferring NETEASE_DOWNLOAD > LOCAL > WATCH_NETEASE, tagged artist, longer duration).
          */
         fun findDuplicateSongs(songs: List<Song>): List<Song> {
-            val grouped = songs.groupBy(::duplicateKey)
+            val n = songs.size
+            if (n <= 1) return emptyList()
+
+            val coreTitles = Array(n) { normalizeCoreTitle(songs[it].title, songs[it].artist) }
+            val primaryArtists = Array(n) { normalizePrimaryArtist(songs[it].artist) }
+            val versionFlags = Array(n) { extractVersionFlags(songs[it].title) }
+            val durations = LongArray(n) { songs[it].durationMs }
+
+            val parent = IntArray(n) { it }
+            fun find(x: Int): Int {
+                var r = x
+                while (parent[r] != r) r = parent[r]
+                var cur = x
+                while (parent[cur] != r) {
+                    val next = parent[cur]
+                    parent[cur] = r
+                    cur = next
+                }
+                return r
+            }
+            fun union(x: Int, y: Int) {
+                val rx = find(x)
+                val ry = find(y)
+                if (rx != ry) parent[ry] = rx
+            }
+
+            // Fast pass: group by exact coreTitle first (O(n))
+            val byTitle = HashMap<String, MutableList<Int>>()
+            for (i in 0 until n) {
+                val ct = coreTitles[i]
+                if (ct.isNotEmpty()) byTitle.getOrPut(ct) { mutableListOf() }.add(i)
+            }
+            for (indices in byTitle.values) {
+                if (indices.size <= 1) continue
+                for (a in 0 until indices.size) {
+                    val i = indices[a]
+                    for (b in a + 1 until indices.size) {
+                        val j = indices[b]
+                        if (areLikelyDuplicates(
+                                coreTitles[i], primaryArtists[i], versionFlags[i], durations[i],
+                                coreTitles[j], primaryArtists[j], versionFlags[j], durations[j],
+                            )
+                        ) {
+                            union(i, j)
+                        }
+                    }
+                }
+            }
+
+            // Duration-bucket pass: catches same song with completely different filenames/titles (O(n log n))
+            val validDurIdx = (0 until n).filter { durations[it] >= 20_000L }.sortedBy { durations[it] }
+            for (p in validDurIdx.indices) {
+                val i = validDurIdx[p]
+                for (q in p + 1 until validDurIdx.size) {
+                    val j = validDurIdx[q]
+                    if (durations[j] - durations[i] > 1_500L) break
+                    if (find(i) == find(j)) continue
+                    if (areLikelyDuplicates(
+                            coreTitles[i], primaryArtists[i], versionFlags[i], durations[i],
+                            coreTitles[j], primaryArtists[j], versionFlags[j], durations[j],
+                        )
+                    ) {
+                        union(i, j)
+                    }
+                }
+            }
+
+            val clusters = HashMap<Int, MutableList<Song>>()
+            for (i in 0 until n) {
+                clusters.getOrPut(find(i)) { mutableListOf() }.add(songs[i])
+            }
             val duplicates = mutableListOf<Song>()
-            for ((key, list) in grouped) {
-                if (key == "|" || list.size <= 1) continue
+            for (list in clusters.values) {
+                if (list.size <= 1) continue
                 val sorted = list.sortedWith(
                     compareByDescending<Song> {
                         when (it.origin) {
@@ -511,7 +713,9 @@ class LocalMusicRepository(private val context: Context) {
                             SongOrigin.LOCAL -> 2
                             SongOrigin.WATCH_NETEASE -> 1
                         }
-                    }.thenByDescending { it.durationMs },
+                    }.thenByDescending { normalizePrimaryArtist(it.artist).isNotEmpty() }
+                        .thenByDescending { it.durationMs }
+                        .thenBy { it.title.length },
                 )
                 duplicates += sorted.drop(1)
             }

@@ -33,9 +33,13 @@ object LyricTimeline {
             """混音母带(?:处理|工程|工程师|师|室|棚|制作)?|母带混音(?:处理|工程|工程师|师|室|棚)?|缩混母带(?:处理|工程|工程师|师)?|录混母带|""" +
             """混音师|混音助理|混音室|混音棚|混音工程|混音工程师|分轨|分轨混音|分轨制作|分轨后期|贴唱|贴唱混音|贴唱后期|""" +
             """母带后期(?:处理|制作|工程|工程师|师|室|棚|录音室)?|母带工程|母带处理|母带师|母带助理|母带工程师|母带室|母带棚|录音师|录音助理|录音工程师|录音棚|录音室|录混|音频工程师|""" +
+            """歌词提供|词曲提供|音源提供|歌词来源|歌词贡献|歌词编辑|歌词校对|歌词制作|滚动歌词(?:制作)?|歌词翻译|翻译贡献|翻译|校对|打轴|时间轴|上传者?|提供|来源|""" +
+            """歌名|歌曲名|歌曲名称|曲名|歌曲|专辑|发行时间|发行日期|年代|语种|""" +
+            """歌曲家|歌唱家|音乐家|演奏家|词作家|曲作家|词曲作家|词曲作者|作词者|作曲者|编曲者|演唱者|演奏者|音乐人|""" +
             """声乐指导|声乐监制|主唱|原唱|原唱歌手|翻唱|独唱|合唱|合唱团|童声合唱|歌手|艺人|表演者|特别出演|友情出演|""" +
             """吉他|电吉他|木吉他|古典吉他|箱琴|贝斯|贝司|钢琴|电钢琴|键盘|鼓|鼓手|架子鼓|打击乐|弦乐|弦乐团|弦乐指挥|管弦|管弦乐团|大提琴|小提琴|中提琴|古筝|古琴|二胡|笛子|长笛|琵琶|箫|唢呐|口琴|萨克斯|萨克斯风|小号|圆号|民乐|配乐|伴奏|乐器|乐队|指挥|合成器|采样来源|原曲采样|""" +
             """前奏|间奏|尾奏|封面|封面设计|封面制作|曲绘|PV|MV|文案|视觉|视觉设计|设计|美工|海报|海报设计|题字|鸣谢|特别鸣谢|鸣谢单位|支持单位|指导单位|版权|版权方?|版权公司|代理公司|版权运营|版权所有|版权声明|词曲版权|词曲代理|词版权|曲版权|授权|商用授权|商业授权|词曲授权|商务合作|特别合作|战略合作|音乐合作|""" +
+            """Title|Song(?:\s+Title|\s+Name)?|Artist|Singer|Vocalist|Performer|Album|Release(?:\s+Date)?|Provided(?:\s+by)?|Lyrics?\s+Provided(?:\s+by)?|Source|Translator|Translated(?:\s+by)?|Romanized(?:\s+by)?|Timed(?:\s+by)?|Synced(?:\s+by)?|LRC(?:\s+by)?|Created(?:\s+by)?|""" +
             """O\.?P\.?|S\.?P\.?|A&R|Original\s+Publisher|Sub[- ]?Publisher|Publisher|Publishing|Distributor|Distribution|Label|Copyright|ISRC|""" +
             """(?:(?:Intro|Outro|Interlude|String|Vocal|Music|Co[- ]?|Dolby\s+Atmos|Spatial\s+Audio)\s+)?(?:Lyrics?|Lyricist|Composed|Composer|Arranged|Arrangement|Arranger|Produced|Producer|Executive\s+Producer|""" +
             """Vocals?|Backing\s+Vocals?|Chorus|Mixed|Mixing|Mix(?:ing)?\s*(?:&|and|/)\s*Master(?:ing|ed)?|Mix\s+Engineer|Mastered|Mastering|Mastering\s+Engineer|Recorded|Recording|Recording\s+Engineer|Sound\s+Engineer|Audio|Post[- ]?Production|Guitar|Acoustic\s+Guitar|Electric\s+Guitar|Bass|Piano|Keyboard(?:s)?|Drums|Drum\s+Programming|Synth(?:esizer)?|Strings?|Art\s+Direction|Cover\s+Design|Visual\s+Design)""" +
@@ -59,6 +63,7 @@ object LyricTimeline {
     private val roleSuffixCreditPattern = Regex(
         """^[【\[（(]?\s*[\u4e00-\u9fa5A-Za-z0-9/／&＆、·+\s]{0,14}(?:""" +
             """拍摄|摄影|修音|音编|调音|调校|对轨|经纪人?|企划|统筹|监制|出品人?|发行|宣发|宣传|推广|营销|""" +
+            """提供|来源|贡献|校对|打轴|时间轴|翻译|上传|歌曲家|歌唱家|音乐家|演奏家|词作家|曲作家|作者|演唱者|演奏者|歌名|曲名|专辑|""" +
             """设计|美工|视觉|文案|版权|授权|代理|鸣谢|录音|录唱|混音|缩混|混缩|母带|编曲|作曲|作词|填词|谱曲|""" +
             """制作人?|制作|编写|编排|演奏|录制|配唱|伴唱|和声|合声|和音|声乐|指导|助理|工程|工程师|""" +
             """工作室|录音棚|录音室|混音棚|混音室|母带棚|母带室|唱片|厂牌""" +
@@ -99,8 +104,32 @@ object LyricTimeline {
         RegexOption.IGNORE_CASE,
     )
 
+    private val lyricProviderSentencePattern = Regex(
+        """^(?:感谢.{1,20}提供(?:歌词|翻译|时间轴)?|歌词(?:由|来自).{1,24}(?:提供|整理|制作|翻译|校对)|本歌词(?:由|来自).{1,24}).*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val headerCleanRegex = Regex("""[\s\p{Punct}（）【】《》「」『』·•—–~～、，。！？：；“”‘’]+""")
+
+    private fun isTitleOrArtistHeaderLine(text: String, songTitle: String, songArtist: String): Boolean {
+        val normLine = SongInfoMatch.simplify(text).lowercase().replace(headerCleanRegex, "")
+        if (normLine.isEmpty()) return false
+        val normTitle = SongInfoMatch.simplify(songTitle).lowercase()
+            .replace(Regex("""[（(\[【][^）)\]】]{1,20}[）)\]】]"""), "")
+            .replace(headerCleanRegex, "")
+        val normArtist = SongInfoMatch.simplify(songArtist).lowercase()
+            .substringBefore('/').substringBefore('、').substringBefore('&')
+            .replace(headerCleanRegex, "")
+        if (normTitle.length >= 1 && normLine == normTitle) return true
+        if (normArtist.length >= 2 && normLine == normArtist) return true
+        if (normTitle.isNotEmpty() && normArtist.isNotEmpty()) {
+            if (normLine == "$normTitle$normArtist" || normLine == "$normArtist$normTitle") return true
+        }
+        return false
+    }
+
     private fun matchesCreditOrMeta(t: String): Boolean {
         if (leadingCreditPattern.matches(t)) return true
+        if (lyricProviderSentencePattern.matches(t)) return true
         if (spaceSeparatedCreditPattern.matches(t)) return true
         if (roleSuffixCreditPattern.matches(t)) return true
         if (atStudioCreditPattern.matches(t)) return true
@@ -323,16 +352,27 @@ object LyricTimeline {
      * Strips leading credit/metadata lines (作词/作曲/编曲/制作人/混音/OP/SP/JSON credit headers,
      * and 00:00 "Title - Artist" headers) while stopping immediately at the first real lyric line.
      */
-    fun stripLeadingMetadata(lines: List<LyricLine>): List<LyricLine> {
+    fun stripLeadingMetadata(
+        lines: List<LyricLine>,
+        songTitle: String = "",
+        songArtist: String = "",
+    ): List<LyricLine> {
         if (lines.isEmpty()) return lines
-        // 1. Strip leading credit / project-plan / copyright / "Title - Artist" metadata lines
+        // 1. Strip leading credit / provider / project-plan / copyright / song-title / "Title - Artist" headers
         var start = 0
         val maxHeadScan = minOf(lines.size - 1, 32)
         while (start < maxHeadScan) {
             val line = lines[start]
             val text = line.text.trim()
-            val isMeta = isMetadataOrCreditLine(text) ||
-                (start <= 2 && line.timeMs in 0L..12_000L && (text.contains(" - ") || text.contains(" — ") || text.contains(" – ")) && text.length <= 48)
+            val isLeadingTitleHeader = start <= 3 &&
+                (line.timeMs <= 15_000L || line.timeMs < 0L) &&
+                (songTitle.isNotBlank() || songArtist.isNotBlank()) &&
+                isTitleOrArtistHeaderLine(text, songTitle, songArtist)
+            val isLeadingDashHeader = start <= 3 &&
+                (line.timeMs in 0L..15_000L || line.timeMs < 0L) &&
+                (text.contains(" - ") || text.contains(" — ") || text.contains(" – ")) &&
+                text.length <= 48
+            val isMeta = isMetadataOrCreditLine(text) || isLeadingTitleHeader || isLeadingDashHeader
             if (isMeta) {
                 start++
             } else {
@@ -582,7 +622,7 @@ object LyricTimeline {
         }
     }
 
-    fun parse(result: LyricsResult, preferWordSynced: Boolean = true): List<LyricLine> {
+    fun parse(result: LyricsResult, preferWordSynced: Boolean = true, songTitle: String = "", songArtist: String = ""): List<LyricLine> {
         // Prioritize native AMLL TTML when present so duet, background vocal (x-bg),
         // exact endTimeMs, and romanization metadata are preserved losslessly.
         val ttmlLines = if (result.ttmlText.isNotBlank()) {
@@ -604,7 +644,7 @@ object LyricTimeline {
                     parseWords(result.wordSyncedText).map { it.copy(words = emptyList()) }
                 }
         }
-        val base = annotateDuetSpeakers(stripLeadingMetadata(rawBase))
+        val base = annotateDuetSpeakers(stripLeadingMetadata(rawBase, songTitle = songTitle, songArtist = songArtist))
         if (base.isEmpty()) return emptyList()
         val translations = parseTranslations(result.translatedText)
         val romanizations = parseTranslations(result.romanizationText)
