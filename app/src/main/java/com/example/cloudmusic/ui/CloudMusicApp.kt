@@ -2213,7 +2213,30 @@ fun CloudMusicApp(
                             onExit = { aodMinimalMode = false },
                         )
                     }
-                    if (showStartupDisclaimer) {
+                    if (showOnboarding && currentRoute == "home") {
+                        OnboardingGuideOverlay(
+                            isPhone = isPhone,
+                            includeDisclaimer = showStartupDisclaimer,
+                            currentHomePage = homePage,
+                            currentVolume = musicVolume.current.toFloat(),
+                            libraryNetEaseMode = libraryNetEaseMode,
+                            onNavigateHomePage = { page -> homePage = page },
+                            onDisclaimerConfirmed = { dontShowAgain ->
+                                if (dontShowAgain) {
+                                    hideStartupDisclaimer = true
+                                    preferences.edit().putBoolean("hide_startup_disclaimer", true).apply()
+                                }
+                                showStartupDisclaimer = false
+                            },
+                            onFinish = {
+                                showOnboarding = false
+                                if (!onboardingCompleted) {
+                                    onboardingCompleted = true
+                                    preferences.edit().putBoolean("onboarding_completed_v1", true).apply()
+                                }
+                            },
+                        )
+                    } else if (showStartupDisclaimer) {
                         StartupDisclaimerOverlay(
                             onConfirm = { dontShowAgain ->
                                 if (dontShowAgain) {
@@ -2221,20 +2244,6 @@ fun CloudMusicApp(
                                     preferences.edit().putBoolean("hide_startup_disclaimer", true).apply()
                                 }
                                 showStartupDisclaimer = false
-                            },
-                        )
-                    } else if (showOnboarding && currentRoute == "home") {
-                        OnboardingGuideOverlay(
-                            isPhone = isPhone,
-                            currentHomePage = homePage,
-                            libraryNetEaseMode = libraryNetEaseMode,
-                            onNavigateHomePage = { page -> homePage = page },
-                            onFinish = {
-                                showOnboarding = false
-                                if (!onboardingCompleted) {
-                                    onboardingCompleted = true
-                                    preferences.edit().putBoolean("onboarding_completed_v1", true).apply()
-                                }
                             },
                         )
                     }

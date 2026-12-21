@@ -31,8 +31,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,6 +72,7 @@ import com.cloudwrist.music.data.LyricsResult
 import com.cloudwrist.music.data.LyricsSource
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -126,10 +130,10 @@ internal class OnboardingTargetRegistry {
         if (rect.width > 1f && rect.height > 1f) {
             val prev = targets[id]
             if (prev == null ||
-                kotlin.math.abs(prev.left - rect.left) > 1f ||
-                kotlin.math.abs(prev.top - rect.top) > 1f ||
-                kotlin.math.abs(prev.width - rect.width) > 1f ||
-                kotlin.math.abs(prev.height - rect.height) > 1f
+                abs(prev.left - rect.left) > 1f ||
+                abs(prev.top - rect.top) > 1f ||
+                abs(prev.width - rect.width) > 1f ||
+                abs(prev.height - rect.height) > 1f
             ) {
                 targets[id] = rect
             }
@@ -154,6 +158,8 @@ internal enum class OnboardingInteractiveGoal {
     NONE,
     TOGGLE_SOURCE,
     SWITCH_TO_LYRICS,
+    WATCH_SWIPE_PAGE,
+    WATCH_ROTARY_VOLUME,
 }
 
 internal data class OnboardingStep(
@@ -220,42 +226,48 @@ private val PhoneOnboardingSteps = listOf(
     ),
 )
 
-private val WatchOnboardingSteps = listOf(
+/**
+ * Samsung One UI Watch & Apple Watch style native circular gesture tutorial steps.
+ * No bulky phone-style dialog cards — pure circular bezel visuals + real live gestures!
+ */
+private val WatchGestureSteps = listOf(
     OnboardingStep(
         targetPage = 1,
-        badge = "1/4 · 播放页",
-        title = "左右滑切页 · 表圈控音",
-        description = "左右滑动切换「资料库 / 播放 / 歌词」。滑动虚拟表圈或表冠可直接调音量，三星手表会呼出原生表缘弧形音量条。",
-        icon = Icons.Rounded.Watch,
-        alignBottom = true,
+        goal = OnboardingInteractiveGoal.WATCH_SWIPE_PAGE,
+        badge = "1/4",
+        title = "左右滑动切页",
+        description = "向左滑看歌词 · 向右滑看曲库",
+        actionHint = "试着左右滑一下屏幕",
+        praiseText = "很顺手 ✨",
+        icon = Icons.Rounded.Swipe,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        goal = OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME,
+        badge = "2/4",
+        title = "滑表圈调音量",
+        description = "沿表盘边缘滑动或转动表冠",
+        actionHint = "沿表盘边缘滑一下试试",
+        praiseText = "表圈控音已就绪 ✓",
+        icon = Icons.Rounded.VolumeUp,
     ),
     OnboardingStep(
         targetPage = 0,
         targetId = "source_toggle",
         goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
-        badge = "2/4 · 互动：切音源",
-        title = "点按上方切换曲库",
-        description = "高亮处是音源切换按钮，可在本地音乐与网易云之间一键切换。",
-        actionHint = "直接点一下上方高亮按钮",
-        praiseText = "太棒了！切换成功 🎉",
+        badge = "3/4",
+        title = "点上方切曲库",
+        description = "本地音乐 ↔ 网易云一键切换",
+        actionHint = "点一下上方高亮按钮",
+        praiseText = "切换成功 🎉",
         icon = Icons.Rounded.LibraryMusic,
-        alignBottom = true,
     ),
     OnboardingStep(
         targetPage = 2,
-        badge = "3/4 · 歌词演示",
-        title = "逐字歌词与长按调校",
-        description = "背景正在演示逐字扫光歌词。转动表圈浏览歌词，轻点跳转进度；长按可微调同步偏移并开关翻译与音译。",
+        badge = "4/4",
+        title = "逐字扫光歌词",
+        description = "轻点跳转 · 长按调校偏移",
         icon = Icons.Rounded.Lyrics,
-        alignBottom = true,
-    ),
-    OnboardingStep(
-        targetPage = 1,
-        badge = "4/4 · 准备就绪",
-        title = "省电息屏与手机同步",
-        description = "在「设备与同步」可开启 OLED 息屏盲操与手机同 Wi-Fi 自动同步。设置里随时可再次查看本教程。",
-        icon = Icons.Rounded.Sync,
-        alignBottom = true,
     ),
 )
 
@@ -284,13 +296,13 @@ private fun ConfettiBurstOverlay(
             Color(0xFFFFFFFF),
         )
         val rng = Random(burstKey * 9973 + 17)
-        List(34) {
+        List(30) {
             val angle = rng.nextDouble(-PI * 0.95, -PI * 0.05) + rng.nextDouble(-0.35, 0.35)
-            val speed = rng.nextFloat() * 440f + 220f
+            val speed = rng.nextFloat() * 420f + 200f
             ConfettiParticle(
                 vx = (cos(angle) * speed).toFloat(),
-                vy = (sin(angle) * speed - 120f).toFloat(),
-                size = rng.nextFloat() * 7f + 5f,
+                vy = (sin(angle) * speed - 110f).toFloat(),
+                size = rng.nextFloat() * 6.5f + 4.5f,
                 color = palette[it % palette.size],
                 spin = rng.nextFloat() * 420f - 210f,
                 isCircle = it % 3 == 0,
@@ -308,7 +320,7 @@ private fun ConfettiBurstOverlay(
                 if (startNs == 0L) startNs = frameNs
                 val t = (frameNs - startNs) / 1_000_000_000f
                 elapsedSec = t
-                if (t >= 1.15f) active = false
+                if (t >= 1.10f) active = false
             }
         }
     }
@@ -317,8 +329,8 @@ private fun ConfettiBurstOverlay(
         val cx = origin?.x ?: (size.width * 0.5f)
         val cy = origin?.y ?: (size.height * 0.45f)
         val t = elapsedSec
-        val alpha = (1f - ((t - 0.65f) / 0.50f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-        val gravity = 820f
+        val alpha = (1f - ((t - 0.62f) / 0.48f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val gravity = 800f
         for (p in particles) {
             val x = cx + p.vx * t
             val y = cy + p.vy * t + 0.5f * gravity * t * t
@@ -371,84 +383,446 @@ private fun SpotlightTouchGuard(
     val right = holeRect.right.coerceIn(left, totalWidthPx)
     val bottom = holeRect.bottom.coerceIn(top, totalHeightPx)
 
-    // 1. Top strip
     if (top > 0.5f) {
         Box(
             modifier = Modifier
                 .offset { IntOffset(0, 0) }
-                .size(
-                    width = with(density) { totalWidthPx.toDp() },
-                    height = with(density) { top.toDp() },
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = noOpClick,
-                ),
+                .size(with(density) { totalWidthPx.toDp() }, with(density) { top.toDp() })
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = noOpClick),
         )
     }
-    // 2. Bottom strip
     val bottomH = (totalHeightPx - bottom).coerceAtLeast(0f)
     if (bottomH > 0.5f) {
         Box(
             modifier = Modifier
                 .offset { IntOffset(0, bottom.roundToInt()) }
-                .size(
-                    width = with(density) { totalWidthPx.toDp() },
-                    height = with(density) { bottomH.toDp() },
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = noOpClick,
-                ),
+                .size(with(density) { totalWidthPx.toDp() }, with(density) { bottomH.toDp() })
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = noOpClick),
         )
     }
-    // 3. Left strip beside the hole
     val holeH = (bottom - top).coerceAtLeast(0f)
     if (left > 0.5f && holeH > 0.5f) {
         Box(
             modifier = Modifier
                 .offset { IntOffset(0, top.roundToInt()) }
-                .size(
-                    width = with(density) { left.toDp() },
-                    height = with(density) { holeH.toDp() },
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = noOpClick,
-                ),
+                .size(with(density) { left.toDp() }, with(density) { holeH.toDp() })
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = noOpClick),
         )
     }
-    // 4. Right strip beside the hole
     val rightW = (totalWidthPx - right).coerceAtLeast(0f)
     if (rightW > 0.5f && holeH > 0.5f) {
         Box(
             modifier = Modifier
                 .offset { IntOffset(right.roundToInt(), top.roundToInt()) }
-                .size(
-                    width = with(density) { rightW.toDp() },
-                    height = with(density) { holeH.toDp() },
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = noOpClick,
-                ),
+                .size(with(density) { rightW.toDp() }, with(density) { holeH.toDp() })
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = noOpClick),
         )
+    }
+}
+
+/**
+ * Samsung Galaxy Watch / Apple Watch style animated gesture coach visuals drawn directly on
+ * the circular watch face (zero touch interception, pure OLED-friendly visual guidance).
+ */
+@Composable
+private fun WatchGestureVisualCanvas(
+    goal: OnboardingInteractiveGoal,
+    accent: Color,
+    goalDone: Boolean,
+    reduced: Boolean,
+) {
+    val inf = rememberInfiniteTransition(label = "watch-gesture-vis")
+    val swipePhase by inf.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1_250, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "watch-swipe-phase",
+    )
+    val bezelSweep by inf.animateFloat(
+        initialValue = -48f,
+        targetValue = 48f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1_350, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "watch-bezel-sweep",
+    )
+    val ringFlash by animateFloatAsState(
+        targetValue = if (goalDone) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 220f),
+        label = "watch-ring-flash",
+    )
+
+    Canvas(Modifier.fillMaxSize()) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val rimRadius = size.minDimension * 0.5f - 5.dp.toPx()
+
+        // Completion Activity-Ring style radial rim glow
+        if (ringFlash > 0.02f) {
+            drawCircle(
+                color = accent.copy(alpha = 0.78f * ringFlash),
+                radius = rimRadius,
+                center = Offset(cx, cy),
+                style = Stroke(width = 4.dp.toPx()),
+            )
+        }
+
+        when (goal) {
+            OnboardingInteractiveGoal.WATCH_SWIPE_PAGE -> {
+                if (!goalDone) {
+                    val trackY = size.height * 0.44f
+                    val halfSpan = size.width * 0.24f
+                    val phase = if (reduced) 0f else swipePhase
+                    val dotX = cx + halfSpan * phase
+
+                    // Soft horizontal pill track
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.20f),
+                        start = Offset(cx - halfSpan, trackY),
+                        end = Offset(cx + halfSpan, trackY),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    // Glowing trailing arc behind moving fingertip dot
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(accent.copy(alpha = 0.15f), accent.copy(alpha = 0.92f)),
+                            startX = cx - halfSpan * 0.6f,
+                            endX = dotX,
+                        ),
+                        start = Offset(cx, trackY),
+                        end = Offset(dotX, trackY),
+                        strokeWidth = 4.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    // Fingertip halo + crisp dot
+                    drawCircle(
+                        color = accent.copy(alpha = 0.30f),
+                        radius = 14.dp.toPx(),
+                        center = Offset(dotX, trackY),
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 6.5.dp.toPx(),
+                        center = Offset(dotX, trackY),
+                    )
+                }
+            }
+            OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME -> {
+                if (!goalDone) {
+                    val arcInset = 6.dp.toPx()
+                    val arcTopLeft = Offset(arcInset, arcInset)
+                    val arcSize = Size(size.width - arcInset * 2f, size.height - arcInset * 2f)
+                    val centerAngle = if (reduced) 0f else bezelSweep
+
+                    // Subtle bezel track along right rim (Samsung One UI Watch Touch Bezel visual)
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.14f),
+                        startAngle = -68f,
+                        sweepAngle = 136f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    // Animated glowing curved bezel thumb sweeping along the rim
+                    drawArc(
+                        color = accent.copy(alpha = 0.95f),
+                        startAngle = centerAngle - 24f,
+                        sweepAngle = 48f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    // Glowing leading bead on the rim
+                    val rad = Math.toRadians(centerAngle.toDouble())
+                    val r = size.minDimension * 0.5f - arcInset
+                    val bx = cx + (cos(rad) * r).toFloat()
+                    val by = cy + (sin(rad) * r).toFloat()
+                    drawCircle(Color.White, radius = 4.5.dp.toPx(), center = Offset(bx, by))
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+/**
+ * Fused first-launch Disclaimer step rendered seamlessly inside [OnboardingGuideOverlay]
+ * (both Phone iOS-style welcome sheet and Watch full-bleed circular OLED welcome screen).
+ * Settings still keeps DisclaimerSettingsPage and "再次查看新手引导" completely independent.
+ */
+@Composable
+private fun FirstLaunchDisclaimerStep(
+    isPhone: Boolean,
+    accent: Color,
+    onAcceptAndStart: (dontShowAgain: Boolean) -> Unit,
+) {
+    var dontShowAgain by remember { mutableStateOf(true) }
+
+    if (isPhone) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 440.dp)
+                    .clip(RoundedCornerShape(30.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f),
+                            ),
+                        ),
+                    )
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), accent.copy(alpha = 0.35f))),
+                        RoundedCornerShape(30.dp),
+                    )
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_about_app_icon),
+                        contentDescription = "云腕音乐",
+                        modifier = Modifier.size(44.dp).clip(CircleShape),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Column {
+                        Text(
+                            text = "欢迎使用云腕音乐",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "开始前请阅读免责声明，同意后进入新手引导",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.66f),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 330.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    DisclaimerSections.forEach { sec ->
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = sec.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.95f),
+                            )
+                            Text(
+                                text = sec.body,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = Color.White.copy(alpha = 0.72f),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { dontShowAgain = !dontShowAgain }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (dontShowAgain) accent else Color.Transparent)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (dontShowAgain) accent else Color.White.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(6.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (dontShowAgain) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "以后启动不再显示免责声明",
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.86f),
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Button(
+                    onClick = { onAcceptAndStart(dontShowAgain) },
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Text(
+                        text = "我已知晓并开始引导",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    } else {
+        // Full-bleed circular OLED Wear OS welcome + disclaimer (no cramped rectangular dialog box!)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_about_app_icon),
+                    contentDescription = "云腕音乐",
+                    modifier = Modifier.size(34.dp).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+                Text(
+                    text = "欢迎使用云腕音乐",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "使用前请先阅读免责声明",
+                    fontSize = 10.5.sp,
+                    color = accent,
+                    textAlign = TextAlign.Center,
+                )
+                DisclaimerSections.forEach { sec ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = sec.title,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = sec.body,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            color = Color.White.copy(alpha = 0.74f),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable { dontShowAgain = !dontShowAgain }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (dontShowAgain) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (dontShowAgain) accent else Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "以后启动不再显示",
+                        fontSize = 10.5.sp,
+                        color = Color.White.copy(alpha = 0.88f),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accent)
+                        .clickable { onAcceptAndStart(dontShowAgain) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "同意并开始教程",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
     }
 }
 
 @Composable
 internal fun OnboardingGuideOverlay(
     isPhone: Boolean,
+    includeDisclaimer: Boolean,
     currentHomePage: Int,
+    currentVolume: Float,
     libraryNetEaseMode: Boolean,
     onNavigateHomePage: (Int) -> Unit,
+    onDisclaimerConfirmed: (dontShowAgain: Boolean) -> Unit,
     onFinish: () -> Unit,
 ) {
-    val steps = if (isPhone) PhoneOnboardingSteps else WatchOnboardingSteps
+    val steps = if (isPhone) PhoneOnboardingSteps else WatchGestureSteps
+    // Phase: if includeDisclaimer == true, start with fused Disclaimer screen, then smoothly morph into step 0!
+    var showingDisclaimer by remember { mutableStateOf(includeDisclaimer) }
     var stepIndex by remember { mutableIntStateOf(0) }
     var direction by remember { mutableIntStateOf(1) }
     var goalCompletedForStep by remember { mutableIntStateOf(-1) }
@@ -469,7 +843,6 @@ internal fun OnboardingGuideOverlay(
         entered = true
     }
 
-    // Activate target bounds recording only while onboarding is open
     DisposableEffect(registry) {
         registry?.active = true
         onDispose {
@@ -478,13 +851,15 @@ internal fun OnboardingGuideOverlay(
         }
     }
 
-    // Live-navigate the real HomePager behind the spotlight scrim
-    LaunchedEffect(stepIndex) {
-        onNavigateHomePage(currentStep.targetPage)
+    // Only drive HomePager navigation once past the Disclaimer welcome screen
+    LaunchedEffect(showingDisclaimer, stepIndex) {
+        if (!showingDisclaimer) {
+            onNavigateHomePage(currentStep.targetPage)
+        }
     }
 
     // Resolve live spotlight Rect for the current step
-    val rawSpotlight = currentStep.targetId?.let { registry?.targets?.get(it) }
+    val rawSpotlight = if (!showingDisclaimer) currentStep.targetId?.let { registry?.targets?.get(it) } else null
     val padPx = with(density) { (if (isPhone) 8.dp else 5.dp).toPx() }
     val spotlightRect = rawSpotlight?.let {
         Rect(
@@ -513,8 +888,10 @@ internal fun OnboardingGuideOverlay(
     )
     val scrimTargetAlpha = when {
         finishing || !entered -> 0f
-        spotlightRect != null -> 0.70f
-        currentStep.targetPage == 2 -> 0.36f // Keep demo lyrics vivid & unobstructed!
+        spotlightRect != null -> if (isPhone) 0.70f else 0.68f
+        !isPhone && (currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE ||
+            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME) -> 0.54f
+        currentStep.targetPage == 2 -> if (isPhone) 0.36f else 0.24f
         else -> 0.52f
     }
     val scrimAlpha by animateFloatAsState(
@@ -528,10 +905,25 @@ internal fun OnboardingGuideOverlay(
         label = "overlay-alpha",
     )
 
-    // Detect real hands-on completion of interactive tasks & smoothly auto-advance like iOS!
-    var baselineNetEase by remember(stepIndex) { mutableStateOf(libraryNetEaseMode) }
-    LaunchedEffect(libraryNetEaseMode, stepIndex) {
-        if (currentStep.goal == OnboardingInteractiveGoal.TOGGLE_SOURCE &&
+    // Real hands-on completion detectors (Phone & Watch) + seamless auto-advance!
+    var baselineNetEase by remember(showingDisclaimer, stepIndex) { mutableStateOf(libraryNetEaseMode) }
+    var baselineWatchPage by remember(showingDisclaimer, stepIndex) { mutableIntStateOf(currentStep.targetPage) }
+    var baselineVolume by remember(showingDisclaimer, stepIndex) { mutableFloatStateOf(currentVolume) }
+    var watchStepReady by remember(showingDisclaimer, stepIndex) { mutableStateOf(false) }
+
+    LaunchedEffect(showingDisclaimer, stepIndex) {
+        if (!showingDisclaimer) {
+            watchStepReady = false
+            delay(360L) // Let programmatic page jump settle before listening for user swipe
+            baselineWatchPage = currentHomePage
+            baselineVolume = currentVolume
+            watchStepReady = true
+        }
+    }
+
+    LaunchedEffect(libraryNetEaseMode, showingDisclaimer, stepIndex) {
+        if (!showingDisclaimer &&
+            currentStep.goal == OnboardingInteractiveGoal.TOGGLE_SOURCE &&
             !goalDone &&
             libraryNetEaseMode != baselineNetEase
         ) {
@@ -540,18 +932,16 @@ internal fun OnboardingGuideOverlay(
             confettiBurstKey++
             haptics.confirm()
             val completedIdx = stepIndex
-            delay(1_150L)
+            delay(1_100L)
             if (stepIndex == completedIdx && stepIndex < steps.lastIndex && !finishing) {
                 direction = 1
                 stepIndex++
             }
         }
     }
-    LaunchedEffect(currentHomePage, stepIndex) {
-        if (currentStep.goal == OnboardingInteractiveGoal.SWITCH_TO_LYRICS &&
-            !goalDone &&
-            currentHomePage == 2
-        ) {
+    LaunchedEffect(currentHomePage, showingDisclaimer, stepIndex, watchStepReady) {
+        if (showingDisclaimer || goalDone) return@LaunchedEffect
+        if (currentStep.goal == OnboardingInteractiveGoal.SWITCH_TO_LYRICS && currentHomePage == 2) {
             goalCompletedForStep = stepIndex
             confettiOrigin = spotlightRect?.center
             confettiBurstKey++
@@ -562,10 +952,42 @@ internal fun OnboardingGuideOverlay(
                 direction = 1
                 stepIndex++
             }
+        } else if (currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE &&
+            watchStepReady &&
+            currentHomePage != baselineWatchPage
+        ) {
+            goalCompletedForStep = stepIndex
+            confettiOrigin = null
+            confettiBurstKey++
+            haptics.confirm()
+            val completedIdx = stepIndex
+            delay(950L)
+            if (stepIndex == completedIdx && stepIndex < steps.lastIndex && !finishing) {
+                direction = 1
+                stepIndex++
+            }
+        }
+    }
+    LaunchedEffect(currentVolume, showingDisclaimer, stepIndex, watchStepReady) {
+        if (!showingDisclaimer &&
+            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME &&
+            watchStepReady &&
+            !goalDone &&
+            abs(currentVolume - baselineVolume) >= 0.01f
+        ) {
+            goalCompletedForStep = stepIndex
+            confettiOrigin = null
+            confettiBurstKey++
+            haptics.confirm()
+            val completedIdx = stepIndex
+            delay(950L)
+            if (stepIndex == completedIdx && stepIndex < steps.lastIndex && !finishing) {
+                direction = 1
+                stepIndex++
+            }
         }
     }
 
-    // Subtle breathing glow on the spotlight ring
     val pulseAlpha = if (!reduced && spotlightRect != null) {
         rememberInfiniteTransition(label = "spotlight-pulse").animateFloat(
             initialValue = 0.50f,
@@ -594,13 +1016,15 @@ internal fun OnboardingGuideOverlay(
 
     LaunchedEffect(finishing) {
         if (finishing) {
-            delay(460L)
+            delay(440L)
             onFinish()
         }
     }
 
     BackHandler {
-        if (stepIndex > 0) {
+        if (showingDisclaimer) {
+            // Disclaimer must be acknowledged before entering app
+        } else if (stepIndex > 0) {
             haptics.tap()
             direction = -1
             stepIndex--
@@ -618,450 +1042,477 @@ internal fun OnboardingGuideOverlay(
         val totalW = with(density) { maxWidth.toPx() }
         val totalH = with(density) { maxHeight.toPx() }
 
-        // 1. Purely visual offscreen Canvas scrim with silky morphing spotlight cutout + glow ring
-        //    (Zero pointerInput on this Canvas so it never interferes with hit-testing!)
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
-        ) {
-            drawRect(Color.Black.copy(alpha = scrimAlpha))
-            if (holeVis > 0.02f && animRight - animLeft > 2f && animBottom - animTop > 2f) {
-                val w = animRight - animLeft
-                val h = animBottom - animTop
-                val radius = (h * 0.46f).coerceIn(18.dp.toPx(), 28.dp.toPx())
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = holeVis),
-                    topLeft = Offset(animLeft, animTop),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(radius, radius),
-                    blendMode = BlendMode.DstOut,
-                )
-                // Soft outer halo
-                drawRoundRect(
-                    color = accent.copy(alpha = pulseAlpha * holeVis * 0.32f),
-                    topLeft = Offset(animLeft - 3.dp.toPx(), animTop - 3.dp.toPx()),
-                    size = Size(w + 6.dp.toPx(), h + 6.dp.toPx()),
-                    cornerRadius = CornerRadius(radius + 3.dp.toPx(), radius + 3.dp.toPx()),
-                    style = Stroke(width = (if (isPhone) 5.dp else 3.5.dp).toPx()),
-                )
-                // Crisp inner accent hairline
-                drawRoundRect(
-                    color = accent.copy(alpha = pulseAlpha * holeVis),
-                    topLeft = Offset(animLeft, animTop),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(radius, radius),
-                    style = Stroke(width = (if (isPhone) 2.2.dp else 1.8.dp).toPx()),
-                )
-            }
-        }
-
-        // 2. 4-Region Touch Guard leaving an ACTUAL empty hole over spotlightRect so taps hit the real button!
-        SpotlightTouchGuard(
-            holeRect = spotlightRect,
-            totalWidthPx = totalW,
-            totalHeightPx = totalH,
-        )
-
-        if (isPhone) {
-            // Top bar: app icon + progress + skip (placed inside status bar safe area, never blocking spotlight)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_about_app_icon),
-                        contentDescription = "云腕音乐",
-                        modifier = Modifier.size(20.dp).clip(CircleShape),
-                        contentScale = ContentScale.Crop,
-                    )
-                    Text(
-                        "云腕音乐 · 新手引导 (${stepIndex + 1}/${steps.size})",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
+        AnimatedContent(
+            targetState = showingDisclaimer,
+            transitionSpec = {
+                if (reduced) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    (fadeIn(tween(300, easing = FastOutSlowInEasing)) + scaleIn(tween(300), initialScale = 0.96f)) togetherWith
+                        (fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 1.03f))
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                        .clickable {
-                            haptics.tap()
-                            finishing = true
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text("跳过", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f))
-                }
-            }
-
-            // iOS-style floating glass coachmark card (morphs smoothly with spring)
-            val cardAlign = if (currentStep.alignBottom) Alignment.BottomCenter else Alignment.TopCenter
-            val cardPad = if (currentStep.alignBottom) {
-                PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)
+            },
+            label = "disclaimer-to-tour",
+        ) { inDisclaimer ->
+            if (inDisclaimer) {
+                FirstLaunchDisclaimerStep(
+                    isPhone = isPhone,
+                    accent = accent,
+                    onAcceptAndStart = { dontShowAgain ->
+                        haptics.confirm()
+                        onDisclaimerConfirmed(dontShowAgain)
+                        showingDisclaimer = false
+                    },
+                )
             } else {
-                PaddingValues(start = 20.dp, end = 20.dp, top = 62.dp)
-            }
-            Box(
-                modifier = Modifier
-                    .align(cardAlign)
-                    .then(if (currentStep.alignBottom) Modifier.navigationBarsPadding() else Modifier.statusBarsPadding())
-                    .padding(cardPad)
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .clip(RoundedCornerShape(30.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f),
-                            ),
-                        ),
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.24f),
-                                accent.copy(alpha = 0.36f),
-                            ),
-                        ),
-                        shape = RoundedCornerShape(30.dp),
-                    )
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = 0.84f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                    )
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AnimatedContent(
-                        targetState = stepIndex,
-                        transitionSpec = {
-                            if (reduced) {
-                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                            } else {
-                                (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 320f)) { direction * it / 6 } +
-                                    fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                                    scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.97f)) togetherWith
-                                    (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -direction * it / 6 } +
-                                        fadeOut(tween(160)) +
-                                        scaleOut(tween(160), targetScale = 0.97f))
-                            }
-                        },
-                        label = "phone-onboarding-step",
-                    ) { idx ->
-                        val s = steps[idx.coerceIn(0, steps.lastIndex)]
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(accent.copy(alpha = 0.20f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(s.icon, null, Modifier.size(20.dp), tint = accent)
-                                }
-                                Column {
-                                    Text(
-                                        s.badge,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = accent,
-                                    )
-                                    Text(
-                                        s.title,
-                                        fontSize = 17.5.sp,
-                                        lineHeight = 22.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                }
-                            }
-                            Text(
-                                s.description,
-                                fontSize = 13.5.sp,
-                                lineHeight = 20.sp,
-                                color = Color.White.copy(alpha = 0.90f),
+                Box(Modifier.fillMaxSize()) {
+                    // 1. Purely visual offscreen Canvas scrim with morphing spotlight hole (zero touch interception)
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
+                    ) {
+                        if (!isPhone && currentStep.targetPage == 2) {
+                            // Keep Watch lyrics unobstructed at top, soft dark gradient only at bottom for caption/pill
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black.copy(alpha = 0.14f),
+                                        0.48f to Color.Black.copy(alpha = 0.18f),
+                                        0.74f to Color.Black.copy(alpha = 0.72f),
+                                        1.0f to Color.Black.copy(alpha = 0.90f),
+                                    ),
+                                ),
                             )
-                            AnimatedVisibility(
-                                visible = goalDone && s.praiseText.isNotBlank(),
-                                enter = expandVertically(spring(dampingRatio = 0.8f, stiffness = 340f)) +
-                                    fadeIn(tween(220)) +
-                                    scaleIn(tween(240), initialScale = 0.94f),
-                                exit = shrinkVertically() + fadeOut(tween(140)),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(accent.copy(alpha = 0.22f))
-                                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(18.dp), tint = accent)
-                                    Text(
-                                        s.praiseText,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 17.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                    )
-                                }
-                            }
-                            AnimatedVisibility(
-                                visible = !goalDone && !s.actionHint.isNullOrBlank(),
-                                enter = fadeIn(tween(200)),
-                                exit = shrinkVertically() + fadeOut(tween(150)),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Color.White.copy(alpha = 0.08f))
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    Icon(Icons.Rounded.TouchApp, null, Modifier.size(16.dp), tint = accent)
-                                    Text(
-                                        s.actionHint.orEmpty(),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = accent,
-                                    )
-                                }
-                            }
+                        } else {
+                            drawRect(Color.Black.copy(alpha = scrimAlpha))
+                        }
+                        if (holeVis > 0.02f && animRight - animLeft > 2f && animBottom - animTop > 2f) {
+                            val w = animRight - animLeft
+                            val h = animBottom - animTop
+                            val radius = (h * 0.46f).coerceIn(18.dp.toPx(), 28.dp.toPx())
+                            drawRoundRect(
+                                color = Color.Black.copy(alpha = holeVis),
+                                topLeft = Offset(animLeft, animTop),
+                                size = Size(w, h),
+                                cornerRadius = CornerRadius(radius, radius),
+                                blendMode = BlendMode.DstOut,
+                            )
+                            drawRoundRect(
+                                color = accent.copy(alpha = pulseAlpha * holeVis * 0.32f),
+                                topLeft = Offset(animLeft - 3.dp.toPx(), animTop - 3.dp.toPx()),
+                                size = Size(w + 6.dp.toPx(), h + 6.dp.toPx()),
+                                cornerRadius = CornerRadius(radius + 3.dp.toPx(), radius + 3.dp.toPx()),
+                                style = Stroke(width = (if (isPhone) 5.dp else 3.5.dp).toPx()),
+                            )
+                            drawRoundRect(
+                                color = accent.copy(alpha = pulseAlpha * holeVis),
+                                topLeft = Offset(animLeft, animTop),
+                                size = Size(w, h),
+                                cornerRadius = CornerRadius(radius, radius),
+                                style = Stroke(width = (if (isPhone) 2.2.dp else 1.8.dp).toPx()),
+                            )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            steps.indices.forEach { i ->
-                                val active = i == stepIndex
-                                val pillWidth by animateDpAsState(
-                                    targetValue = if (active) 22.dp else 6.dp,
-                                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
-                                    label = "dot-w-$i",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .height(6.dp)
-                                        .width(pillWidth)
-                                        .clip(CircleShape)
-                                        .background(if (active) accent else Color.White.copy(alpha = 0.26f)),
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (stepIndex > 0) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        haptics.tap()
-                                        direction = -1
-                                        stepIndex--
-                                    },
-                                    modifier = Modifier.height(40.dp),
-                                    shape = RoundedCornerShape(999.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                ) {
-                                    Text("上一步", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            Button(
-                                onClick = { goNextOrFinish() },
-                                modifier = Modifier.height(40.dp),
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = accent,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            ) {
-                                Text(
-                                    when {
-                                        stepIndex == steps.lastIndex -> "开始使用"
-                                        goalDone -> "继续下一步"
-                                        else -> "下一步"
-                                    },
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
+                    // 2. Touch guard:
+                    //    - On Watch swipe/rotary gesture steps, LEAVE SCREEN OPEN so real swipe & bezel volume work natively!
+                    //    - On spotlight steps (Phone & Watch), use 4-region cutout guard so ONLY the spotlight hole is natively clickable!
+                    val isWatchLiveGesture = !isPhone && (
+                        currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE ||
+                            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME
+                        )
+                    if (!isWatchLiveGesture) {
+                        SpotlightTouchGuard(
+                            holeRect = spotlightRect,
+                            totalWidthPx = totalW,
+                            totalHeightPx = totalH,
+                        )
                     }
-                }
-            }
-        } else {
-            // Wear OS round-screen coach-mark card positioned below the spotlight so spotlight is 100% exposed!
-            val alignWatchBottom = spotlightRect != null || currentStep.targetPage == 2
-            Box(
-                modifier = Modifier
-                    .align(if (alignWatchBottom) Alignment.BottomCenter else Alignment.Center)
-                    .padding(horizontal = 14.dp, vertical = if (alignWatchBottom) 10.dp else 12.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f))
-                    .border(1.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(22.dp))
-                    .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 320f))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    AnimatedContent(
-                        targetState = stepIndex,
-                        transitionSpec = {
-                            if (reduced) {
-                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                            } else {
-                                (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 320f)) { direction * it / 5 } +
-                                    fadeIn(tween(220))) togetherWith
-                                    (slideOutHorizontally(tween(160)) { -direction * it / 5 } + fadeOut(tween(150)))
-                            }
-                        },
-                        label = "watch-onboarding-step",
-                    ) { idx ->
-                        val s = steps[idx.coerceIn(0, steps.lastIndex)]
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+
+                    if (isPhone) {
+                        // Phone Top bar
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                                .fillMaxWidth()
+                                .widthIn(max = 520.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(s.icon, null, Modifier.size(13.dp), tint = accent)
-                                Text(
-                                    s.badge,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent,
-                                    maxLines = 1,
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_about_app_icon),
+                                    contentDescription = "云腕音乐",
+                                    modifier = Modifier.size(20.dp).clip(CircleShape),
+                                    contentScale = ContentScale.Crop,
                                 )
-                            }
-                            Text(
-                                s.title,
-                                fontSize = 12.5.sp,
-                                lineHeight = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (goalDone && s.praiseText.isNotBlank()) {
                                 Text(
-                                    s.praiseText,
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
+                                    "云腕音乐 · 新手引导 (${stepIndex + 1}/${steps.size})",
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = accent,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                )
-                            } else {
-                                Text(
-                                    s.description,
-                                    fontSize = 10.sp,
-                                    lineHeight = 13.5.sp,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = if (alignWatchBottom) 3 else 4,
-                                    overflow = TextOverflow.Ellipsis,
+                                    color = Color.White,
                                 )
                             }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(0.85f)
-                                .height(29.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.12f))
-                                .clickable {
-                                    haptics.tap()
-                                    if (stepIndex > 0) {
-                                        direction = -1
-                                        stepIndex--
-                                    } else {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptics.tap()
                                         finishing = true
                                     }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (stepIndex > 0) "上一步" else "跳过",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.86f),
-                                maxLines = 1,
-                            )
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("跳过", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f))
+                            }
+                        }
+
+                        // Phone iOS-style floating glass coachmark card
+                        val cardAlign = if (currentStep.alignBottom) Alignment.BottomCenter else Alignment.TopCenter
+                        val cardPad = if (currentStep.alignBottom) {
+                            PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)
+                        } else {
+                            PaddingValues(start = 20.dp, end = 20.dp, top = 62.dp)
                         }
                         Box(
                             modifier = Modifier
-                                .weight(1.15f)
-                                .height(29.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(accent)
-                                .clickable { goNextOrFinish() },
-                            contentAlignment = Alignment.Center,
+                                .align(cardAlign)
+                                .then(if (currentStep.alignBottom) Modifier.navigationBarsPadding() else Modifier.statusBarsPadding())
+                                .padding(cardPad)
+                                .fillMaxWidth()
+                                .widthIn(max = 520.dp)
+                                .clip(RoundedCornerShape(30.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f),
+                                        ),
+                                    ),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.24f),
+                                            accent.copy(alpha = 0.36f),
+                                        ),
+                                    ),
+                                    shape = RoundedCornerShape(30.dp),
+                                )
+                                .animateContentSize(
+                                    animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                                )
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
                         ) {
-                            Text(
-                                when {
-                                    stepIndex == steps.lastIndex -> "开始听歌"
-                                    goalDone -> "继续"
-                                    else -> "下一步"
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AnimatedContent(
+                                    targetState = stepIndex,
+                                    transitionSpec = {
+                                        if (reduced) {
+                                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                        } else {
+                                            (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 320f)) { direction * it / 6 } +
+                                                fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                                scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.97f)) togetherWith
+                                                (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -direction * it / 6 } +
+                                                    fadeOut(tween(160)) +
+                                                    scaleOut(tween(160), targetScale = 0.97f))
+                                        }
+                                    },
+                                    label = "phone-onboarding-step",
+                                ) { idx ->
+                                    val s = steps[idx.coerceIn(0, steps.lastIndex)]
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent.copy(alpha = 0.20f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(s.icon, null, Modifier.size(20.dp), tint = accent)
+                                            }
+                                            Column {
+                                                Text(s.badge, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                                                Text(s.title, fontSize = 17.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                        }
+                                        Text(s.description, fontSize = 13.5.sp, lineHeight = 20.sp, color = Color.White.copy(alpha = 0.90f))
+                                        AnimatedVisibility(
+                                            visible = goalDone && s.praiseText.isNotBlank(),
+                                            enter = expandVertically(spring(dampingRatio = 0.8f, stiffness = 340f)) +
+                                                fadeIn(tween(220)) +
+                                                scaleIn(tween(240), initialScale = 0.94f),
+                                            exit = shrinkVertically() + fadeOut(tween(140)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(accent.copy(alpha = 0.22f))
+                                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.CheckCircle, null, Modifier.size(18.dp), tint = accent)
+                                                Text(s.praiseText, fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                            }
+                                        }
+                                        AnimatedVisibility(
+                                            visible = !goalDone && !s.actionHint.isNullOrBlank(),
+                                            enter = fadeIn(tween(200)),
+                                            exit = shrinkVertically() + fadeOut(tween(150)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(Color.White.copy(alpha = 0.08f))
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.TouchApp, null, Modifier.size(16.dp), tint = accent)
+                                                Text(s.actionHint.orEmpty(), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        steps.indices.forEach { i ->
+                                            val active = i == stepIndex
+                                            val pillWidth by animateDpAsState(
+                                                targetValue = if (active) 22.dp else 6.dp,
+                                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+                                                label = "dot-w-$i",
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(6.dp)
+                                                    .width(pillWidth)
+                                                    .clip(CircleShape)
+                                                    .background(if (active) accent else Color.White.copy(alpha = 0.26f)),
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (stepIndex > 0) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    haptics.tap()
+                                                    direction = -1
+                                                    stepIndex--
+                                                },
+                                                modifier = Modifier.height(40.dp),
+                                                shape = RoundedCornerShape(999.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                            ) {
+                                                Text("上一步", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        Button(
+                                            onClick = { goNextOrFinish() },
+                                            modifier = Modifier.height(40.dp),
+                                            shape = RoundedCornerShape(999.dp),
+                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = accent,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            ),
+                                        ) {
+                                            Text(
+                                                when {
+                                                    stepIndex == steps.lastIndex -> "开始使用"
+                                                    goalDone -> "继续下一步"
+                                                    else -> "下一步"
+                                                },
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // =========================================================================
+                        // WEAR OS NATIVE CIRCULAR GESTURE TUTORIAL (One UI Watch / Apple Watch style)
+                        // Zero bulky dialog boxes — full-bleed circular bezel visuals + live gestures!
+                        // =========================================================================
+                        WatchGestureVisualCanvas(
+                            goal = currentStep.goal,
+                            accent = accent,
+                            goalDone = goalDone,
+                            reduced = reduced,
+                        )
+
+                        // Minimal top progress dots (hidden when top spotlight occupies top rim)
+                        if (spotlightRect == null) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                steps.indices.forEach { i ->
+                                    val active = i == stepIndex
+                                    val dotW by animateDpAsState(
+                                        targetValue = if (active) 14.dp else 5.dp,
+                                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+                                        label = "wdot-$i",
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .height(4.dp)
+                                            .width(dotW)
+                                            .clip(CircleShape)
+                                            .background(if (active) accent else Color.White.copy(alpha = 0.28f)),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Clean floating circular-safe typography + minimal bottom pill (NO boxed card!)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 20.dp,
+                                    end = 20.dp,
+                                    bottom = 14.dp,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AnimatedContent(
+                                targetState = Triple(stepIndex, goalDone, currentStep.title),
+                                transitionSpec = {
+                                    if (reduced) {
+                                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                    } else {
+                                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                            scaleIn(tween(240), initialScale = 0.94f)) togetherWith
+                                            fadeOut(tween(150))
+                                    }
                                 },
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                            )
+                                label = "watch-native-caption",
+                            ) { (idx, done, _) ->
+                                val s = steps[idx.coerceIn(0, steps.lastIndex)]
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    if (done && s.praiseText.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(accent.copy(alpha = 0.26f))
+                                                .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.CheckCircle, null, Modifier.size(14.dp), tint = accent)
+                                            Text(
+                                                s.praiseText,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            s.title,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            s.actionHint ?: s.description,
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp,
+                                            color = if (s.actionHint != null) accent else Color.White.copy(alpha = 0.80f),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Slim circular-bottom action row
+                            Row(
+                                modifier = Modifier.padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .clickable {
+                                            haptics.tap()
+                                            finishing = true
+                                        }
+                                        .padding(horizontal = 13.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("跳过", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.86f))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(accent)
+                                        .clickable { goNextOrFinish() }
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (stepIndex == steps.lastIndex) "开始听歌" else "下一步",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                }
+                            }
                         }
                     }
+
+                    // 3. Celebration particle confetti burst on top of everything
+                    ConfettiBurstOverlay(burstKey = confettiBurstKey, origin = confettiOrigin)
                 }
             }
         }
-
-        // 3. Celebration particle confetti burst on top of everything
-        ConfettiBurstOverlay(burstKey = confettiBurstKey, origin = confettiOrigin)
     }
 }

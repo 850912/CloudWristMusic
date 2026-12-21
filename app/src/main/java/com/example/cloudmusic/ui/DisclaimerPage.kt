@@ -43,12 +43,12 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.transformedHeight
 
-private data class DisclaimerSection(
+internal data class DisclaimerSection(
     val title: String,
     val body: String,
 )
 
-private val DisclaimerSections = listOf(
+internal val DisclaimerSections = listOf(
     DisclaimerSection(
         title = "1. 非商业与个人学习用途",
         body = "「云腕音乐」为个人技术学习、交流与自用项目，完全免费，不含商业盈利行为。请勿将本应用用于任何商业用途。",
