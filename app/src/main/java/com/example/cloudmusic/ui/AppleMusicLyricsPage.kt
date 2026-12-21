@@ -2171,11 +2171,12 @@ private fun AppleLyricText(
                             var maxR = -Float.MAX_VALUE
                             val soloList = if (isLong) ArrayList<SoloCharLayout>(chars.size) else emptyList()
                             for (c in chars) {
+                                if (line.text[c].isWhitespace()) continue
                                 val box = measured.getBoundingBox(c)
                                 if (box.right <= box.left + 0.5f) continue
                                 if (box.left < minL) minL = box.left
                                 if (box.right > maxR) maxR = box.right
-                                if (isLong && !line.text[c].isWhitespace()) {
+                                if (isLong) {
                                     val chLayout = runCatching {
                                         textMeasurer.measure(text = line.text[c].toString(), style = baseStyle, maxLines = 1)
                                     }.getOrNull()
@@ -2327,11 +2328,14 @@ private fun AppleLyricText(
                                 val lastSpan = spans.last()
                                 if (position <= firstSpan.startMs) continue
 
+                                val backwardFeather = featherPx * 0.56f
                                 var inInterSpanGap = false
                                 var gapPrevRightPx = track.lineLeftPx
                                 var gapNextLeftPx = Float.POSITIVE_INFINITY
                                 var activeSpanAfterGapIdx = -1
-                                var prevCompletedRightBeforeActive = track.lineLeftPx
+                                // Monotonic floor across the entire visual line: once any span before a space or pause
+                                // has finished, its glyphs smoothly finish lighting and can NEVER dim back down again!
+                                var completedBeforeGapFloorPx = track.lineLeftPx
 
                                 val sweepX: Float = when {
                                     position >= lastSpan.endMs -> track.lineRightPx + featherPx
@@ -2342,10 +2346,19 @@ private fun AppleLyricText(
                                             if (position >= s.endMs) {
                                                 if (s.rightPx > maxX) maxX = s.rightPx
                                                 val next = spans.getOrNull(idx + 1)
-                                                if (next != null && position < next.startMs) {
-                                                    inInterSpanGap = true
-                                                    gapPrevRightPx = maxOf(gapPrevRightPx, s.rightPx)
-                                                    gapNextLeftPx = minOf(gapNextLeftPx, next.leftPx)
+                                                if (next != null) {
+                                                    val hasSpaceOrPauseAfter = (next.leftPx > s.rightPx + 2f) || (next.startMs > s.endMs + 25L)
+                                                    if (hasSpaceOrPauseAfter) {
+                                                        val sinceEndMs = (position - s.endMs).coerceAtLeast(0L)
+                                                        val settleFrac = (sinceEndMs / 90f).coerceIn(0f, 1f)
+                                                        val settledFloor = (s.rightPx - backwardFeather) + backwardFeather * settleFrac
+                                                        completedBeforeGapFloorPx = maxOf(completedBeforeGapFloorPx, settledFloor)
+                                                    }
+                                                    if (position < next.startMs) {
+                                                        inInterSpanGap = true
+                                                        gapPrevRightPx = maxOf(gapPrevRightPx, s.rightPx)
+                                                        gapNextLeftPx = minOf(gapNextLeftPx, next.leftPx)
+                                                    }
                                                 }
                                             } else if (position > s.startMs) {
                                                 val raw = ((position - s.startMs).toFloat() / (s.endMs - s.startMs).coerceAtLeast(1L)).coerceIn(0f, 1f)
@@ -2354,10 +2367,9 @@ private fun AppleLyricText(
                                                 val prev = spans.getOrNull(idx - 1)
                                                 if (prev != null && (s.startMs > prev.endMs + 25L || s.leftPx > prev.rightPx + 2f)) {
                                                     activeSpanAfterGapIdx = idx
-                                                    prevCompletedRightBeforeActive = maxOf(prevCompletedRightBeforeActive, prev.rightPx)
                                                 }
                                                 val next = spans.getOrNull(idx + 1)
-                                                if (next != null && next.startMs > s.endMs + 25L && position < next.startMs) {
+                                                if (next != null && (next.startMs > s.endMs + 25L || next.leftPx > s.rightPx + 2f) && position < next.startMs) {
                                                     gapNextLeftPx = minOf(gapNextLeftPx, next.leftPx)
                                                 }
                                             }
@@ -2370,34 +2382,28 @@ private fun AppleLyricText(
                                 val rampDur = (rampSpan.endMs - rampSpan.startMs).coerceAtLeast(1L)
                                 val rampWindow = minOf(120L, rampDur).toFloat()
                                 val entryRamp = ((position - rampSpan.startMs).toFloat() / rampWindow).coerceIn(0f, 1f)
-                                val forwardFeather = if (inInterSpanGap) 0f else featherPx * 0.48f * entryRamp
-                                val backwardFeather = featherPx * 0.56f
+                                val forwardFeather = featherPx * 0.48f * (if (inInterSpanGap) 1f else entryRamp)
 
-                                val rawGradStart = if (inInterSpanGap) {
-                                    // Keep completed pre-space word 100% solid bright without trailing dim fade
-                                    gapPrevRightPx
-                                } else {
-                                    val baseStart = sweepX - backwardFeather
-                                    if (activeSpanAfterGapIdx >= 0) {
-                                        // Never let the post-space word's backward feather momentarily dim the finished pre-space word
-                                        maxOf(baseStart, prevCompletedRightBeforeActive)
-                                    } else {
-                                        baseStart
-                                    }
-                                }
-                                val rawGradEnd = if (inInterSpanGap) {
-                                    gapPrevRightPx + 0.5f
-                                } else {
-                                    sweepX + forwardFeather
-                                }
                                 // Never let forward feather spill across a space into the next unstarted word
                                 val maxAllowedRight = if (gapNextLeftPx.isFinite()) {
                                     minOf(track.lineRightPx + 4f, gapNextLeftPx - 0.5f)
                                 } else {
                                     track.lineRightPx + 4f
                                 }
+                                val rawGradStart = if (inInterSpanGap) {
+                                    // Smoothly glide from (prev.rightPx - backwardFeather) to prev.rightPx without snapping or dimming
+                                    maxOf(gapPrevRightPx - backwardFeather, completedBeforeGapFloorPx)
+                                } else {
+                                    maxOf(sweepX - backwardFeather, completedBeforeGapFloorPx)
+                                }
+                                val rawGradEnd = if (inInterSpanGap) {
+                                    // Keep gradEnd stable inside the empty space gap so the pre-space edge never darkens
+                                    maxOf(gapPrevRightPx + forwardFeather, rawGradStart + 0.5f)
+                                } else {
+                                    maxOf(sweepX + forwardFeather, rawGradStart + 0.5f)
+                                }
                                 val gradStart = rawGradStart.coerceAtMost(maxAllowedRight)
-                                val gradEnd = rawGradEnd.coerceAtMost(maxAllowedRight)
+                                val gradEnd = rawGradEnd.coerceAtMost(maxAllowedRight).coerceAtLeast(gradStart + 0.5f)
                                 val clipLeft = track.lineLeftPx - 2f
                                 if (gradEnd <= clipLeft) continue
                                 val effectiveRight = gradEnd

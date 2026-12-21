@@ -211,6 +211,25 @@ private val FirstInstallHighlights = listOf(
     ),
 )
 
+private data class VersionChangelogEntry(
+    val version: String,
+    val summary: String,
+)
+
+private val ChangelogFromBeta9 = listOf(
+    VersionChangelogEntry("beta74", "修复逐字歌词经过空格时已点亮文字闪烁变暗问题；更新页新增 beta9 以来详细更新日志。"),
+    VersionChangelogEntry("beta73", "重构无界连续 AGSL 极光引导背景与自然文案；双端 6 步用户控速教程；演示歌词驻留末句；新增版本更新自动导览。"),
+    VersionChangelogEntry("beta70 ~ beta72", "四幕式 iOS / One UI 引导流程、首次免责声明融合、四区镂空透传与手表原生圆形手势教程。"),
+    VersionChangelogEntry("beta68 ~ beta69", "修复网易云红心与听歌时长偶发消失问题，统一收藏/统计单例；修复音效参数类型异常闪退。"),
+    VersionChangelogEntry("beta63 ~ beta67", "空载封面显示云腕音乐图标并取壁纸/表盘莫奈色；手表端零重组 AGSL 背景与 0ms 切歌性能重构。"),
+    VersionChangelogEntry("beta59 ~ beta62", "五款 AMLL 弹簧歌词滚动动效、0.05 秒精度逐曲偏移、三星手表原生表冠调音、十段 DSP 均衡器与 Sing 伴唱。"),
+    VersionChangelogEntry("beta51 ~ beta58", "集成杜比全景声解码与 Neumann KU100 双耳空间声场、网易云 NCBL v3 听歌上报、纯 Canvas 间奏呼吸点。"),
+    VersionChangelogEntry("beta35 ~ beta50", "全网搜歌杜比音质解析、单曲音质无缝切换、手机端专属液态玻璃底栏、离线曲库推送与增量下载。"),
+    VersionChangelogEntry("beta25 ~ beta34", "动态歌词海报与评论卡片、听歌统计 2K 分享图、歌词字体字重与音译显示、网易云歌单搜索与相似推荐。"),
+    VersionChangelogEntry("beta17 ~ beta24", "手机手表局域网无线互联与自动同步、三星/vivo/华为/索尼耳机控制、AOD 息屏极简模式与手表评论互动。"),
+    VersionChangelogEntry("beta9 ~ beta16", "奠定手机与 Wear OS 双端统一架构，完成本地与网易云播放、逐字歌词引擎及莫奈动态取色。"),
+)
+
 private val VersionUpdateHighlights = listOf(
     FeatureHighlight(
         icon = Icons.Rounded.Lyrics,
@@ -1214,6 +1233,75 @@ private fun OobeShowcaseAct(
                             }
                         }
                     }
+
+                    if (mode == OnboardingMode.VERSION_UPDATE) {
+                        var expandChangelog by remember { mutableStateOf(false) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+                                .animateContentSize(spring(dampingRatio = 0.86f, stiffness = 300f))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expandChangelog = !expandChangelog },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.History, null, Modifier.size(18.dp), tint = accent)
+                                    Text(
+                                        text = "具体更新日志（beta9 → 最新版）",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (expandChangelog) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            val visibleLogs = if (expandChangelog) ChangelogFromBeta9 else ChangelogFromBeta9.take(3)
+                            visibleLogs.forEach { entry ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = entry.version,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent,
+                                    )
+                                    Text(
+                                        text = entry.summary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.5.sp,
+                                        color = Color.White.copy(alpha = 0.76f),
+                                    )
+                                }
+                            }
+                            if (!expandChangelog) {
+                                Text(
+                                    text = "展开查看全部 ${ChangelogFromBeta9.size} 段版本日志",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = accent,
+                                    modifier = Modifier
+                                        .clickable { expandChangelog = true }
+                                        .padding(top = 2.dp),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Column(
@@ -1244,8 +1332,48 @@ private fun OobeShowcaseAct(
                 }
             }
         } else {
-            // Native Wear OS Circular Single-Highlight Carousel
+            // Native Wear OS Circular Single-Highlight Carousel (+ optional scrollable changelog sheet for updates)
             var featIdx by remember { mutableIntStateOf(0) }
+            var showWatchChangelog by remember { mutableStateOf(false) }
+            if (showWatchChangelog && mode == OnboardingMode.VERSION_UPDATE) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("更新日志", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("beta9 → 最新版", fontSize = 10.5.sp, color = accent)
+                    ChangelogFromBeta9.forEach { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.09f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(entry.version, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = accent)
+                            Text(entry.summary, fontSize = 10.sp, lineHeight = 13.5.sp, color = Color.White.copy(alpha = 0.80f))
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White)
+                            .clickable { showWatchChangelog = false }
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("返回", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0E1118))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                return@Box
+            }
             val currentFeat = highlights[featIdx.coerceIn(0, highlights.lastIndex)]
             Column(
                 modifier = Modifier
@@ -1320,11 +1448,21 @@ private fun OobeShowcaseAct(
                             .height(30.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color.White.copy(alpha = 0.16f))
-                            .clickable { onSkipToFinale() }
+                            .clickable {
+                                if (mode == OnboardingMode.VERSION_UPDATE) {
+                                    showWatchChangelog = true
+                                } else {
+                                    onSkipToFinale()
+                                }
+                            }
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("跳过", fontSize = 11.sp, color = Color.White.copy(alpha = 0.88f))
+                        Text(
+                            if (mode == OnboardingMode.VERSION_UPDATE) "日志" else "跳过",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.88f),
+                        )
                     }
                     Box(
                         modifier = Modifier

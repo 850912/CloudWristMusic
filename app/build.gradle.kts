@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudwrist.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 198
-        versionName = "1.1.0.0-beta73"
+        versionCode = 199
+        versionName = "1.1.0.0-beta74"
         testInstrumentationRunner = "com.cloudwrist.music.LyricsVerification"
     }
 
