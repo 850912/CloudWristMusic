@@ -542,8 +542,22 @@ fun CloudMusicApp(
     var songLyricOffsetNonce by remember { mutableIntStateOf(0) }
     var hideStartupDisclaimer by remember { mutableStateOf(preferences.getBoolean("hide_startup_disclaimer", false)) }
     var showStartupDisclaimer by remember { mutableStateOf(!hideStartupDisclaimer) }
+    val appVersionInfo = remember(context) {
+        runCatching {
+            val pi = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+            (pi.versionName.orEmpty().ifBlank { "1.1.0.0" }) to code
+        }.getOrDefault("1.1.0.0" to 0L)
+    }
+    val appVersionName = appVersionInfo.first
+    val appVersionCode = appVersionInfo.second
     var onboardingCompleted by remember { mutableStateOf(preferences.getBoolean("onboarding_completed_v1", false)) }
-    var showOnboarding by remember { mutableStateOf(!onboardingCompleted) }
+    var lastSeenVersionCode by remember { mutableLongStateOf(preferences.getLong("last_seen_version_code", 0L)) }
+    val needsVersionUpdateGuide = onboardingCompleted && appVersionCode > 0L && lastSeenVersionCode < appVersionCode
+    var onboardingMode by remember {
+        mutableStateOf(if (!onboardingCompleted) OnboardingMode.FIRST_INSTALL else OnboardingMode.VERSION_UPDATE)
+    }
+    var showOnboarding by remember { mutableStateOf(!onboardingCompleted || needsVersionUpdateGuide) }
     val localTrackUri = remember(local.mediaId, activeSong?.contentUri) {
         activeSong?.contentUri ?: local.mediaId?.toLongOrNull()?.takeIf { it > 0L }?.let {
             android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it).toString()
@@ -966,11 +980,17 @@ fun CloudMusicApp(
                             LaunchedEffect(showDemoOnboardingLyrics) {
                                 if (!showDemoOnboardingLyrics) return@LaunchedEffect
                                 var startNs = 0L
-                                while (true) {
+                                var finished = false
+                                while (!finished) {
                                     withFrameNanos { frameNs ->
                                         if (startNs == 0L) startNs = frameNs
                                         val elapsedMs = (frameNs - startNs) / 1_000_000L
-                                        onboardingDemoPosState.longValue = elapsedMs % ONBOARDING_DEMO_DURATION_MS
+                                        if (elapsedMs >= ONBOARDING_DEMO_HOLD_MS) {
+                                            onboardingDemoPosState.longValue = ONBOARDING_DEMO_HOLD_MS
+                                            finished = true
+                                        } else {
+                                            onboardingDemoPosState.longValue = elapsedMs
+                                        }
                                     }
                                 }
                             }
@@ -1527,6 +1547,12 @@ fun CloudMusicApp(
                                 openAbout = { navController.navigate("about") },
                                 openOnboarding = {
                                     navController.popBackStack("home", inclusive = false)
+                                    onboardingMode = OnboardingMode.FIRST_INSTALL
+                                    showOnboarding = true
+                                },
+                                openUpdateGuide = {
+                                    navController.popBackStack("home", inclusive = false)
+                                    onboardingMode = OnboardingMode.VERSION_UPDATE
                                     showOnboarding = true
                                 },
                                 resetDefaults = {
@@ -2216,11 +2242,14 @@ fun CloudMusicApp(
                     if (showOnboarding && currentRoute == "home") {
                         OnboardingGuideOverlay(
                             isPhone = isPhone,
-                            includeDisclaimer = showStartupDisclaimer,
+                            mode = onboardingMode,
+                            appVersion = appVersionName,
+                            includeDisclaimer = showStartupDisclaimer && onboardingMode == OnboardingMode.FIRST_INSTALL,
                             currentHomePage = homePage,
                             currentVolume = musicVolume.current.toFloat(),
                             libraryNetEaseMode = libraryNetEaseMode,
                             onNavigateHomePage = { page -> homePage = page },
+                            onEnsureLocalLibrary = { libraryNetEaseMode = false },
                             onDisclaimerConfirmed = { dontShowAgain ->
                                 if (dontShowAgain) {
                                     hideStartupDisclaimer = true
@@ -2230,10 +2259,16 @@ fun CloudMusicApp(
                             },
                             onFinish = {
                                 showOnboarding = false
+                                val editor = preferences.edit()
                                 if (!onboardingCompleted) {
                                     onboardingCompleted = true
-                                    preferences.edit().putBoolean("onboarding_completed_v1", true).apply()
+                                    editor.putBoolean("onboarding_completed_v1", true)
                                 }
+                                if (appVersionCode > 0L && lastSeenVersionCode < appVersionCode) {
+                                    lastSeenVersionCode = appVersionCode
+                                    editor.putLong("last_seen_version_code", appVersionCode)
+                                }
+                                editor.apply()
                             },
                         )
                     } else if (showStartupDisclaimer) {
@@ -2910,7 +2945,7 @@ private fun WatchPlayerBottomPills(
         }
         FilledIconButton(
             onClick = openOptions,
-            modifier = Modifier.weight(1f).height(46.dp).graphicsLayer {
+            modifier = Modifier.weight(1f).height(46.dp).onboardingTarget("player_options").graphicsLayer {
                 val vp = volAnim.value
                 val op = optAnim.value
                 transformOrigin = TransformOrigin(1f, 0.5f)
@@ -3327,7 +3362,7 @@ private fun PhonePlayerPage(
                 }
                 FilledTonalButton(
                     onClick = openOptions,
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).height(46.dp).onboardingTarget("player_options"),
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
@@ -4748,6 +4783,7 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
+                                .onboardingTarget("library_settings")
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
                                 .clickable(role = Role.Button, onClick = openSettings),
@@ -4768,7 +4804,7 @@ private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?
             }
             item {
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 2.dp).onboardingTarget("library_quick_actions"),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     LibraryActionPill(

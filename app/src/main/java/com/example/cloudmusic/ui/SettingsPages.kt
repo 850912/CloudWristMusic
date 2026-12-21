@@ -241,6 +241,7 @@ internal fun SettingsRootPage(
     openDisclaimer: () -> Unit,
     openAbout: () -> Unit,
     openOnboarding: () -> Unit = {},
+    openUpdateGuide: () -> Unit = {},
     resetDefaults: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -291,8 +292,18 @@ internal fun SettingsRootPage(
             MenuRow(
                 icon = Icons.Rounded.AutoAwesome,
                 title = "再次查看新手引导",
-                subtitle = "搭配真实页面重温操作教程",
+                subtitle = "搭配真实页面重温完整教程",
                 click = openOnboarding,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
+            MenuRow(
+                icon = Icons.Rounded.NewReleases,
+                title = "查看本版更新指南",
+                subtitle = "了解当前版本新变化与实用导览",
+                click = openUpdateGuide,
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )

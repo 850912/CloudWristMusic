@@ -1,18 +1,16 @@
 package com.cloudwrist.music.ui
 
+import android.graphics.RuntimeShader
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -22,7 +20,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -51,10 +52,13 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -80,34 +84,34 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Live word-synced demo lyrics shown on the Lyrics page during onboarding when no song is playing,
- * so the user immediately sees the real AMLL spring scroll & word-by-word glowing sweep.
+ * Live word-synced demo lyrics shown on the Lyrics page during onboarding when no song is playing.
+ * Plays once smoothly and settles permanently on the final line "欢迎来到云腕音乐的世界".
  */
 internal val OnboardingDemoLyrics: LyricsResult by lazy {
     val lrc = """
-        [00:00.40]微风拂过指尖与表盘
-        [00:04.00]光影流转随旋律轻轻呼吸
-        [00:08.00]每一句逐字扫光都在发光
-        [00:12.00]轻点任意歌词即可丝滑跳转
-        [00:16.00]长按可调同步偏移与弹簧动效
+        [00:00.40]轻风拂过指尖与腕间
+        [00:04.00]光影随旋律静静流淌
+        [00:08.00]每一个字都在此刻发光
+        [00:12.00]轻点歌词，即刻前往那一瞬
+        [00:16.00]长按屏幕，微调你的节奏
         [00:20.00]欢迎来到云腕音乐的世界
     """.trimIndent()
 
     val yrc = """
-        [400,3400](400,420,0)微(820,420,0)风(1240,380,0)拂(1620,380,0)过(2000,450,0)指(2450,450,0)尖(2900,320,0)与(3220,320,0)表(3540,260,0)盘
-        [4000,3800](4000,400,0)光(4400,400,0)影(4800,380,0)流(5180,380,0)转(5560,360,0)随(5920,420,0)旋(6340,420,0)律(6760,320,0)轻(7080,320,0)轻(7400,200,0)呼(7600,200,0)吸
-        [8000,3800](8000,360,0)每(8360,360,0)一(8720,380,0)句(9100,420,0)逐(9520,420,0)字(9940,420,0)扫(10360,420,0)光(10780,320,0)都(11100,320,0)在(11420,190,0)发(11610,190,0)光
-        [12000,3800](12000,380,0)轻(12380,380,0)点(12760,360,0)任(13120,360,0)意(13480,400,0)歌(13880,400,0)词(14280,340,0)即(14620,340,0)可(14960,420,0)丝(15380,220,0)滑(15600,200,0)跳(15800,200,0)转
-        [16000,3800](16000,360,0)长(16360,360,0)按(16720,340,0)可(17060,340,0)调(17400,380,0)同(17780,380,0)步(18160,360,0)偏(18520,360,0)移(18880,300,0)与(19180,300,0)弹(19480,180,0)簧(19660,170,0)动(19830,170,0)效
+        [400,3400](400,420,0)轻(820,420,0)风(1240,380,0)拂(1620,380,0)过(2000,450,0)指(2450,450,0)尖(2900,320,0)与(3220,320,0)腕(3540,260,0)间
+        [4000,3800](4000,420,0)光(4420,420,0)影(4840,400,0)随(5240,420,0)旋(5660,420,0)律(6080,380,0)静(6460,380,0)静(6840,360,0)流(7200,320,0)淌
+        [8000,3800](8000,380,0)每(8380,380,0)一(8760,380,0)个(9140,400,0)字(9540,380,0)都(9920,380,0)在(10300,380,0)此(10680,380,0)刻(11060,340,0)发(11400,340,0)光
+        [12000,3800](12000,360,0)轻(12360,360,0)点(12720,360,0)歌(13080,360,0)词(13440,260,0)，(13700,360,0)即(14060,360,0)刻(14420,360,0)前(14780,340,0)往(15120,240,0)那(15360,220,0)一(15580,220,0)瞬
+        [16000,3800](16000,360,0)长(16360,360,0)按(16720,360,0)屏(17080,360,0)幕(17440,260,0)，(17700,360,0)微(18060,360,0)调(18420,360,0)你(18780,340,0)的(19120,340,0)节(19460,320,0)奏
         [20000,3600](20000,380,0)欢(20380,380,0)迎(20760,360,0)来(21120,360,0)到(21480,420,0)云(21900,420,0)腕(22320,380,0)音(22700,380,0)乐(23080,260,0)的(23340,130,0)世(23470,130,0)界
     """.trimIndent()
 
     val trans = """
-        [00:00.40]A gentle breeze brushes across your fingertips and watch dial
-        [00:04.00]Fluid light breathes softly with every melody
-        [00:08.00]Every word glows with smooth syllable-by-syllable sweep
-        [00:12.00]Tap any line to seek seamlessly to that moment
-        [00:16.00]Long-press to fine-tune offset and AMLL spring physics
+        [00:00.40]A gentle breeze across your fingertips and wrist
+        [00:04.00]Fluid light flows softly with every melody
+        [00:08.00]Every single word illuminates this moment
+        [00:12.00]Tap any line to jump right to that beat
+        [00:16.00]Long-press to fine-tune offset and motion
         [00:20.00]Welcome to CloudWrist Music
     """.trimIndent()
 
@@ -121,6 +125,12 @@ internal val OnboardingDemoLyrics: LyricsResult by lazy {
 }
 
 internal const val ONBOARDING_DEMO_DURATION_MS = 24_000L
+internal const val ONBOARDING_DEMO_HOLD_MS = 23_750L
+
+internal enum class OnboardingMode {
+    FIRST_INSTALL,
+    VERSION_UPDATE,
+}
 
 internal class OnboardingTargetRegistry {
     var active by mutableStateOf(false)
@@ -170,34 +180,79 @@ private data class FeatureHighlight(
     val watchSubtitle: String,
 )
 
-private val AppHighlights = listOf(
+private val FirstInstallHighlights = listOf(
     FeatureHighlight(
         icon = Icons.Rounded.Lyrics,
         tint = Color(0xFF7EA8FF),
-        title = "AMLL 逐字物理歌词",
-        subtitle = "5 款弹簧滚动动效、0.05s 精度逐曲偏移、双语翻译与音译显示。",
-        watchSubtitle = "逐字扫光 · 长按调校偏移",
+        title = "逐字歌词",
+        subtitle = "字随声动，轻点跳转进度，长按随心微调。",
+        watchSubtitle = "字随声动 · 轻点跳转",
     ),
     FeatureHighlight(
         icon = Icons.Rounded.AutoAwesome,
         tint = Color(0xFFC77DFF),
-        title = "莫奈流光与液态玻璃",
-        subtitle = "空载自动同步壁纸/表盘主题色，播放实时提取专辑封面动态流光。",
-        watchSubtitle = "壁纸/封面莫奈流光背景",
+        title = "动态光影",
+        subtitle = "取色自封面与壁纸，每首歌都有专属氛围。",
+        watchSubtitle = "随封面与壁纸流转光影",
     ),
     FeatureHighlight(
         icon = Icons.Rounded.GraphicEq,
         tint = Color(0xFF4DE0B2),
-        title = "10 段 DSP 音效与耳机控制",
-        subtitle = "内置 AutoEQ 预设、Sing 人声消音伴唱与三星/vivo/华为/索尼耳机控制。",
-        watchSubtitle = "10 段均衡器与耳机直控",
+        title = "随心调音",
+        subtitle = "均衡器、空间声场与耳机降噪，一处掌控。",
+        watchSubtitle = "均衡器与耳机快捷直控",
     ),
     FeatureHighlight(
         icon = Icons.Rounded.Sync,
         tint = Color(0xFFFFB74D),
-        title = "手机 ↔ 手表无线互联",
-        subtitle = "同 Wi-Fi 自动同步听歌统计、红心收藏与离线曲库，支持一键接力播放。",
-        watchSubtitle = "同 Wi-Fi 同步曲库与统计",
+        title = "双端默契",
+        subtitle = "本地与网易云互通，手机手表自动同步。",
+        watchSubtitle = "手机与手表无缝同步",
+    ),
+)
+
+private val VersionUpdateHighlights = listOf(
+    FeatureHighlight(
+        icon = Icons.Rounded.Lyrics,
+        tint = Color(0xFF7EA8FF),
+        title = "逐字歌词与动态海报",
+        subtitle = "五款流畅滚动动效、0.05 秒精细偏移、双语翻译音译，支持生成动态歌词海报。",
+        watchSubtitle = "五款动效 · 偏移微调与海报",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.GraphicEq,
+        tint = Color(0xFF4DE0B2),
+        title = "全景声与随心调音",
+        subtitle = "支持杜比全景声与双耳空间声场、十段均衡器、人声伴唱与音质无缝切换。",
+        watchSubtitle = "全景声 · 十段均衡器与伴唱",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.Headphones,
+        tint = Color(0xFFC77DFF),
+        title = "耳机直控与表冠手感",
+        subtitle = "内置三星、vivo、华为、索尼耳机快捷控制，手表端适配原生表冠丝滑调音。",
+        watchSubtitle = "耳机降噪直控 · 原生表冠调音",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.AutoAwesome,
+        tint = Color(0xFF64D2FF),
+        title = "流光界面与液态玻璃",
+        subtitle = "空载取色自壁纸与表盘，播放随封面流转极光，搭配手机端液态玻璃底栏。",
+        watchSubtitle = "壁纸与封面动态极光背景",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.Sync,
+        tint = Color(0xFFFFB74D),
+        title = "双端互联与离线互传",
+        subtitle = "手机手表自动同步歌单、统计、红心与音效，支持一键接力播放与离线推歌。",
+        watchSubtitle = "双端自动同步与离线曲库互传",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.CloudDone,
+        tint = Color(0xFFFF6B8B),
+        title = "网易云深度联动",
+        subtitle = "私人漫游、心动模式、歌单管理与评论互动全面打通，红心与记录稳固留存。",
+        watchSubtitle = "私人漫游 · 红心与记录稳固同步",
     ),
 )
 
@@ -213,7 +268,7 @@ internal data class OnboardingStep(
     val targetPage: Int,
     val targetId: String? = null,
     val goal: OnboardingInteractiveGoal = OnboardingInteractiveGoal.NONE,
-    val badge: String,
+    val ensureLocalLibrary: Boolean = false,
     val title: String,
     val description: String,
     val actionHint: String? = null,
@@ -222,143 +277,335 @@ internal data class OnboardingStep(
     val alignBottom: Boolean = true,
 )
 
-private val PhoneTutorialSteps = listOf(
+private val PhoneFirstInstallSteps = listOf(
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "library_quick_actions",
+        ensureLocalLibrary = true,
+        title = "收藏、搜歌与统计",
+        description = "聚合收藏管理红心，全网搜歌与听歌记录都在这里。",
+        icon = Icons.Rounded.Bookmarks,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "library_settings",
+        ensureLocalLibrary = true,
+        title = "双端互联与外观",
+        description = "进入设置可开启手机手表同步，自定义主题与动效。",
+        icon = Icons.Rounded.Settings,
+        alignBottom = true,
+    ),
     OnboardingStep(
         targetPage = 0,
         targetId = "source_toggle",
         goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
-        badge = "实操 1/3 · 曲库切换",
-        title = "一键切换本地与网易云",
-        description = "上方高亮区域是音源切换栏，点按即可在本地曲库与网易云歌单间无缝切换。",
-        actionHint = "直接点击上方高亮的切换栏试试",
-        praiseText = "太棒了！曲库切换成功 🎉",
+        title = "切换本地与网易云",
+        description = "轻点切换音源，登录后同步歌单、私人雷达与红心。",
+        actionHint = "点一下上方切换栏试试",
+        praiseText = "切换成功，看清后点「下一步」",
         icon = Icons.Rounded.LibraryMusic,
         alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetId = "player_options",
+        title = "全能播放选项",
+        description = "均衡器音效、耳机降噪、歌词海报、队列与定时关闭都藏在这里。",
+        icon = Icons.Rounded.Tune,
+        alignBottom = false,
     ),
     OnboardingStep(
         targetPage = 1,
         targetId = "phone_dock",
         goal = OnboardingInteractiveGoal.SWITCH_TO_LYRICS,
-        badge = "实操 2/3 · 液态玻璃底栏",
-        title = "点击底栏进入歌词页",
-        description = "下方高亮的是液态玻璃底部导航栏，集成了资料库、播放页与歌词页三个高频入口。",
-        actionHint = "点击下方底栏最右侧的「歌词」",
-        praiseText = "干得漂亮！丝滑切换到了歌词页 ✨",
+        title = "液态玻璃底栏",
+        description = "资料库、播放器与歌词页一键直达。",
+        actionHint = "点右下角「歌词」看看效果",
+        praiseText = "已进入歌词页，点「下一步」看玩法",
         icon = Icons.Rounded.TouchApp,
         alignBottom = false,
     ),
     OnboardingStep(
         targetPage = 2,
-        badge = "实操 3/3 · 逐字歌词演示",
-        title = "轻点跳转 · 长按调校",
-        description = "上方正在实时演示逐字扫光与 AMLL 弹簧滚动。轻点任意句即可跳转播放进度；长按歌词可拖动偏移（-5.0s ~ +5.0s）并切换动效。",
+        title = "逐字歌词与微调",
+        description = "轻点任意一句跳转进度，长按屏幕可调校偏移、翻译与弹簧动效。",
         icon = Icons.Rounded.Lyrics,
         alignBottom = true,
     ),
 )
 
-private val WatchTutorialSteps = listOf(
+private val WatchFirstInstallSteps = listOf(
     OnboardingStep(
         targetPage = 1,
         goal = OnboardingInteractiveGoal.WATCH_SWIPE_PAGE,
-        badge = "1/4",
-        title = "左右滑动切页",
+        title = "左右滑切页",
         description = "向左看歌词 · 向右看曲库",
         actionHint = "左右滑一下屏幕试试",
-        praiseText = "很顺手 ✨",
+        praiseText = "很顺手，点下一步",
         icon = Icons.Rounded.Swipe,
     ),
     OnboardingStep(
         targetPage = 1,
         goal = OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME,
-        badge = "2/4",
-        title = "沿表圈调音量",
-        description = "滑动表盘边缘或转动表冠",
+        title = "表圈调音量",
+        description = "转表冠或滑表盘边缘",
         actionHint = "滑一下表盘边缘试试",
-        praiseText = "表圈控音已就绪 ✓",
+        praiseText = "控音就绪，点下一步",
         icon = Icons.AutoMirrored.Rounded.VolumeUp,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetId = "player_options",
+        title = "播放选项箱",
+        description = "均衡器、耳机与定时关闭",
+        icon = Icons.Rounded.Tune,
     ),
     OnboardingStep(
         targetPage = 0,
         targetId = "source_toggle",
         goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
-        badge = "3/4",
-        title = "点上方切曲库",
-        description = "本地音乐 ↔ 网易云一键切换",
-        actionHint = "点一下上方高亮按钮",
-        praiseText = "切换成功 🎉",
+        title = "切换音乐源",
+        description = "本地与网易云一键切换",
+        actionHint = "点一下上方按钮试试",
+        praiseText = "切换成功，点下一步",
         icon = Icons.Rounded.LibraryMusic,
     ),
     OnboardingStep(
+        targetPage = 0,
+        title = "更多实用入口",
+        description = "下滑可搜歌、看统计与互联",
+        icon = Icons.Rounded.Explore,
+    ),
+    OnboardingStep(
         targetPage = 2,
-        badge = "4/4",
-        title = "逐字扫光歌词",
-        description = "轻点跳转 · 长按调校偏移",
+        title = "逐字歌词页",
+        description = "轻点跳转 · 长按调偏移",
+        icon = Icons.Rounded.Lyrics,
+    ),
+)
+
+private val PhoneUpdateSteps = listOf(
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "source_toggle",
+        goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
+        title = "网易云深度联动",
+        description = "切到网易云，体验私人漫游、心动模式、歌单管理与持久红心同步。",
+        actionHint = "点一下上方切换栏试试",
+        praiseText = "切换成功，看清后点「下一步」",
+        icon = Icons.Rounded.CloudDone,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "library_quick_actions",
+        ensureLocalLibrary = true,
+        title = "收藏、搜歌与统计卡片",
+        description = "跨端聚合收藏、全网高音质搜歌，以及可生成分享图的听歌统计都在这里。",
+        icon = Icons.Rounded.BarChart,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "library_settings",
+        ensureLocalLibrary = true,
+        title = "双端同步与离线推歌",
+        description = "进设置可开启手机手表无线互联、离线传歌，以及莫奈光影与字体外观。",
+        icon = Icons.Rounded.Sync,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetId = "player_options",
+        title = "全景声、耳机与歌词海报",
+        description = "点开「选项」，十段均衡器、空间声场、耳机降噪与动态歌词海报一处直达。",
+        icon = Icons.Rounded.Tune,
+        alignBottom = false,
+    ),
+    OnboardingStep(
+        targetPage = 2,
+        title = "五款歌词动效与微调",
+        description = "轻点任意句跳转进度，长按屏幕即可切换滚动动效、翻译与 0.05 秒偏移。",
+        icon = Icons.Rounded.Lyrics,
+        alignBottom = true,
+    ),
+)
+
+private val WatchUpdateSteps = listOf(
+    OnboardingStep(
+        targetPage = 1,
+        goal = OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME,
+        title = "原生表冠控音",
+        description = "转表冠或滑表盘边缘丝滑调音",
+        actionHint = "滑一下表盘边缘试试",
+        praiseText = "控音就绪，点下一步",
+        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetId = "player_options",
+        title = "音效、耳机与海报",
+        description = "均衡器、耳机降噪与歌词海报",
+        icon = Icons.Rounded.Tune,
+    ),
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "source_toggle",
+        goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
+        title = "网易云深度联动",
+        description = "私人漫游、红心与记录稳固同步",
+        actionHint = "点一下上方切到网易云",
+        praiseText = "切换成功，点下一步",
+        icon = Icons.Rounded.CloudDone,
+    ),
+    OnboardingStep(
+        targetPage = 0,
+        title = "双端同步与曲库",
+        description = "下滑可搜歌、看统计与无线同步",
+        icon = Icons.Rounded.Sync,
+    ),
+    OnboardingStep(
+        targetPage = 2,
+        title = "五款逐字歌词动效",
+        description = "轻点跳转 · 长按调偏移与动效",
         icon = Icons.Rounded.Lyrics,
     ),
 )
 
 // =================================================================================================
-// SHARED VISUALS: Aurora Background, Confetti Burst, 4-Region Touch Guard, Watch Gesture Canvas
+// ZERO-SEAM CONTINUOUS AGSL FLUID AURORA BACKDROP (Never wraps, never reverses, never snaps)
 // =================================================================================================
 
-@Composable
-private fun OobeAuroraBackdrop(
-    accent: Color,
-    reduced: Boolean,
-    dimAlpha: Float = 0.90f,
-) {
-    val inf = rememberInfiniteTransition(label = "oobe-aurora")
-    val orbit by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(11_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "oobe-orbit",
-    )
-    val breath by inf.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4_200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "oobe-breath",
-    )
+private const val OOBE_FLUID_AURORA_AGSL = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uAlpha;
+uniform float4 uColor0;
+uniform float4 uColor1;
+uniform float4 uColor2;
+uniform float4 uColor3;
 
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(uResolution, float2(1.0));
+    float aspect = uResolution.x / max(uResolution.y, 1.0);
+    float2 p = float2((uv.x - 0.5) * aspect, uv.y - 0.5);
+
+    // Irrational frequency ratios ensure organic, eternally evolving silk motion with zero period snap
+    float t = uTime;
+    float2 w = p;
+    w.x += 0.24 * sin(p.y * 2.3 + t * 0.27) + 0.14 * cos(p.x * 2.1 - t * 0.19);
+    w.y += 0.24 * cos(p.x * 2.4 - t * 0.23) + 0.14 * sin(p.y * 1.9 + t * 0.31);
+    w.x += 0.11 * sin(w.y * 3.1 - t * 0.37 + 1.4);
+    w.y += 0.11 * cos(w.x * 2.9 + t * 0.29 + 0.8);
+
+    float2 c0 = float2(0.42 * sin(t * 0.21 + 0.4), 0.36 * cos(t * 0.17) - 0.14);
+    float2 c1 = float2(0.44 * cos(t * 0.19 + 2.1), 0.38 * sin(t * 0.23 + 1.1) + 0.16);
+    float2 c2 = float2(0.36 * sin(t * 0.29 + 3.8), 0.40 * cos(t * 0.25 + 2.6) - 0.04);
+    float2 c3 = float2(0.38 * cos(t * 0.31 + 5.1), 0.34 * sin(t * 0.18 + 4.0) + 0.06);
+
+    float w0 = exp(-dot(w - c0, w - c0) * 3.6);
+    float w1 = exp(-dot(w - c1, w - c1) * 3.2);
+    float w2 = exp(-dot(w - c2, w - c2) * 3.8);
+    float w3 = exp(-dot(w - c3, w - c3) * 4.4);
+    float wSum = w0 + w1 + w2 + w3 + 0.18;
+
+    float3 col = (uColor0.rgb * w0 + uColor1.rgb * w1 + uColor2.rgb * w2 + uColor3.rgb * w3) / wSum;
+
+    // Silky aurora ribbon sheen
+    float ribbon = clamp(0.5 + 0.5 * sin(w.x * 3.2 + w.y * 2.4 + t * 0.33), 0.0, 1.0);
+    float sheen = ribbon * ribbon * ribbon;
+    col += uColor3.rgb * sheen * 0.26;
+
+    // Gentle radial depth vignette for effortless white-text legibility
+    float vig = clamp(1.04 - length(p) * 0.52, 0.42, 1.0);
+    float3 obsidian = float3(0.035, 0.045, 0.075);
+    col = mix(obsidian, col, 0.82) * vig;
+
+    return half4(half3(clamp(col, 0.0, 1.0)), half(clamp(uAlpha, 0.0, 1.0)));
+}
+"""
+
+private fun shiftToneHsv(color: Color, hueShift: Float, satScale: Float, valueTarget: Float): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+    hsv[0] = (hsv[0] + hueShift + 360f) % 360f
+    hsv[1] = (hsv[1] * satScale).coerceIn(0.35f, 0.88f)
+    hsv[2] = valueTarget.coerceIn(0.10f, 0.85f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+@Composable
+private fun OobeFluidAuroraBackdrop(
+    accent: Color,
+    act: OnboardingAct,
+    mode: OnboardingMode,
+    elapsedSec: State<Float>,
+    alpha: Float,
+) {
+    if (alpha <= 0.005f) return
+
+    val hueOffset = when (act) {
+        OnboardingAct.WELCOME -> if (mode == OnboardingMode.VERSION_UPDATE) 14f else 0f
+        OnboardingAct.SHOWCASE -> 26f
+        OnboardingAct.TUTORIAL -> 40f
+        OnboardingAct.FINALE -> -18f
+    }
+    val targetC0 = remember(accent, hueOffset) { shiftToneHsv(accent, hueOffset, 1.25f, 0.50f) }
+    val targetC1 = remember(accent, hueOffset) { shiftToneHsv(accent, hueOffset - 42f, 1.10f, 0.16f) }
+    val targetC2 = remember(accent, hueOffset) { shiftToneHsv(accent, hueOffset + 54f, 1.20f, 0.42f) }
+    val targetC3 = remember(accent, hueOffset) { shiftToneHsv(accent, hueOffset + 18f, 1.05f, 0.68f) }
+
+    val colorSpec = remember { tween<Color>(900, easing = FastOutSlowInEasing) }
+    val c0 by animateColorAsState(targetC0, colorSpec, label = "oobe-c0")
+    val c1 by animateColorAsState(targetC1, colorSpec, label = "oobe-c1")
+    val c2 by animateColorAsState(targetC2, colorSpec, label = "oobe-c2")
+    val c3 by animateColorAsState(targetC3, colorSpec, label = "oobe-c3")
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val shader = remember { runCatching { RuntimeShader(OOBE_FLUID_AURORA_AGSL) }.getOrNull() }
+        if (shader != null) {
+            val brush = remember(shader) { ShaderBrush(shader) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        onDrawBehind {
+                            shader.setFloatUniform("uResolution", size.width, size.height)
+                            shader.setFloatUniform("uTime", elapsedSec.value)
+                            shader.setFloatUniform("uAlpha", alpha)
+                            shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue, 1f)
+                            shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue, 1f)
+                            shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue, 1f)
+                            shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue, 1f)
+                            drawRect(brush = brush)
+                        }
+                    },
+            )
+            return
+        }
+    }
+
+    // Continuous irrational-frequency fallback for Android < 13 (zero period snap, zero reverse)
     Canvas(Modifier.fillMaxSize()) {
-        drawRect(Color(0xFF0A0D14).copy(alpha = dimAlpha))
-        val angle = if (reduced) 0.5f else orbit
-        val scale = if (reduced) 1f else breath
-        val r = size.minDimension * 0.62f * scale
-        val c1 = Offset(
-            x = size.width * 0.5f + cos(angle) * size.width * 0.22f,
-            y = size.height * 0.28f + sin(angle) * size.height * 0.08f,
+        val t = elapsedSec.value.toDouble()
+        drawRect(Color(0xFF090C14).copy(alpha = alpha))
+        val r = size.maxDimension * 0.68f
+        val p0 = Offset(
+            x = size.width * (0.5f + 0.28f * sin(t * 0.23).toFloat()),
+            y = size.height * (0.30f + 0.14f * cos(t * 0.17).toFloat()),
         )
-        val c2 = Offset(
-            x = size.width * 0.5f - cos(angle * 0.8f) * size.width * 0.24f,
-            y = size.height * 0.72f - sin(angle * 0.8f) * size.height * 0.08f,
+        val p1 = Offset(
+            x = size.width * (0.5f - 0.30f * cos(t * 0.19 + 1.4).toFloat()),
+            y = size.height * (0.72f + 0.14f * sin(t * 0.29 + 0.8).toFloat()),
         )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = 0.34f), Color.Transparent),
-                center = c1,
-                radius = r,
-            ),
-            radius = r,
-            center = c1,
+        val p2 = Offset(
+            x = size.width * (0.5f + 0.22f * cos(t * 0.31 + 2.7).toFloat()),
+            y = size.height * (0.50f - 0.18f * sin(t * 0.21 + 1.9).toFloat()),
         )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF4DE0B2).copy(alpha = 0.20f), Color.Transparent),
-                center = c2,
-                radius = r * 0.9f,
-            ),
-            radius = r * 0.9f,
-            center = c2,
-        )
+        drawCircle(Brush.radialGradient(listOf(c0.copy(alpha = 0.56f * alpha), Color.Transparent), p0, r), r, p0)
+        drawCircle(Brush.radialGradient(listOf(c2.copy(alpha = 0.46f * alpha), Color.Transparent), p1, r * 0.92f), r * 0.92f, p1)
+        drawCircle(Brush.radialGradient(listOf(c3.copy(alpha = 0.32f * alpha), Color.Transparent), p2, r * 0.78f), r * 0.78f, p2)
     }
 }
 
@@ -387,15 +634,15 @@ private fun ConfettiBurstOverlay(
             Color(0xFFFFFFFF),
         )
         val rng = Random(burstKey * 9973 + 17)
-        List(30) {
+        List(28) {
             val angle = rng.nextDouble(-PI * 0.95, -PI * 0.05) + rng.nextDouble(-0.35, 0.35)
-            val speed = rng.nextFloat() * 420f + 200f
+            val speed = rng.nextFloat() * 400f + 190f
             ConfettiParticle(
                 vx = (cos(angle) * speed).toFloat(),
-                vy = (sin(angle) * speed - 110f).toFloat(),
-                size = rng.nextFloat() * 6.5f + 4.5f,
+                vy = (sin(angle) * speed - 100f).toFloat(),
+                size = rng.nextFloat() * 6f + 4f,
                 color = palette[it % palette.size],
-                spin = rng.nextFloat() * 420f - 210f,
+                spin = rng.nextFloat() * 400f - 200f,
                 isCircle = it % 3 == 0,
             )
         }
@@ -411,7 +658,7 @@ private fun ConfettiBurstOverlay(
                 if (startNs == 0L) startNs = frameNs
                 val t = (frameNs - startNs) / 1_000_000_000f
                 elapsedSec = t
-                if (t >= 1.10f) active = false
+                if (t >= 1.15f) active = false
             }
         }
     }
@@ -420,8 +667,8 @@ private fun ConfettiBurstOverlay(
         val cx = origin?.x ?: (size.width * 0.5f)
         val cy = origin?.y ?: (size.height * 0.45f)
         val t = elapsedSec
-        val alpha = (1f - ((t - 0.62f) / 0.48f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-        val gravity = 800f
+        val alpha = (1f - ((t - 0.65f) / 0.50f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val gravity = 780f
         for (p in particles) {
             val x = cx + p.vx * t
             val y = cy + p.vy * t + 0.5f * gravity * t * t
@@ -511,30 +758,12 @@ private fun WatchGestureVisualCanvas(
     goal: OnboardingInteractiveGoal,
     accent: Color,
     goalDone: Boolean,
+    elapsedSec: State<Float>,
     reduced: Boolean,
 ) {
-    val inf = rememberInfiniteTransition(label = "watch-gesture-vis")
-    val swipePhase by inf.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1_250, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "watch-swipe-phase",
-    )
-    val bezelSweep by inf.animateFloat(
-        initialValue = -48f,
-        targetValue = 48f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1_350, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "watch-bezel-sweep",
-    )
     val ringFlash by animateFloatAsState(
         targetValue = if (goalDone) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 220f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 220f),
         label = "watch-ring-flash",
     )
 
@@ -542,13 +771,14 @@ private fun WatchGestureVisualCanvas(
         val cx = size.width * 0.5f
         val cy = size.height * 0.5f
         val rimRadius = size.minDimension * 0.5f - 5.dp.toPx()
+        val t = if (reduced) 0.0 else elapsedSec.value.toDouble()
 
         if (ringFlash > 0.02f) {
             drawCircle(
-                color = accent.copy(alpha = 0.82f * ringFlash),
+                color = accent.copy(alpha = 0.80f * ringFlash),
                 radius = rimRadius,
                 center = Offset(cx, cy),
-                style = Stroke(width = 4.dp.toPx()),
+                style = Stroke(width = 3.5.dp.toPx()),
             )
         }
 
@@ -557,11 +787,11 @@ private fun WatchGestureVisualCanvas(
                 if (!goalDone) {
                     val trackY = size.height * 0.44f
                     val halfSpan = size.width * 0.24f
-                    val phase = if (reduced) 0f else swipePhase
+                    val phase = sin(t * 2.1).toFloat()
                     val dotX = cx + halfSpan * phase
 
                     drawLine(
-                        color = Color.White.copy(alpha = 0.20f),
+                        color = Color.White.copy(alpha = 0.18f),
                         start = Offset(cx - halfSpan, trackY),
                         end = Offset(cx + halfSpan, trackY),
                         strokeWidth = 3.dp.toPx(),
@@ -569,17 +799,17 @@ private fun WatchGestureVisualCanvas(
                     )
                     drawLine(
                         brush = Brush.horizontalGradient(
-                            colors = listOf(accent.copy(alpha = 0.15f), accent.copy(alpha = 0.92f)),
-                            startX = cx - halfSpan * 0.6f,
-                            endX = dotX,
+                            colors = listOf(accent.copy(alpha = 0.18f), accent.copy(alpha = 0.92f)),
+                            startX = minOf(cx, dotX),
+                            endX = maxOf(cx, dotX) + 1f,
                         ),
                         start = Offset(cx, trackY),
                         end = Offset(dotX, trackY),
                         strokeWidth = 4.dp.toPx(),
                         cap = StrokeCap.Round,
                     )
-                    drawCircle(accent.copy(alpha = 0.30f), radius = 14.dp.toPx(), center = Offset(dotX, trackY))
-                    drawCircle(Color.White, radius = 6.5.dp.toPx(), center = Offset(dotX, trackY))
+                    drawCircle(accent.copy(alpha = 0.28f), radius = 14.dp.toPx(), center = Offset(dotX, trackY))
+                    drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(dotX, trackY))
                 }
             }
             OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME -> {
@@ -587,7 +817,7 @@ private fun WatchGestureVisualCanvas(
                     val arcInset = 6.dp.toPx()
                     val arcTopLeft = Offset(arcInset, arcInset)
                     val arcSize = Size(size.width - arcInset * 2f, size.height - arcInset * 2f)
-                    val centerAngle = if (reduced) 0f else bezelSweep
+                    val centerAngle = (sin(t * 1.9) * 46.0).toFloat()
 
                     drawArc(
                         color = Color.White.copy(alpha = 0.14f),
@@ -599,7 +829,7 @@ private fun WatchGestureVisualCanvas(
                         style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
                     )
                     drawArc(
-                        color = accent.copy(alpha = 0.95f),
+                        color = accent.copy(alpha = 0.94f),
                         startAngle = centerAngle - 24f,
                         sweepAngle = 48f,
                         useCenter = false,
@@ -620,117 +850,148 @@ private fun WatchGestureVisualCanvas(
 }
 
 // =================================================================================================
-// ACT 1: WELCOME (iOS / One UI Signature Animated Opening)
+// ACT 1: WELCOME (Organic Fluid Halo + Apple / One UI Minimal Typography)
 // =================================================================================================
 
 @Composable
 private fun OobeWelcomeAct(
     isPhone: Boolean,
+    mode: OnboardingMode,
+    appVersion: String,
     accent: Color,
+    elapsedSec: State<Float>,
     reduced: Boolean,
     onContinue: () -> Unit,
 ) {
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { revealed = true }
 
-    val inf = rememberInfiniteTransition(label = "welcome-rings")
-    val ringPulse by inf.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2_400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "welcome-ring-pulse",
-    )
     val iconScale by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0.72f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 240f),
+        targetValue = if (revealed) 1f else 0.78f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 210f),
         label = "welcome-icon-scale",
     )
+
+    val titleText = when {
+        mode == OnboardingMode.VERSION_UPDATE && isPhone -> "从 beta9 到新版，全面焕新"
+        mode == OnboardingMode.VERSION_UPDATE -> "全面焕新"
+        isPhone -> "你好，云腕音乐"
+        else -> "云腕音乐"
+    }
+    val subtitleText = when {
+        mode == OnboardingMode.VERSION_UPDATE && isPhone -> "v$appVersion · 一次看遍核心进化"
+        mode == OnboardingMode.VERSION_UPDATE -> "beta9 → v$appVersion"
+        isPhone -> "掌心与腕间，好音乐随行"
+        else -> "腕间好声音，随时启程"
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
     ) {
-        OobeAuroraBackdrop(accent = accent, reduced = reduced, dimAlpha = 0.94f)
-
         if (isPhone) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 28.dp, vertical = 28.dp),
+                    .padding(horizontal = 28.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
                     Box(
-                        modifier = Modifier.size(154.dp),
+                        modifier = Modifier.size(164.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Canvas(Modifier.fillMaxSize()) {
-                            val s = if (reduced) 1f else ringPulse
+                            val t = if (reduced) 0.0 else elapsedSec.value.toDouble()
+                            val breathe = (1.0 + 0.055 * sin(t * 1.15)).toFloat()
+                            val angleDeg = ((t * 24.0) % 360.0).toFloat()
+                            val outerR = size.minDimension * 0.48f * breathe
                             drawCircle(
-                                color = accent.copy(alpha = 0.14f),
-                                radius = size.minDimension * 0.48f * s,
+                                brush = Brush.radialGradient(
+                                    colors = listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.06f), Color.Transparent),
+                                    center = center,
+                                    radius = outerR,
+                                ),
+                                radius = outerR,
                             )
-                            drawCircle(
-                                color = accent.copy(alpha = 0.28f),
-                                radius = size.minDimension * 0.39f * s,
-                                style = Stroke(width = 1.6.dp.toPx()),
-                            )
+                            rotate(degrees = angleDeg, pivot = center) {
+                                drawCircle(
+                                    brush = Brush.sweepGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            accent.copy(alpha = 0.65f),
+                                            Color.White.copy(alpha = 0.72f),
+                                            accent.copy(alpha = 0.35f),
+                                            Color.Transparent,
+                                        ),
+                                    ),
+                                    radius = size.minDimension * 0.36f * breathe,
+                                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+                                )
+                            }
                         }
                         Image(
                             painter = painterResource(id = R.drawable.ic_about_app_icon),
                             contentDescription = "云腕音乐",
                             modifier = Modifier
-                                .size(94.dp)
+                                .size(96.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
                                 }
                                 .clip(CircleShape)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                                .border(1.2.dp, Color.White.copy(alpha = 0.30f), CircleShape),
                             contentScale = ContentScale.Crop,
                         )
                     }
 
                     AnimatedVisibility(
                         visible = revealed,
-                        enter = fadeIn(tween(420, delayMillis = 120)) + scaleIn(tween(420, delayMillis = 120), initialScale = 0.94f),
+                        enter = fadeIn(tween(520, delayMillis = 120, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(520, delayMillis = 120, easing = FastOutSlowInEasing)) { it / 5 },
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (mode == OnboardingMode.VERSION_UPDATE) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(accent.copy(alpha = 0.22f))
+                                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "新版本",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
                             Text(
-                                text = "CLOUDWRIST MUSIC",
-                                fontSize = 11.5.sp,
-                                letterSpacing = 2.4.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = accent,
-                            )
-                            Text(
-                                text = "欢迎使用云腕音乐",
-                                fontSize = 30.sp,
-                                lineHeight = 36.sp,
+                                text = titleText,
+                                fontSize = 32.sp,
+                                lineHeight = 38.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = "融合逐字物理歌词、莫奈流光与双端互联的\n全新流体音乐体验",
-                                fontSize = 14.5.sp,
-                                lineHeight = 22.sp,
-                                color = Color.White.copy(alpha = 0.72f),
+                                text = subtitleText,
+                                fontSize = 15.5.sp,
+                                lineHeight = 23.sp,
+                                color = Color.White.copy(alpha = 0.76f),
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -739,7 +1000,7 @@ private fun OobeWelcomeAct(
 
                 AnimatedVisibility(
                     visible = revealed,
-                    enter = fadeIn(tween(420, delayMillis = 260)),
+                    enter = fadeIn(tween(460, delayMillis = 260, easing = FastOutSlowInEasing)),
                 ) {
                     Button(
                         onClick = onContinue,
@@ -749,16 +1010,16 @@ private fun OobeWelcomeAct(
                             .height(52.dp),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF0E1118),
                         ),
                     ) {
-                        Text("开始了解", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("继续", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         } else {
-            // Native Circular Wear OS Welcome Screen (One UI Watch / Apple Watch Hello style)
+            // Native Wear OS Circular Welcome Screen
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -771,15 +1032,33 @@ private fun OobeWelcomeAct(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Box(modifier = Modifier.size(66.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(68.dp), contentAlignment = Alignment.Center) {
                         Canvas(Modifier.fillMaxSize()) {
-                            val s = if (reduced) 1f else ringPulse
-                            drawCircle(accent.copy(alpha = 0.18f), radius = size.minDimension * 0.48f * s)
+                            val t = if (reduced) 0.0 else elapsedSec.value.toDouble()
+                            val breathe = (1.0 + 0.06 * sin(t * 1.15)).toFloat()
+                            val angleDeg = ((t * 28.0) % 360.0).toFloat()
                             drawCircle(
-                                accent.copy(alpha = 0.42f),
-                                radius = size.minDimension * 0.41f * s,
-                                style = Stroke(width = 1.4.dp.toPx()),
+                                brush = Brush.radialGradient(
+                                    colors = listOf(accent.copy(alpha = 0.36f), Color.Transparent),
+                                    center = center,
+                                    radius = size.minDimension * 0.50f * breathe,
+                                ),
+                                radius = size.minDimension * 0.50f * breathe,
                             )
+                            rotate(degrees = angleDeg, pivot = center) {
+                                drawCircle(
+                                    brush = Brush.sweepGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            accent.copy(alpha = 0.70f),
+                                            Color.White.copy(alpha = 0.72f),
+                                            Color.Transparent,
+                                        ),
+                                    ),
+                                    radius = size.minDimension * 0.40f * breathe,
+                                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
+                                )
+                            }
                         }
                         Image(
                             painter = painterResource(id = R.drawable.ic_about_app_icon),
@@ -795,33 +1074,35 @@ private fun OobeWelcomeAct(
                         )
                     }
                     Text(
-                        text = "欢迎使用云腕音乐",
+                        text = titleText,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "腕间流光与逐字歌词体验",
+                        text = subtitleText,
                         fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = Color.White.copy(alpha = 0.76f),
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Box(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(accent)
+                        .background(Color.White)
                         .clickable { onContinue() }
-                        .padding(horizontal = 24.dp),
+                        .padding(horizontal = 26.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "开始了解",
+                        text = "继续",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = Color(0xFF0E1118),
                     )
                 }
             }
@@ -830,27 +1111,35 @@ private fun OobeWelcomeAct(
 }
 
 // =================================================================================================
-// ACT 2: APP SHOWCASE ("What's New" — iOS Staggered Cascade / Watch Native Carousel)
+// ACT 2: SHOWCASE ("What's New" / "Meet CloudWrist" — Staggered Cards / Watch Circular Carousel)
 // =================================================================================================
 
 @Composable
 private fun OobeShowcaseAct(
     isPhone: Boolean,
+    mode: OnboardingMode,
     accent: Color,
     reduced: Boolean,
     onStartTutorial: () -> Unit,
     onSkipToFinale: () -> Unit,
 ) {
+    val highlights = if (mode == OnboardingMode.VERSION_UPDATE) VersionUpdateHighlights else FirstInstallHighlights
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { revealed = true }
+
+    val heading = if (mode == OnboardingMode.VERSION_UPDATE) "beta9 以来新进化" else "一切，为聆听而生"
+    val subheading = if (mode == OnboardingMode.VERSION_UPDATE) {
+        "从声音、光影到双端默契，焕然一新"
+    } else {
+        "轻盈、沉浸，在手机与手表间自然衔接"
+    }
+    val primaryBtnLabel = if (mode == OnboardingMode.VERSION_UPDATE) "快速导览" else "动手体验"
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
     ) {
-        OobeAuroraBackdrop(accent = accent, reduced = reduced, dimAlpha = 0.94f)
-
         if (isPhone) {
             Column(
                 modifier = Modifier
@@ -867,34 +1156,34 @@ private fun OobeShowcaseAct(
                         .widthIn(max = 460.dp)
                         .weight(1f)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "认识云腕音乐",
-                        fontSize = 28.sp,
+                        text = heading,
+                        fontSize = 29.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
                     Text(
-                        text = "每一处细节，都为沉浸聆听与跨端默契而打磨",
-                        fontSize = 13.5.sp,
-                        color = Color.White.copy(alpha = 0.68f),
+                        text = subheading,
+                        fontSize = 14.sp,
+                        color = Color.White.copy(alpha = 0.72f),
                     )
                     Spacer(Modifier.height(4.dp))
 
-                    AppHighlights.forEachIndexed { idx, item ->
+                    highlights.forEachIndexed { idx, item ->
                         AnimatedVisibility(
                             visible = revealed,
-                            enter = fadeIn(tween(340, delayMillis = 90 + idx * 90)) +
-                                slideInHorizontally(spring(dampingRatio = 0.84f, stiffness = 280f)) { it / 8 },
+                            enter = fadeIn(tween(360, delayMillis = 80 + idx * 85, easing = FastOutSlowInEasing)) +
+                                slideInVertically(spring(dampingRatio = 0.86f, stiffness = 260f)) { it / 4 },
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(22.dp))
-                                    .background(Color.White.copy(alpha = 0.06f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(22.dp))
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(22.dp))
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -903,7 +1192,7 @@ private fun OobeShowcaseAct(
                                     modifier = Modifier
                                         .size(44.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(item.tint.copy(alpha = 0.18f)),
+                                        .background(item.tint.copy(alpha = 0.20f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(item.icon, null, Modifier.size(23.dp), tint = item.tint)
@@ -917,9 +1206,9 @@ private fun OobeShowcaseAct(
                                     )
                                     Text(
                                         text = item.subtitle,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 18.sp,
-                                        color = Color.White.copy(alpha = 0.74f),
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.5.sp,
+                                        color = Color.White.copy(alpha = 0.76f),
                                     )
                                 }
                             }
@@ -934,30 +1223,30 @@ private fun OobeShowcaseAct(
                 ) {
                     Button(
                         onClick = onStartTutorial,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF0E1118),
                         ),
                     ) {
-                        Text("进入 3 步实操教程", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                        Text(primaryBtnLabel, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "跳过实操，直接前往完成页",
-                        fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.62f),
+                        text = "直接开始",
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.68f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { onSkipToFinale() }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
             }
         } else {
-            // Native Wear OS Circular Auto-Stepping Feature Showcase (1 spotlight highlight at a time!)
+            // Native Wear OS Circular Single-Highlight Carousel
             var featIdx by remember { mutableIntStateOf(0) }
-            val currentFeat = AppHighlights[featIdx.coerceIn(0, AppHighlights.lastIndex)]
+            val currentFeat = highlights[featIdx.coerceIn(0, highlights.lastIndex)]
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -966,9 +1255,9 @@ private fun OobeShowcaseAct(
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    AppHighlights.indices.forEach { i ->
+                    highlights.indices.forEach { i ->
                         val active = i == featIdx
-                        val w by animateDpAsState(if (active) 14.dp else 5.dp, spring(0.8f, 340f), label = "wf-$i")
+                        val w by animateDpAsState(if (active) 14.dp else 5.dp, spring(0.82f, 320f), label = "wf-$i")
                         Box(
                             modifier = Modifier
                                 .height(4.dp)
@@ -985,26 +1274,26 @@ private fun OobeShowcaseAct(
                         if (reduced) {
                             fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                         } else {
-                            (slideInHorizontally(spring(0.84f, 300f)) { it / 3 } + fadeIn(tween(240))) togetherWith
+                            (slideInHorizontally(spring(0.86f, 280f)) { it / 3 } + fadeIn(tween(240))) togetherWith
                                 (slideOutHorizontally(tween(180)) { -it / 3 } + fadeOut(tween(150)))
                         }
                     },
                     label = "watch-showcase-card",
                 ) { idx ->
-                    val f = AppHighlights[idx.coerceIn(0, AppHighlights.lastIndex)]
+                    val f = highlights[idx.coerceIn(0, highlights.lastIndex)]
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(46.dp)
                                 .clip(CircleShape)
-                                .background(f.tint.copy(alpha = 0.22f))
+                                .background(f.tint.copy(alpha = 0.24f))
                                 .border(1.2.dp, f.tint.copy(alpha = 0.55f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(f.icon, null, Modifier.size(25.dp), tint = f.tint)
+                            Icon(f.icon, null, Modifier.size(24.dp), tint = f.tint)
                         }
                         Text(
                             text = f.title,
@@ -1018,7 +1307,7 @@ private fun OobeShowcaseAct(
                             text = f.watchSubtitle,
                             fontSize = 11.5.sp,
                             lineHeight = 15.sp,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.80f),
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                         )
@@ -1030,20 +1319,20 @@ private fun OobeShowcaseAct(
                         modifier = Modifier
                             .height(30.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(Color.White.copy(alpha = 0.16f))
                             .clickable { onSkipToFinale() }
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("跳过", fontSize = 11.sp, color = Color.White.copy(alpha = 0.86f))
+                        Text("跳过", fontSize = 11.sp, color = Color.White.copy(alpha = 0.88f))
                     }
                     Box(
                         modifier = Modifier
                             .height(30.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(accent)
+                            .background(Color.White)
                             .clickable {
-                                if (featIdx < AppHighlights.lastIndex) {
+                                if (featIdx < highlights.lastIndex) {
                                     featIdx++
                                 } else {
                                     onStartTutorial()
@@ -1053,10 +1342,10 @@ private fun OobeShowcaseAct(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (featIdx < AppHighlights.lastIndex) "下一个" else "手势教程",
+                            text = if (featIdx < highlights.lastIndex) "继续" else if (mode == OnboardingMode.VERSION_UPDATE) "去看看" else "试试手势",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = Color(0xFF0E1118),
                         )
                     }
                 }
@@ -1066,12 +1355,13 @@ private fun OobeShowcaseAct(
 }
 
 // =================================================================================================
-// ACT 4: GRAND FINALE + DISCLAIMER (One UI / iOS "You're All Set" + Fused First-Launch Disclaimer)
+// ACT 4: FINALE + DISCLAIMER (Clean Ring Draw + First-Launch Fused Disclaimer)
 // =================================================================================================
 
 @Composable
 private fun OobeFinaleAct(
     isPhone: Boolean,
+    mode: OnboardingMode,
     accent: Color,
     reduced: Boolean,
     includeDisclaimer: Boolean,
@@ -1081,18 +1371,23 @@ private fun OobeFinaleAct(
     LaunchedEffect(Unit) { ringProgressTarget = 1f }
     val ringSweep by animateFloatAsState(
         targetValue = ringProgressTarget * 360f,
-        animationSpec = tween(durationMillis = if (reduced) 0 else 720, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (reduced) 0 else 760, easing = FastOutSlowInEasing),
         label = "finale-ring-sweep",
     )
     var dontShowAgain by remember { mutableStateOf(true) }
+
+    val finaleTitle = if (mode == OnboardingMode.VERSION_UPDATE) "更新已就绪" else "一切就绪"
+    val finaleSubtitle = when {
+        includeDisclaimer -> "确认下方说明后，即可开始聆听。"
+        mode == OnboardingMode.VERSION_UPDATE -> "随时可在「设置 → 关于与反馈」重温本版更新指南。"
+        else -> "随时可在「设置 → 关于与反馈」再次查看新手引导。"
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
     ) {
-        OobeAuroraBackdrop(accent = accent, reduced = reduced, dimAlpha = 0.95f)
-
         if (isPhone) {
             Column(
                 modifier = Modifier
@@ -1112,10 +1407,10 @@ private fun OobeFinaleAct(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(if (includeDisclaimer) 6.dp else 48.dp))
                     Box(modifier = Modifier.size(78.dp), contentAlignment = Alignment.Center) {
                         Canvas(Modifier.fillMaxSize()) {
-                            drawCircle(accent.copy(alpha = 0.14f))
+                            drawCircle(Color.White.copy(alpha = 0.10f))
                             drawArc(
                                 color = accent,
                                 startAngle = -90f,
@@ -1127,25 +1422,21 @@ private fun OobeFinaleAct(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = accent,
+                            tint = Color.White,
                             modifier = Modifier.size(36.dp),
                         )
                     }
                     Text(
-                        text = "一切就绪",
-                        fontSize = 28.sp,
+                        text = finaleTitle,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
                     Text(
-                        text = if (includeDisclaimer) {
-                            "你已掌握核心操作。开启前请确认下方免责声明，之后随时可在「设置 → 关于与反馈」独立查看。"
-                        } else {
-                            "教程已全部完成！随时可在「设置 → 关于与反馈」重新体验本引导。"
-                        },
-                        fontSize = 13.5.sp,
+                        text = finaleSubtitle,
+                        fontSize = 14.sp,
                         lineHeight = 20.sp,
-                        color = Color.White.copy(alpha = 0.74f),
+                        color = Color.White.copy(alpha = 0.76f),
                         textAlign = TextAlign.Center,
                     )
 
@@ -1154,8 +1445,8 @@ private fun OobeFinaleAct(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -1169,7 +1460,7 @@ private fun OobeFinaleAct(
                             DisclaimerSections.forEach { sec ->
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(sec.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.94f))
-                                    Text(sec.body, fontSize = 12.sp, lineHeight = 17.5.sp, color = Color.White.copy(alpha = 0.70f))
+                                    Text(sec.body, fontSize = 12.sp, lineHeight = 17.5.sp, color = Color.White.copy(alpha = 0.72f))
                                 }
                             }
                             Row(
@@ -1197,7 +1488,7 @@ private fun OobeFinaleAct(
                                     }
                                 }
                                 Spacer(Modifier.width(9.dp))
-                                Text("以后启动不再显示免责声明", fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.86f))
+                                Text("以后启动不再显示免责声明", fontSize = 12.5.sp, color = Color.White.copy(alpha = 0.88f))
                             }
                         }
                     }
@@ -1212,12 +1503,12 @@ private fun OobeFinaleAct(
                         .height(52.dp),
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = accent,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = Color.White,
+                        contentColor = Color(0xFF0E1118),
                     ),
                 ) {
                     Text(
-                        text = if (includeDisclaimer) "我已知晓，开启云腕音乐" else "开始听歌",
+                        text = if (includeDisclaimer) "同意并开始聆听" else "开始聆听",
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1233,9 +1524,10 @@ private fun OobeFinaleAct(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (!includeDisclaimer) Spacer(Modifier.height(10.dp))
                 Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                     Canvas(Modifier.fillMaxSize()) {
-                        drawCircle(accent.copy(alpha = 0.16f))
+                        drawCircle(Color.White.copy(alpha = 0.12f))
                         drawArc(
                             color = accent,
                             startAngle = -90f,
@@ -1244,19 +1536,19 @@ private fun OobeFinaleAct(
                             style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
-                    Icon(Icons.Rounded.Check, null, Modifier.size(23.dp), tint = accent)
+                    Icon(Icons.Rounded.Check, null, Modifier.size(23.dp), tint = Color.White)
                 }
                 Text(
-                    text = "一切就绪",
+                    text = finaleTitle,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = if (includeDisclaimer) "下滑阅读免责声明后开启" else "设置中可随时重看教程",
+                    text = if (includeDisclaimer) "下滑阅读免责声明" else "设置中可随时重温",
                     fontSize = 10.5.sp,
-                    color = accent,
+                    color = Color.White.copy(alpha = 0.78f),
                     textAlign = TextAlign.Center,
                 )
 
@@ -1266,19 +1558,19 @@ private fun OobeFinaleAct(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
+                                .background(Color.White.copy(alpha = 0.09f))
                                 .padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(sec.title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            Text(sec.body, fontSize = 10.sp, lineHeight = 14.sp, color = Color.White.copy(alpha = 0.74f))
+                            Text(sec.body, fontSize = 10.sp, lineHeight = 14.sp, color = Color.White.copy(alpha = 0.76f))
                         }
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(Color.White.copy(alpha = 0.10f))
                             .clickable { dontShowAgain = !dontShowAgain }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1300,15 +1592,15 @@ private fun OobeFinaleAct(
                         .fillMaxWidth()
                         .height(38.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(accent)
+                        .background(Color.White)
                         .clickable { onComplete(dontShowAgain) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (includeDisclaimer) "同意并开始听歌" else "开始听歌",
+                        text = if (includeDisclaimer) "同意并开始聆听" else "开始聆听",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = Color(0xFF0E1118),
                     )
                 }
                 Spacer(Modifier.height(14.dp))
@@ -1318,25 +1610,35 @@ private fun OobeFinaleAct(
 }
 
 // =================================================================================================
-// MAIN 4-ACT OOBE ORCHESTRATOR: Welcome -> Showcase -> Live Tutorial -> Finale (+ Disclaimer)
+// MAIN 4-ACT OOBE ORCHESTRATOR (Supports FIRST_INSTALL & VERSION_UPDATE, User-Paced Tutorial)
 // =================================================================================================
 
 @Composable
 internal fun OnboardingGuideOverlay(
     isPhone: Boolean,
+    mode: OnboardingMode,
+    appVersion: String,
     includeDisclaimer: Boolean,
     currentHomePage: Int,
     currentVolume: Float,
     libraryNetEaseMode: Boolean,
     onNavigateHomePage: (Int) -> Unit,
+    onEnsureLocalLibrary: () -> Unit,
     onDisclaimerConfirmed: (dontShowAgain: Boolean) -> Unit,
     onFinish: () -> Unit,
 ) {
-    val steps = if (isPhone) PhoneTutorialSteps else WatchTutorialSteps
-    var act by remember { mutableStateOf(OnboardingAct.WELCOME) }
-    var stepIndex by remember { mutableIntStateOf(0) }
+    val steps = remember(isPhone, mode) {
+        when (mode) {
+            OnboardingMode.FIRST_INSTALL -> if (isPhone) PhoneFirstInstallSteps else WatchFirstInstallSteps
+            OnboardingMode.VERSION_UPDATE -> if (isPhone) PhoneUpdateSteps else WatchUpdateSteps
+        }
+    }
+    val effectiveIncludeDisclaimer = includeDisclaimer && mode == OnboardingMode.FIRST_INSTALL
+
+    var act by remember(mode) { mutableStateOf(OnboardingAct.WELCOME) }
+    var stepIndex by remember(mode) { mutableIntStateOf(0) }
     var direction by remember { mutableIntStateOf(1) }
-    var goalCompletedForStep by remember { mutableIntStateOf(-1) }
+    var goalCompletedForStep by remember(mode) { mutableIntStateOf(-1) }
     var confettiBurstKey by remember { mutableIntStateOf(0) }
     var confettiOrigin by remember { mutableStateOf<Offset?>(null) }
     var finishing by remember { mutableStateOf(false) }
@@ -1350,6 +1652,22 @@ internal fun OnboardingGuideOverlay(
     val accent = MaterialTheme.colorScheme.primary
     val goalDone = goalCompletedForStep == stepIndex
 
+    // Single monotonic continuous clock for the entire OOBE session (zero wrap, zero reverse, zero snap!)
+    val elapsedSec = remember { mutableFloatStateOf(12.7f) }
+    LaunchedEffect(reduced) {
+        if (reduced) return@LaunchedEffect
+        var prevNs = 0L
+        while (true) {
+            withFrameNanos { frameNs ->
+                if (prevNs != 0L) {
+                    val dt = ((frameNs - prevNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    elapsedSec.floatValue += dt
+                }
+                prevNs = frameNs
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { entered = true }
 
     DisposableEffect(registry) {
@@ -1360,10 +1678,15 @@ internal fun OnboardingGuideOverlay(
         }
     }
 
-    // Drive HomePager only during Act 3 (TUTORIAL), and return to Player (page 1) on FINALE
+    // Drive HomePager & ensure local library visibility only when needed during TUTORIAL
     LaunchedEffect(act, stepIndex) {
         when (act) {
-            OnboardingAct.TUTORIAL -> onNavigateHomePage(currentStep.targetPage)
+            OnboardingAct.TUTORIAL -> {
+                if (currentStep.ensureLocalLibrary && libraryNetEaseMode) {
+                    onEnsureLocalLibrary()
+                }
+                onNavigateHomePage(currentStep.targetPage)
+            }
             OnboardingAct.FINALE -> onNavigateHomePage(1)
             else -> Unit
         }
@@ -1383,36 +1706,41 @@ internal fun OnboardingGuideOverlay(
     var lastValidSpotlight by remember { mutableStateOf<Rect?>(null) }
     if (spotlightRect != null) lastValidSpotlight = spotlightRect
     val apertureTarget = spotlightRect ?: lastValidSpotlight
-    val morphSpring = remember { spring<Float>(dampingRatio = 0.86f, stiffness = 240f) }
+    val morphSpring = remember { spring<Float>(dampingRatio = 0.88f, stiffness = 220f) }
     val animLeft by animateFloatAsState(apertureTarget?.left ?: 0f, morphSpring, label = "hole-l")
     val animTop by animateFloatAsState(apertureTarget?.top ?: 0f, morphSpring, label = "hole-t")
     val animRight by animateFloatAsState(apertureTarget?.right ?: 0f, morphSpring, label = "hole-r")
     val animBottom by animateFloatAsState(apertureTarget?.bottom ?: 0f, morphSpring, label = "hole-b")
     val holeVis by animateFloatAsState(
         targetValue = if (spotlightRect != null) 1f else 0f,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
         label = "hole-vis",
     )
     val scrimTargetAlpha = when {
         finishing || !entered -> 0f
-        spotlightRect != null -> if (isPhone) 0.70f else 0.68f
+        spotlightRect != null -> if (isPhone) 0.68f else 0.66f
         !isPhone && (currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE ||
-            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME) -> 0.54f
-        currentStep.targetPage == 2 -> if (isPhone) 0.34f else 0.24f
-        else -> 0.52f
+            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME) -> 0.52f
+        currentStep.targetPage == 2 -> if (isPhone) 0.28f else 0.20f
+        else -> 0.50f
     }
     val scrimAlpha by animateFloatAsState(
         targetValue = scrimTargetAlpha,
-        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        animationSpec = tween(320, easing = FastOutSlowInEasing),
         label = "scrim-alpha",
     )
     val overlayAlpha by animateFloatAsState(
         targetValue = if (entered && !finishing) 1f else 0f,
-        animationSpec = tween(280, easing = FastOutSlowInEasing),
+        animationSpec = tween(300, easing = FastOutSlowInEasing),
         label = "overlay-alpha",
     )
+    val auroraBackdropAlpha by animateFloatAsState(
+        targetValue = if (act == OnboardingAct.TUTORIAL) 0f else 0.96f,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "oobe-aurora-alpha",
+    )
 
-    // Real hands-on completion detectors during TUTORIAL + silky auto-advance
+    // User-paced interactive goal completion: celebrate cleanly, NEVER yank away automatically!
     var baselineNetEase by remember(act, stepIndex) { mutableStateOf(libraryNetEaseMode) }
     var baselineWatchPage by remember(act, stepIndex) { mutableIntStateOf(currentStep.targetPage) }
     var baselineVolume by remember(act, stepIndex) { mutableFloatStateOf(currentVolume) }
@@ -1447,11 +1775,6 @@ internal fun OnboardingGuideOverlay(
             confettiOrigin = spotlightRect?.center
             confettiBurstKey++
             haptics.confirm()
-            val doneIdx = stepIndex
-            delay(1_050L)
-            if (act == OnboardingAct.TUTORIAL && stepIndex == doneIdx && !finishing) {
-                advanceTutorialStep()
-            }
         }
     }
     LaunchedEffect(currentHomePage, act, stepIndex, watchStepReady) {
@@ -1461,11 +1784,6 @@ internal fun OnboardingGuideOverlay(
             confettiOrigin = spotlightRect?.center
             confettiBurstKey++
             haptics.confirm()
-            val doneIdx = stepIndex
-            delay(1_000L)
-            if (act == OnboardingAct.TUTORIAL && stepIndex == doneIdx && !finishing) {
-                advanceTutorialStep()
-            }
         } else if (currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE &&
             watchStepReady &&
             currentHomePage != baselineWatchPage
@@ -1474,11 +1792,6 @@ internal fun OnboardingGuideOverlay(
             confettiOrigin = null
             confettiBurstKey++
             haptics.confirm()
-            val doneIdx = stepIndex
-            delay(950L)
-            if (act == OnboardingAct.TUTORIAL && stepIndex == doneIdx && !finishing) {
-                advanceTutorialStep()
-            }
         }
     }
     LaunchedEffect(currentVolume, act, stepIndex, watchStepReady) {
@@ -1492,36 +1805,19 @@ internal fun OnboardingGuideOverlay(
             confettiOrigin = null
             confettiBurstKey++
             haptics.confirm()
-            val doneIdx = stepIndex
-            delay(950L)
-            if (act == OnboardingAct.TUTORIAL && stepIndex == doneIdx && !finishing) {
-                advanceTutorialStep()
-            }
         }
     }
 
-    val pulseAlpha = if (!reduced && spotlightRect != null) {
-        rememberInfiniteTransition(label = "spotlight-pulse").animateFloat(
-            initialValue = 0.50f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1_050, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "spotlight-ring-alpha",
-        ).value
-    } else 0.85f
-
     LaunchedEffect(finishing) {
         if (finishing) {
-            delay(460L)
+            delay(420L)
             onFinish()
         }
     }
 
     BackHandler {
         when (act) {
-            OnboardingAct.WELCOME -> if (!includeDisclaimer) {
+            OnboardingAct.WELCOME -> if (!effectiveIncludeDisclaimer) {
                 haptics.tap()
                 finishing = true
             }
@@ -1554,15 +1850,27 @@ internal fun OnboardingGuideOverlay(
         val totalW = with(density) { maxWidth.toPx() }
         val totalH = with(density) { maxHeight.toPx() }
 
+        // Persistent, unbroken AGSL fluid aurora across Welcome -> Showcase -> Finale
+        OobeFluidAuroraBackdrop(
+            accent = accent,
+            act = act,
+            mode = mode,
+            elapsedSec = elapsedSec,
+            alpha = auroraBackdropAlpha,
+        )
+
         AnimatedContent(
             targetState = act,
             transitionSpec = {
                 if (reduced) {
                     fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                 } else {
-                    (fadeIn(tween(340, easing = FastOutSlowInEasing)) +
-                        scaleIn(tween(340, easing = FastOutSlowInEasing), initialScale = 0.96f)) togetherWith
-                        (fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 1.03f))
+                    (fadeIn(tween(380, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(380, easing = FastOutSlowInEasing)) { it / 18 } +
+                        scaleIn(tween(380, easing = FastOutSlowInEasing), initialScale = 0.97f)) togetherWith
+                        (fadeOut(tween(240, easing = FastOutSlowInEasing)) +
+                            slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 24 } +
+                            scaleOut(tween(240, easing = FastOutSlowInEasing), targetScale = 1.02f))
                 }
             },
             label = "oobe-act-transition",
@@ -1571,7 +1879,10 @@ internal fun OnboardingGuideOverlay(
                 OnboardingAct.WELCOME -> {
                     OobeWelcomeAct(
                         isPhone = isPhone,
+                        mode = mode,
+                        appVersion = appVersion,
                         accent = accent,
+                        elapsedSec = elapsedSec,
                         reduced = reduced,
                         onContinue = {
                             haptics.tap()
@@ -1583,6 +1894,7 @@ internal fun OnboardingGuideOverlay(
                 OnboardingAct.SHOWCASE -> {
                     OobeShowcaseAct(
                         isPhone = isPhone,
+                        mode = mode,
                         accent = accent,
                         reduced = reduced,
                         onStartTutorial = {
@@ -1609,8 +1921,8 @@ internal fun OnboardingGuideOverlay(
                                 drawRect(
                                     brush = Brush.verticalGradient(
                                         colorStops = arrayOf(
-                                            0.0f to Color.Black.copy(alpha = 0.14f),
-                                            0.48f to Color.Black.copy(alpha = 0.18f),
+                                            0.0f to Color.Black.copy(alpha = 0.12f),
+                                            0.50f to Color.Black.copy(alpha = 0.16f),
                                             0.74f to Color.Black.copy(alpha = 0.72f),
                                             1.0f to Color.Black.copy(alpha = 0.90f),
                                         ),
@@ -1623,6 +1935,7 @@ internal fun OnboardingGuideOverlay(
                                 val w = animRight - animLeft
                                 val h = animBottom - animTop
                                 val radius = (h * 0.46f).coerceIn(18.dp.toPx(), 28.dp.toPx())
+                                val smoothGlow = if (reduced) 0.85f else (0.72f + 0.24f * sin(elapsedSec.value * 2.6f))
                                 drawRoundRect(
                                     color = Color.Black.copy(alpha = holeVis),
                                     topLeft = Offset(animLeft, animTop),
@@ -1631,18 +1944,18 @@ internal fun OnboardingGuideOverlay(
                                     blendMode = BlendMode.DstOut,
                                 )
                                 drawRoundRect(
-                                    color = accent.copy(alpha = pulseAlpha * holeVis * 0.32f),
+                                    color = accent.copy(alpha = smoothGlow * holeVis * 0.30f),
                                     topLeft = Offset(animLeft - 3.dp.toPx(), animTop - 3.dp.toPx()),
                                     size = Size(w + 6.dp.toPx(), h + 6.dp.toPx()),
                                     cornerRadius = CornerRadius(radius + 3.dp.toPx(), radius + 3.dp.toPx()),
                                     style = Stroke(width = (if (isPhone) 5.dp else 3.5.dp).toPx()),
                                 )
                                 drawRoundRect(
-                                    color = accent.copy(alpha = pulseAlpha * holeVis),
+                                    color = Color.White.copy(alpha = smoothGlow * holeVis * 0.92f),
                                     topLeft = Offset(animLeft, animTop),
                                     size = Size(w, h),
                                     cornerRadius = CornerRadius(radius, radius),
-                                    style = Stroke(width = (if (isPhone) 2.2.dp else 1.8.dp).toPx()),
+                                    style = Stroke(width = (if (isPhone) 2.dp else 1.6.dp).toPx()),
                                 )
                             }
                         }
@@ -1673,8 +1986,8 @@ internal fun OnboardingGuideOverlay(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.Black.copy(alpha = 0.62f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                        .background(Color.Black.copy(alpha = 0.56f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1682,11 +1995,11 @@ internal fun OnboardingGuideOverlay(
                                     Image(
                                         painter = painterResource(id = R.drawable.ic_about_app_icon),
                                         contentDescription = "云腕音乐",
-                                        modifier = Modifier.size(20.dp).clip(CircleShape),
+                                        modifier = Modifier.size(18.dp).clip(CircleShape),
                                         contentScale = ContentScale.Crop,
                                     )
                                     Text(
-                                        "实操教程 (${stepIndex + 1}/${steps.size})",
+                                        "${if (mode == OnboardingMode.VERSION_UPDATE) "更新导览" else "使用教程"} ${stepIndex + 1}/${steps.size}",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color.White,
@@ -1695,15 +2008,15 @@ internal fun OnboardingGuideOverlay(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.Black.copy(alpha = 0.56f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                                        .background(Color.Black.copy(alpha = 0.52f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
                                         .clickable {
                                             haptics.tap()
                                             act = OnboardingAct.FINALE
                                         }
                                         .padding(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
-                                    Text("跳过教程", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f))
+                                    Text("跳过", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f))
                                 }
                             }
 
@@ -1720,7 +2033,7 @@ internal fun OnboardingGuideOverlay(
                                     .padding(cardPad)
                                     .fillMaxWidth()
                                     .widthIn(max = 520.dp)
-                                    .clip(RoundedCornerShape(30.dp))
+                                    .clip(RoundedCornerShape(28.dp))
                                     .background(
                                         Brush.verticalGradient(
                                             colors = listOf(
@@ -1732,12 +2045,12 @@ internal fun OnboardingGuideOverlay(
                                     .border(
                                         width = 1.dp,
                                         brush = Brush.verticalGradient(
-                                            colors = listOf(Color.White.copy(alpha = 0.24f), accent.copy(alpha = 0.36f)),
+                                            colors = listOf(Color.White.copy(alpha = 0.22f), accent.copy(alpha = 0.30f)),
                                         ),
-                                        shape = RoundedCornerShape(30.dp),
+                                        shape = RoundedCornerShape(28.dp),
                                     )
                                     .animateContentSize(
-                                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
                                     )
                                     .padding(horizontal = 20.dp, vertical = 18.dp),
                             ) {
@@ -1748,12 +2061,10 @@ internal fun OnboardingGuideOverlay(
                                             if (reduced) {
                                                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                                             } else {
-                                                (slideInHorizontally(spring(0.86f, 320f)) { direction * it / 6 } +
-                                                    fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                                                    scaleIn(tween(240), initialScale = 0.97f)) togetherWith
-                                                    (slideOutHorizontally(tween(180)) { -direction * it / 6 } +
-                                                        fadeOut(tween(160)) +
-                                                        scaleOut(tween(160), targetScale = 0.97f))
+                                                (slideInHorizontally(spring(0.88f, 300f)) { direction * it / 7 } +
+                                                    fadeIn(tween(260, easing = FastOutSlowInEasing))) togetherWith
+                                                    (slideOutHorizontally(tween(180)) { -direction * it / 7 } +
+                                                        fadeOut(tween(160)))
                                             }
                                         },
                                         label = "phone-tutorial-step",
@@ -1766,36 +2077,44 @@ internal fun OnboardingGuideOverlay(
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(38.dp)
+                                                        .size(36.dp)
                                                         .clip(CircleShape)
                                                         .background(accent.copy(alpha = 0.20f)),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
-                                                    Icon(s.icon, null, Modifier.size(20.dp), tint = accent)
+                                                    Icon(s.icon, null, Modifier.size(19.dp), tint = accent)
                                                 }
-                                                Column {
-                                                    Text(s.badge, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
-                                                    Text(s.title, fontSize = 17.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                                }
+                                                Text(
+                                                    s.title,
+                                                    fontSize = 18.sp,
+                                                    lineHeight = 23.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                )
                                             }
-                                            Text(s.description, fontSize = 13.5.sp, lineHeight = 20.sp, color = Color.White.copy(alpha = 0.90f))
+                                            Text(
+                                                s.description,
+                                                fontSize = 14.sp,
+                                                lineHeight = 20.sp,
+                                                color = Color.White.copy(alpha = 0.88f),
+                                            )
                                             AnimatedVisibility(
                                                 visible = goalDone && s.praiseText.isNotBlank(),
-                                                enter = expandVertically(spring(0.8f, 340f)) + fadeIn(tween(220)) + scaleIn(tween(240), initialScale = 0.94f),
+                                                enter = expandVertically(spring(0.84f, 320f)) + fadeIn(tween(220)),
                                                 exit = shrinkVertically() + fadeOut(tween(140)),
                                             ) {
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .clip(RoundedCornerShape(14.dp))
                                                         .background(accent.copy(alpha = 0.22f))
-                                                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
-                                                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(18.dp), tint = accent)
-                                                    Text(s.praiseText, fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(17.dp), tint = accent)
+                                                    Text(s.praiseText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                                                 }
                                             }
                                             AnimatedVisibility(
@@ -1806,14 +2125,14 @@ internal fun OnboardingGuideOverlay(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .clip(RoundedCornerShape(14.dp))
                                                         .background(Color.White.copy(alpha = 0.08f))
                                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                                                 ) {
                                                     Icon(Icons.Rounded.TouchApp, null, Modifier.size(16.dp), tint = accent)
-                                                    Text(s.actionHint.orEmpty(), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
+                                                    Text(s.actionHint.orEmpty(), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = accent)
                                                 }
                                             }
                                         }
@@ -1824,10 +2143,10 @@ internal fun OnboardingGuideOverlay(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                             steps.indices.forEach { i ->
                                                 val active = i == stepIndex
-                                                val pillWidth by animateDpAsState(if (active) 22.dp else 6.dp, spring(0.8f, 340f), label = "dot-w-$i")
+                                                val pillWidth by animateDpAsState(if (active) 20.dp else 6.dp, spring(0.84f, 340f), label = "dot-w-$i")
                                                 Box(
                                                     modifier = Modifier
                                                         .height(6.dp)
@@ -1861,12 +2180,12 @@ internal fun OnboardingGuideOverlay(
                                                 shape = RoundedCornerShape(999.dp),
                                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
                                                 colors = ButtonDefaults.buttonColors(
-                                                    containerColor = accent,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                                    containerColor = if (goalDone) Color.White else accent,
+                                                    contentColor = if (goalDone) Color(0xFF0E1118) else MaterialTheme.colorScheme.onPrimary,
                                                 ),
                                             ) {
                                                 Text(
-                                                    if (stepIndex == steps.lastIndex) "完成教程" else "下一步",
+                                                    if (stepIndex == steps.lastIndex) "完成" else "下一步",
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.Bold,
                                                 )
@@ -1876,23 +2195,24 @@ internal fun OnboardingGuideOverlay(
                                 }
                             }
                         } else {
-                            // Wear OS Native Circular Gesture Tutorial
+                            // Wear OS Native Circular Gesture Tutorial (User-Paced)
                             WatchGestureVisualCanvas(
                                 goal = currentStep.goal,
                                 accent = accent,
                                 goalDone = goalDone,
+                                elapsedSec = elapsedSec,
                                 reduced = reduced,
                             )
 
                             if (spotlightRect == null) {
                                 Row(
                                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     steps.indices.forEach { i ->
                                         val active = i == stepIndex
-                                        val dotW by animateDpAsState(if (active) 14.dp else 5.dp, spring(0.8f, 340f), label = "wdot-$i")
+                                        val dotW by animateDpAsState(if (active) 12.dp else 4.dp, spring(0.84f, 340f), label = "wdot-$i")
                                         Box(
                                             modifier = Modifier
                                                 .height(4.dp)
@@ -1919,7 +2239,7 @@ internal fun OnboardingGuideOverlay(
                                             fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                                         } else {
                                             (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                                                scaleIn(tween(240), initialScale = 0.94f)) togetherWith
+                                                scaleIn(tween(240), initialScale = 0.95f)) togetherWith
                                                 fadeOut(tween(150))
                                         }
                                     },
@@ -1941,7 +2261,7 @@ internal fun OnboardingGuideOverlay(
                                                     .padding(horizontal = 12.dp, vertical = 5.dp),
                                             ) {
                                                 Icon(Icons.Rounded.CheckCircle, null, Modifier.size(14.dp), tint = accent)
-                                                Text(s.praiseText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                                                Text(s.praiseText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                                             }
                                         } else {
                                             Text(s.title, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center, maxLines = 1)
@@ -1949,7 +2269,7 @@ internal fun OnboardingGuideOverlay(
                                                 s.actionHint ?: s.description,
                                                 fontSize = 11.sp,
                                                 lineHeight = 14.sp,
-                                                color = if (s.actionHint != null) accent else Color.White.copy(alpha = 0.80f),
+                                                color = if (s.actionHint != null) accent else Color.White.copy(alpha = 0.82f),
                                                 textAlign = TextAlign.Center,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1967,7 +2287,7 @@ internal fun OnboardingGuideOverlay(
                                         modifier = Modifier
                                             .height(30.dp)
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .background(Color.White.copy(alpha = 0.16f))
                                             .clickable {
                                                 haptics.tap()
                                                 act = OnboardingAct.FINALE
@@ -1975,13 +2295,13 @@ internal fun OnboardingGuideOverlay(
                                             .padding(horizontal = 13.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text("跳过", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.86f))
+                                        Text("跳过", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f))
                                     }
                                     Box(
                                         modifier = Modifier
                                             .height(30.dp)
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(accent)
+                                            .background(if (goalDone) Color.White else accent)
                                             .clickable {
                                                 haptics.tap()
                                                 advanceTutorialStep()
@@ -1993,7 +2313,7 @@ internal fun OnboardingGuideOverlay(
                                             if (stepIndex == steps.lastIndex) "完成" else "下一步",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            color = if (goalDone) Color(0xFF0E1118) else MaterialTheme.colorScheme.onPrimary,
                                         )
                                     }
                                 }
@@ -2005,11 +2325,12 @@ internal fun OnboardingGuideOverlay(
                 OnboardingAct.FINALE -> {
                     OobeFinaleAct(
                         isPhone = isPhone,
+                        mode = mode,
                         accent = accent,
                         reduced = reduced,
-                        includeDisclaimer = includeDisclaimer,
+                        includeDisclaimer = effectiveIncludeDisclaimer,
                         onComplete = { dontShowDisclaimerAgain ->
-                            if (includeDisclaimer) {
+                            if (effectiveIncludeDisclaimer) {
                                 onDisclaimerConfirmed(dontShowDisclaimerAgain)
                             }
                             confettiOrigin = null
