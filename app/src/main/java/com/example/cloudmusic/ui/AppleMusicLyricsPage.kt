@@ -2338,7 +2338,13 @@ private fun AppleLyricText(
                                 var completedBeforeGapFloorPx = track.lineLeftPx
 
                                 val sweepX: Float = when {
-                                    position >= lastSpan.endMs -> track.lineRightPx + featherPx
+                                    position >= lastSpan.endMs -> {
+                                        // Smoothly finish the trailing feather past the last glyph over 140ms
+                                        // so the final character NEVER snaps/twitches bright right before line end!
+                                        val tailFrac = ((position - lastSpan.endMs).coerceAtLeast(0L) / 140f).coerceIn(0f, 1f)
+                                        val smoothTail = tailFrac * tailFrac * (3f - 2f * tailFrac)
+                                        lastSpan.rightPx + (backwardFeather + 6f) * smoothTail
+                                    }
                                     else -> {
                                         var maxX = track.lineLeftPx
                                         for (idx in spans.indices) {

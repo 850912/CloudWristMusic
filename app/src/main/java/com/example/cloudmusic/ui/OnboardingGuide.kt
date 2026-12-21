@@ -217,6 +217,7 @@ private data class VersionChangelogEntry(
 )
 
 private val ChangelogFromBeta9 = listOf(
+    VersionChangelogEntry("beta75", "修复逐字歌词末字收尾抽亮；手表切歌按钮完整播放动效；教程实景打开音效倍速、耳机控制与歌词海报，并适配表圈自定义设置。"),
     VersionChangelogEntry("beta74", "修复逐字歌词经过空格时已点亮文字闪烁变暗问题；更新页新增 beta9 以来详细更新日志。"),
     VersionChangelogEntry("beta73", "重构无界连续 AGSL 极光引导背景与自然文案；双端 6 步用户控速教程；演示歌词驻留末句；新增版本更新自动导览。"),
     VersionChangelogEntry("beta70 ~ beta72", "四幕式 iOS / One UI 引导流程、首次免责声明融合、四区镂空透传与手表原生圆形手势教程。"),
@@ -285,6 +286,7 @@ internal enum class OnboardingInteractiveGoal {
 
 internal data class OnboardingStep(
     val targetPage: Int,
+    val targetOverlay: PlayerOverlay = PlayerOverlay.NONE,
     val targetId: String? = null,
     val goal: OnboardingInteractiveGoal = OnboardingInteractiveGoal.NONE,
     val ensureLocalLibrary: Boolean = false,
@@ -302,7 +304,7 @@ private val PhoneFirstInstallSteps = listOf(
         targetId = "library_quick_actions",
         ensureLocalLibrary = true,
         title = "收藏、搜歌与统计",
-        description = "聚合收藏管理红心，全网搜歌与听歌记录都在这里。",
+        description = "聚合收藏管理红心，全网搜歌与听歌统计分享图都在这里。",
         icon = Icons.Rounded.Bookmarks,
         alignBottom = true,
     ),
@@ -311,7 +313,7 @@ private val PhoneFirstInstallSteps = listOf(
         targetId = "library_settings",
         ensureLocalLibrary = true,
         title = "双端互联与外观",
-        description = "进入设置可开启手机手表同步，自定义主题与动效。",
+        description = "进设置可开启手机手表无线同步、离线推歌，自定义莫奈主题与动效。",
         icon = Icons.Rounded.Settings,
         alignBottom = true,
     ),
@@ -320,7 +322,7 @@ private val PhoneFirstInstallSteps = listOf(
         targetId = "source_toggle",
         goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
         title = "切换本地与网易云",
-        description = "轻点切换音源，登录后同步歌单、私人雷达与红心。",
+        description = "轻点切换音源，登录后同步歌单、私人漫游与红心收藏。",
         actionHint = "点一下上方切换栏试试",
         praiseText = "切换成功，看清后点「下一步」",
         icon = Icons.Rounded.LibraryMusic,
@@ -329,17 +331,41 @@ private val PhoneFirstInstallSteps = listOf(
     OnboardingStep(
         targetPage = 1,
         targetId = "player_options",
-        title = "全能播放选项",
-        description = "均衡器音效、耳机降噪、歌词海报、队列与定时关闭都藏在这里。",
+        title = "播放选项入口",
+        description = "点击「选项」即可进入音效倍速、耳机控制器、歌词海报与定时关闭。",
         icon = Icons.Rounded.Tune,
         alignBottom = false,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.AUDIO_EFFECTS,
+        title = "音效工坊与倍速",
+        description = "十段均衡器、空间声场、人声伴唱、倍速与淡入淡出，上方可直接滑动体验。",
+        icon = Icons.Rounded.GraphicEq,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.EARBUD_CONTROLLER,
+        title = "耳机控制器",
+        description = "无需切出应用，直接控制三星、vivo、华为、索尼耳机的降噪、通透与音效。",
+        icon = Icons.Rounded.Headphones,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.LYRIC_POSTER,
+        title = "歌词海报与实况",
+        description = "自由选句、搭配热评与多款风格模板，一键导出高清海报或实况动态。",
+        icon = Icons.Rounded.PhotoLibrary,
+        alignBottom = true,
     ),
     OnboardingStep(
         targetPage = 1,
         targetId = "phone_dock",
         goal = OnboardingInteractiveGoal.SWITCH_TO_LYRICS,
         title = "液态玻璃底栏",
-        description = "资料库、播放器与歌词页一键直达。",
+        description = "资料库、播放器与歌词页一触直达。",
         actionHint = "点右下角「歌词」看看效果",
         praiseText = "已进入歌词页，点「下一步」看玩法",
         icon = Icons.Rounded.TouchApp,
@@ -348,7 +374,7 @@ private val PhoneFirstInstallSteps = listOf(
     OnboardingStep(
         targetPage = 2,
         title = "逐字歌词与微调",
-        description = "轻点任意一句跳转进度，长按屏幕可调校偏移、翻译与弹簧动效。",
+        description = "轻点任意句跳转进度，长按屏幕调校 0.05 秒偏移、翻译与五款弹簧动效。",
         icon = Icons.Rounded.Lyrics,
         alignBottom = true,
     ),
@@ -367,18 +393,11 @@ private val WatchFirstInstallSteps = listOf(
     OnboardingStep(
         targetPage = 1,
         goal = OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME,
-        title = "表圈调音量",
+        title = "表圈快捷控制",
         description = "转表冠或滑表盘边缘",
         actionHint = "滑一下表盘边缘试试",
-        praiseText = "控音就绪，点下一步",
+        praiseText = "表圈响应就绪，点下一步",
         icon = Icons.AutoMirrored.Rounded.VolumeUp,
-    ),
-    OnboardingStep(
-        targetPage = 1,
-        targetId = "player_options",
-        title = "播放选项箱",
-        description = "均衡器、耳机与定时关闭",
-        icon = Icons.Rounded.Tune,
     ),
     OnboardingStep(
         targetPage = 0,
@@ -391,10 +410,32 @@ private val WatchFirstInstallSteps = listOf(
         icon = Icons.Rounded.LibraryMusic,
     ),
     OnboardingStep(
-        targetPage = 0,
-        title = "更多实用入口",
-        description = "下滑可搜歌、看统计与互联",
-        icon = Icons.Rounded.Explore,
+        targetPage = 1,
+        targetId = "player_options",
+        title = "播放选项箱",
+        description = "音效、耳机与海报都在这里",
+        icon = Icons.Rounded.Tune,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.AUDIO_EFFECTS,
+        title = "音效与倍速",
+        description = "可直接滑动调均衡器与倍速",
+        icon = Icons.Rounded.GraphicEq,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.EARBUD_CONTROLLER,
+        title = "耳机控制器",
+        description = "腕间直控耳机降噪与通透",
+        icon = Icons.Rounded.Headphones,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.LYRIC_POSTER,
+        title = "歌词海报与实况",
+        description = "选句生成专属海报与实况",
+        icon = Icons.Rounded.PhotoLibrary,
     ),
     OnboardingStep(
         targetPage = 2,
@@ -420,32 +461,39 @@ private val PhoneUpdateSteps = listOf(
         targetPage = 0,
         targetId = "library_quick_actions",
         ensureLocalLibrary = true,
-        title = "收藏、搜歌与统计卡片",
-        description = "跨端聚合收藏、全网高音质搜歌，以及可生成分享图的听歌统计都在这里。",
+        title = "收藏、搜歌与统计",
+        description = "跨端聚合收藏、全网杜比搜歌与 2K 听歌统计分享图都在这里。",
         icon = Icons.Rounded.BarChart,
         alignBottom = true,
     ),
     OnboardingStep(
-        targetPage = 0,
-        targetId = "library_settings",
-        ensureLocalLibrary = true,
-        title = "双端同步与离线推歌",
-        description = "进设置可开启手机手表无线互联、离线传歌，以及莫奈光影与字体外观。",
-        icon = Icons.Rounded.Sync,
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.AUDIO_EFFECTS,
+        title = "音效工坊与倍速",
+        description = "十段均衡器、杜比双耳空间声场、人声伴唱与倍速调节，上方可直接滑动试试。",
+        icon = Icons.Rounded.GraphicEq,
         alignBottom = true,
     ),
     OnboardingStep(
         targetPage = 1,
-        targetId = "player_options",
-        title = "全景声、耳机与歌词海报",
-        description = "点开「选项」，十段均衡器、空间声场、耳机降噪与动态歌词海报一处直达。",
-        icon = Icons.Rounded.Tune,
-        alignBottom = false,
+        targetOverlay = PlayerOverlay.EARBUD_CONTROLLER,
+        title = "多品牌耳机控制器",
+        description = "内置三星、vivo、华为、索尼耳机快捷控制，降噪与通透一键切换。",
+        icon = Icons.Rounded.Headphones,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.LYRIC_POSTER,
+        title = "歌词海报与实况导出",
+        description = "支持选句配热评、动态实况照片与视频导出，上方即可直接体验。",
+        icon = Icons.Rounded.PhotoLibrary,
+        alignBottom = true,
     ),
     OnboardingStep(
         targetPage = 2,
         title = "五款歌词动效与微调",
-        description = "轻点任意句跳转进度，长按屏幕即可切换滚动动效、翻译与 0.05 秒偏移。",
+        description = "轻点任意句跳转进度，长按屏幕切换滚动动效、翻译与 0.05 秒偏移。",
         icon = Icons.Rounded.Lyrics,
         alignBottom = true,
     ),
@@ -455,18 +503,32 @@ private val WatchUpdateSteps = listOf(
     OnboardingStep(
         targetPage = 1,
         goal = OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME,
-        title = "原生表冠控音",
-        description = "转表冠或滑表盘边缘丝滑调音",
+        title = "原生表冠控制",
+        description = "转表冠或滑表盘边缘丝滑调节",
         actionHint = "滑一下表盘边缘试试",
-        praiseText = "控音就绪，点下一步",
+        praiseText = "表圈响应就绪，点下一步",
         icon = Icons.AutoMirrored.Rounded.VolumeUp,
     ),
     OnboardingStep(
         targetPage = 1,
-        targetId = "player_options",
-        title = "音效、耳机与海报",
-        description = "均衡器、耳机降噪与歌词海报",
-        icon = Icons.Rounded.Tune,
+        targetOverlay = PlayerOverlay.AUDIO_EFFECTS,
+        title = "音效与倍速",
+        description = "可直接滑动体验均衡器与倍速",
+        icon = Icons.Rounded.GraphicEq,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.EARBUD_CONTROLLER,
+        title = "耳机控制器",
+        description = "腕间直控耳机降噪与通透",
+        icon = Icons.Rounded.Headphones,
+    ),
+    OnboardingStep(
+        targetPage = 1,
+        targetOverlay = PlayerOverlay.LYRIC_POSTER,
+        title = "歌词海报",
+        description = "腕间快速预览与生成歌词海报",
+        icon = Icons.Rounded.PhotoLibrary,
     ),
     OnboardingStep(
         targetPage = 0,
@@ -477,12 +539,6 @@ private val WatchUpdateSteps = listOf(
         actionHint = "点一下上方切到网易云",
         praiseText = "切换成功，点下一步",
         icon = Icons.Rounded.CloudDone,
-    ),
-    OnboardingStep(
-        targetPage = 0,
-        title = "双端同步与曲库",
-        description = "下滑可搜歌、看统计与无线同步",
-        icon = Icons.Rounded.Sync,
     ),
     OnboardingStep(
         targetPage = 2,
@@ -1759,8 +1815,11 @@ internal fun OnboardingGuideOverlay(
     includeDisclaimer: Boolean,
     currentHomePage: Int,
     currentVolume: Float,
+    rotaryAction: RotaryAction,
+    currentPlayerOverlay: PlayerOverlay,
     libraryNetEaseMode: Boolean,
     onNavigateHomePage: (Int) -> Unit,
+    onSetPlayerOverlay: (PlayerOverlay) -> Unit,
     onEnsureLocalLibrary: () -> Unit,
     onDisclaimerConfirmed: (dontShowAgain: Boolean) -> Unit,
     onFinish: () -> Unit,
@@ -1786,7 +1845,27 @@ internal fun OnboardingGuideOverlay(
     val reduced = LocalReducedMotion.current
     val density = LocalDensity.current
     val registry = LocalOnboardingTargets.current
-    val currentStep = steps[stepIndex.coerceIn(0, steps.lastIndex)]
+    val rawCurrentStep = steps[stepIndex.coerceIn(0, steps.lastIndex)]
+    val currentStep = remember(rawCurrentStep, rotaryAction) {
+        if (rawCurrentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME) {
+            if (rotaryAction == RotaryAction.PROGRESS) {
+                rawCurrentStep.copy(
+                    title = "表圈调进度",
+                    description = "转表冠或滑边缘调节播放进度",
+                    actionHint = "滑一下表盘边缘试试",
+                    praiseText = "进度控圈就绪，点下一步",
+                    icon = Icons.Rounded.FastForward,
+                )
+            } else {
+                rawCurrentStep.copy(
+                    title = "表圈调音量",
+                    description = "转表冠或滑边缘调节音量",
+                    actionHint = "滑一下表盘边缘试试",
+                    praiseText = "音量控圈就绪，点下一步",
+                )
+            }
+        } else rawCurrentStep
+    }
     val accent = MaterialTheme.colorScheme.primary
     val goalDone = goalCompletedForStep == stepIndex
 
@@ -1816,17 +1895,23 @@ internal fun OnboardingGuideOverlay(
         }
     }
 
-    // Drive HomePager & ensure local library visibility only when needed during TUTORIAL
+    // Drive both HomePager & live PlayerOverlay cleanly on every act/step change (auto-dismissing stray volume/progress overlays!)
     LaunchedEffect(act, stepIndex) {
         when (act) {
             OnboardingAct.TUTORIAL -> {
                 if (currentStep.ensureLocalLibrary && libraryNetEaseMode) {
                     onEnsureLocalLibrary()
                 }
+                onSetPlayerOverlay(currentStep.targetOverlay)
                 onNavigateHomePage(currentStep.targetPage)
             }
-            OnboardingAct.FINALE -> onNavigateHomePage(1)
-            else -> Unit
+            OnboardingAct.FINALE -> {
+                onSetPlayerOverlay(PlayerOverlay.NONE)
+                onNavigateHomePage(1)
+            }
+            else -> {
+                onSetPlayerOverlay(PlayerOverlay.NONE)
+            }
         }
     }
 
@@ -1844,7 +1929,7 @@ internal fun OnboardingGuideOverlay(
     var lastValidSpotlight by remember { mutableStateOf<Rect?>(null) }
     if (spotlightRect != null) lastValidSpotlight = spotlightRect
     val apertureTarget = spotlightRect ?: lastValidSpotlight
-    val morphSpring = remember { spring<Float>(dampingRatio = 0.88f, stiffness = 220f) }
+    val morphSpring = remember { spring<Float>(dampingRatio = 0.92f, stiffness = 200f) }
     val animLeft by animateFloatAsState(apertureTarget?.left ?: 0f, morphSpring, label = "hole-l")
     val animTop by animateFloatAsState(apertureTarget?.top ?: 0f, morphSpring, label = "hole-t")
     val animRight by animateFloatAsState(apertureTarget?.right ?: 0f, morphSpring, label = "hole-r")
@@ -1854,13 +1939,15 @@ internal fun OnboardingGuideOverlay(
         animationSpec = tween(280, easing = FastOutSlowInEasing),
         label = "hole-vis",
     )
+    val isLiveOverlayStep = currentStep.targetOverlay != PlayerOverlay.NONE
     val scrimTargetAlpha = when {
         finishing || !entered -> 0f
-        spotlightRect != null -> if (isPhone) 0.68f else 0.66f
+        isLiveOverlayStep -> 0f
+        spotlightRect != null -> if (isPhone) 0.66f else 0.64f
         !isPhone && (currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE ||
-            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME) -> 0.52f
-        currentStep.targetPage == 2 -> if (isPhone) 0.28f else 0.20f
-        else -> 0.50f
+            currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME) -> 0.50f
+        currentStep.targetPage == 2 -> if (isPhone) 0.22f else 0.16f
+        else -> 0.46f
     }
     val scrimAlpha by animateFloatAsState(
         targetValue = scrimTargetAlpha,
@@ -1932,12 +2019,15 @@ internal fun OnboardingGuideOverlay(
             haptics.confirm()
         }
     }
-    LaunchedEffect(currentVolume, act, stepIndex, watchStepReady) {
+    LaunchedEffect(currentVolume, currentPlayerOverlay, act, stepIndex, watchStepReady) {
+        val rotaryMoved = abs(currentVolume - baselineVolume) >= 0.01f ||
+            currentPlayerOverlay == PlayerOverlay.VOLUME ||
+            currentPlayerOverlay == PlayerOverlay.PROGRESS
         if (act == OnboardingAct.TUTORIAL &&
             currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME &&
             watchStepReady &&
             !goalDone &&
-            abs(currentVolume - baselineVolume) >= 0.01f
+            rotaryMoved
         ) {
             goalCompletedForStep = stepIndex
             confettiOrigin = null
@@ -1948,7 +2038,8 @@ internal fun OnboardingGuideOverlay(
 
     LaunchedEffect(finishing) {
         if (finishing) {
-            delay(420L)
+            onSetPlayerOverlay(PlayerOverlay.NONE)
+            delay(380L)
             onFinish()
         }
     }
@@ -2055,14 +2146,14 @@ internal fun OnboardingGuideOverlay(
                                 .fillMaxSize()
                                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
                         ) {
-                            if (!isPhone && currentStep.targetPage == 2) {
+                            if (isLiveOverlayStep || (!isPhone && currentStep.targetPage == 2)) {
                                 drawRect(
                                     brush = Brush.verticalGradient(
                                         colorStops = arrayOf(
-                                            0.0f to Color.Black.copy(alpha = 0.12f),
-                                            0.50f to Color.Black.copy(alpha = 0.16f),
-                                            0.74f to Color.Black.copy(alpha = 0.72f),
-                                            1.0f to Color.Black.copy(alpha = 0.90f),
+                                            0.0f to Color.Transparent,
+                                            0.56f to Color.Transparent,
+                                            0.78f to Color.Black.copy(alpha = if (isPhone) 0.56f else 0.74f),
+                                            1.0f to Color.Black.copy(alpha = if (isPhone) 0.82f else 0.92f),
                                         ),
                                     ),
                                 )
@@ -2098,11 +2189,12 @@ internal fun OnboardingGuideOverlay(
                             }
                         }
 
-                        val isWatchLiveGesture = !isPhone && (
-                            currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE ||
-                                currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME
-                            )
-                        if (!isWatchLiveGesture) {
+                        val isLiveInteractiveCanvas = isLiveOverlayStep ||
+                            (!isPhone && (
+                                currentStep.goal == OnboardingInteractiveGoal.WATCH_SWIPE_PAGE ||
+                                    currentStep.goal == OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME
+                                ))
+                        if (!isLiveInteractiveCanvas) {
                             SpotlightTouchGuard(
                                 holeRect = spotlightRect,
                                 totalWidthPx = totalW,
@@ -2199,15 +2291,15 @@ internal fun OnboardingGuideOverlay(
                                             if (reduced) {
                                                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                                             } else {
-                                                (slideInHorizontally(spring(0.88f, 300f)) { direction * it / 7 } +
-                                                    fadeIn(tween(260, easing = FastOutSlowInEasing))) togetherWith
-                                                    (slideOutHorizontally(tween(180)) { -direction * it / 7 } +
-                                                        fadeOut(tween(160)))
+                                                (slideInHorizontally(spring(0.92f, 240f)) { direction * it / 10 } +
+                                                    fadeIn(tween(300, easing = FastOutSlowInEasing))) togetherWith
+                                                    (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -direction * it / 10 } +
+                                                        fadeOut(tween(180, easing = FastOutSlowInEasing)))
                                             }
                                         },
                                         label = "phone-tutorial-step",
                                     ) { idx ->
-                                        val s = steps[idx.coerceIn(0, steps.lastIndex)]
+                                        val s = if (idx == stepIndex) currentStep else steps[idx.coerceIn(0, steps.lastIndex)]
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -2383,7 +2475,7 @@ internal fun OnboardingGuideOverlay(
                                     },
                                     label = "watch-native-caption",
                                 ) { (idx, done, _) ->
-                                    val s = steps[idx.coerceIn(0, steps.lastIndex)]
+                                    val s = if (idx == stepIndex) currentStep else steps[idx.coerceIn(0, steps.lastIndex)]
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(2.dp),

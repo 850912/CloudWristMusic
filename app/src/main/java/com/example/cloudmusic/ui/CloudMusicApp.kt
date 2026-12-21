@@ -175,7 +175,7 @@ import kotlin.math.sin
 internal enum class BackdropMode(val title: String, val subtitle: String) {
     PLAIN("纯色", "最低功耗"), BLUR("封面模糊", "柔和沉浸"), FLUID("流体背景", "动态色场")
 }
-private enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, LYRIC_TUNING, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER, QUALITY_PICKER }
+internal enum class PlayerOverlay { NONE, VOLUME, PROGRESS, PLAYBACK_OPTIONS, LYRIC_SOURCE, LYRIC_TUNING, DOWNLOAD_QUALITY, SLEEP_TIMER, QUEUE, AUDIO_EFFECTS, COMMENTS, LYRIC_POSTER, EARBUD_CONTROLLER, QUALITY_PICKER }
 internal enum class SettingsSection(val title: String, val icon: ImageVector) {
     LYRICS("歌词与动效", Icons.Rounded.Lyrics),
     APPEARANCE("外观与主题", Icons.Rounded.Palette),
@@ -2168,12 +2168,13 @@ fun CloudMusicApp(
                                         PlayerOverlay.LYRIC_POSTER -> {
                                             val activeCloudId = (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
                                                 ?: activeCloudSongId?.takeIf { it > 0L }
+                                            val useOnboardingPosterDemo = showOnboarding && effectiveLyric == null
                                             LyricSharePosterPage(
-                                                title = title,
-                                                artist = artist,
+                                                title = if (useOnboardingPosterDemo && (title.isBlank() || title == "选择一首歌")) "云腕音乐" else title,
+                                                artist = if (useOnboardingPosterDemo && artist.isBlank()) "歌词海报与实况演示" else artist,
                                                 artwork = themeArtwork,
-                                                lyrics = effectiveLyric,
-                                                positionMs = position.value,
+                                                lyrics = if (useOnboardingPosterDemo) OnboardingDemoLyrics else effectiveLyric,
+                                                positionMs = if (useOnboardingPosterDemo) 8_000L else position.value,
                                                 cloudSongId = activeCloudId,
                                                 localTrackUri = if (isRemote) null else localTrackUri,
                                                 repository = netEaseDirect,
@@ -2247,8 +2248,11 @@ fun CloudMusicApp(
                             includeDisclaimer = showStartupDisclaimer && onboardingMode == OnboardingMode.FIRST_INSTALL,
                             currentHomePage = homePage,
                             currentVolume = musicVolume.current.toFloat(),
+                            rotaryAction = customization.rotaryAction,
+                            currentPlayerOverlay = playerOverlay,
                             libraryNetEaseMode = libraryNetEaseMode,
                             onNavigateHomePage = { page -> homePage = page },
+                            onSetPlayerOverlay = { overlay -> playerOverlay = overlay },
                             onEnsureLocalLibrary = { libraryNetEaseMode = false },
                             onDisclaimerConfirmed = { dontShowAgain ->
                                 if (dontShowAgain) {
@@ -2575,24 +2579,37 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
     val customization = LocalUiCustomization.current
     val reduced = LocalReducedMotion.current
     val animAllowed = enabled && !reduced && customization.animationsEnabled
-    var tapPulse by remember { mutableStateOf(false) }
-    LaunchedEffect(tapPulse) {
-        if (tapPulse) {
-            delay(50L)
-            tapPulse = false
+    var tapNonce by remember { mutableIntStateOf(0) }
+    var tapAnimating by remember { mutableStateOf(false) }
+    // Single synchronized GPU-phase spring Animatable — guaranteed full press+rebound cycle on tap even during track switch
+    val pressProgress = remember { Animatable(0f) }
+    LaunchedEffect(tapNonce) {
+        if (tapNonce <= 0 || !animAllowed) return@LaunchedEffect
+        tapAnimating = true
+        try {
+            pressProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 115, easing = FastOutSlowInEasing),
+            )
+            delay(28L)
+            if (!pressed) {
+                pressProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 340f),
+                )
+            }
+        } finally {
+            tapAnimating = false
         }
     }
-    val activePress = (pressed || tapPulse) && animAllowed
-    // Single synchronized GPU-phase spring Animatable — zero per-frame recomposition
-    val pressProgress = remember { Animatable(0f) }
-    LaunchedEffect(activePress, reduced) {
-        val target = if (activePress) 1f else 0f
+    LaunchedEffect(pressed, reduced) {
         if (reduced) {
-            pressProgress.snapTo(target)
-        } else {
+            pressProgress.snapTo(if (pressed && animAllowed) 1f else 0f)
+        } else if (!tapAnimating) {
+            val target = if (pressed && animAllowed) 1f else 0f
             pressProgress.animateTo(
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.52f, stiffness = 580f),
+                animationSpec = if (target > 0.5f) tween(100, easing = FastOutSlowInEasing) else spring(dampingRatio = 0.56f, stiffness = 340f),
             )
         }
     }
@@ -2612,7 +2629,7 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
     FilledIconButton(
         onClick = {
             haptics.tap()
-            if (animAllowed) tapPulse = true
+            if (animAllowed) tapNonce++
             onClick()
         },
         enabled = enabled,
@@ -2631,7 +2648,8 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
                 it,
                 label,
                 Modifier.size(if (primary) 30.dp else 23.dp).graphicsLayer {
-                    rotationZ = skipTiltDir * 10f * pressProgress.value
+                    rotationZ = skipTiltDir * 13f * pressProgress.value
+                    translationX = skipTiltDir * 3.dp.toPx() * pressProgress.value
                 },
                 tint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
                     else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White,
