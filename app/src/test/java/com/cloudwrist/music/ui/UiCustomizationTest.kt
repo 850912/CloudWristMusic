@@ -13,6 +13,8 @@ class UiCustomizationTest {
         val preferences = preferences(mutableMapOf())
         val custom = UiCustomization(
             animationMode = AnimationMode.OFF,
+            lyricSpringSpeed = 160,
+            lyricStaggerScale = 70,
             lyricSpacing = 18,
             lyricLetterSpacing = 6,
             backgroundStrength = 15,
@@ -43,6 +45,8 @@ class UiCustomizationTest {
     fun corruptPreferenceValuesCannotCreateExtremeAnimations() {
         val loaded = UiCustomization.load(preferences(mutableMapOf(
             "animation_mode" to "REMOVED_STYLE",
+            "lyric_spring_speed" to 999,
+            "lyric_stagger_scale" to -50,
             "lyric_spacing" to 999,
             "lyric_letter_spacing" to -99,
             "background_strength" to -50,
@@ -58,6 +62,8 @@ class UiCustomizationTest {
             "rotary_action" to "UNKNOWN",
         )))
         assertEquals(AnimationMode.EXPRESSIVE, loaded.animationMode)
+        assertEquals(220, loaded.lyricSpringSpeed)
+        assertEquals(0, loaded.lyricStaggerScale)
         assertEquals(24, loaded.lyricSpacing)
         assertEquals(-5, loaded.lyricLetterSpacing)
         assertEquals(0, loaded.backgroundStrength)

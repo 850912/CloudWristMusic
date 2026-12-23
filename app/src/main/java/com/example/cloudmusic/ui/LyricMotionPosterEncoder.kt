@@ -116,7 +116,7 @@ internal object LyricMotionPosterEncoder {
     private const val VIDEO_BITRATE_HD = 16_000_000
     private const val VIDEO_WIDTH_FALLBACK = 720
     private const val VIDEO_BITRATE_FALLBACK = 9_000_000
-    private const val MOTION_PHOTO_COVER_MIN_WIDTH = 1440
+    private const val MOTION_PHOTO_COVER_MIN_WIDTH = 2160
     private const val FPS = 30
     private const val MAX_CLIP_DURATION_MS = 180_000L
     private const val MIN_CLIP_DURATION_MS = 2_500L

@@ -40,6 +40,22 @@ object ListeningStatsSync {
     const val DEFAULT_PORT = 18923
     private const val MAX_JSON_BYTES = 4 * 1024 * 1024
     private const val MAX_AUDIO_BYTES = 64 * 1024 * 1024
+    private const val MAX_HEADER_LINE_LEN = 4096
+
+    @Volatile
+    var pairingToken: String? = null
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        val ab = a.toByteArray(Charsets.UTF_8)
+        val bb = b.toByteArray(Charsets.UTF_8)
+        if (ab.size != bb.size) return false
+        var diff = 0
+        for (i in ab.indices) diff = diff or (ab[i].toInt() xor bb[i].toInt())
+        return diff == 0
+    }
+
+    private fun tokenHeaderLine(): String =
+        pairingToken?.takeIf { it.isNotBlank() }?.let { "X-Sync-Token: $it\r\n" }.orEmpty()
 
     fun localLanIp(): String? = runCatching {
         val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
@@ -162,9 +178,11 @@ object ListeningStatsSync {
                                 val path = requestLine.split(' ').getOrNull(1).orEmpty()
                                 val headers = mutableMapOf<String, String>()
                                 var contentLength = 0
-                                while (true) {
+                                var headerCount = 0
+                                while (headerCount < 64) {
                                     val line = readAsciiLine(input) ?: break
                                     if (line.isEmpty()) break
+                                    headerCount++
                                     val colon = line.indexOf(':')
                                     if (colon > 0) {
                                         val k = line.substring(0, colon).trim().lowercase()
@@ -177,6 +195,14 @@ object ListeningStatsSync {
                                 }
 
                                 val out = BufferedOutputStream(s.getOutputStream())
+                                val requiredToken = pairingToken
+                                if (!requiredToken.isNullOrBlank()) {
+                                    val provided = headers["x-sync-token"].orEmpty()
+                                    if (!constantTimeEquals(requiredToken, provided)) {
+                                        writeHttpResponse(out, 403, """{"ok":false,"error":"unauthorized"}""".toByteArray())
+                                        return@use
+                                    }
+                                }
                                 if (path.startsWith("/downloaded-ids")) {
                                     val idsArr = JSONArray()
                                     downloadRepository?.tracks?.value?.forEach { idsArr.put(it.id) }
@@ -210,21 +236,22 @@ object ListeningStatsSync {
                                         writeHttpResponse(out, 400, """{"ok":false,"error":"empty"}""".toByteArray())
                                         return@use
                                     }
-                                    val audioBytes = readExact(input, contentLength)
                                     val trackId = headers["x-track-id"]?.toLongOrNull() ?: 0L
                                     val title = decodeHeader(headers["x-track-title"].orEmpty())
                                     val artist = decodeHeader(headers["x-track-artist"].orEmpty())
                                     val album = decodeHeader(headers["x-track-album"].orEmpty())
                                     val durationMs = headers["x-track-duration"]?.toLongOrNull() ?: 0L
                                     val ext = headers["x-track-ext"].orEmpty().ifBlank { "mp3" }
-                                    val saved = downloadRepository.importTransferredTrack(
+                                    // Stream directly from socket to disk in 32KB chunks (zero 64MB heap OOM on Wear OS)
+                                    val saved = downloadRepository.importTransferredTrackStream(
                                         id = trackId,
                                         title = title,
                                         artist = artist,
                                         album = album,
                                         durationMs = durationMs,
                                         ext = ext,
-                                        audioBytes = audioBytes,
+                                        inputStream = input,
+                                        expectedBytes = contentLength.toLong(),
                                     )
                                     if (saved != null) {
                                         onTrackReceived(saved.title)
@@ -438,7 +465,7 @@ object ListeningStatsSync {
         }.getOrDefault(false)
     }
 
-        internal suspend fun sendTrackToHost(
+    internal suspend fun sendTrackToHost(
         hostInput: String,
         track: DownloadedNetEaseTrack,
         socketFactory: javax.net.SocketFactory? = null,
@@ -448,20 +475,21 @@ object ListeningStatsSync {
         if (!file.isFile || file.length() <= 0L) {
             return@withContext (false to "本地音频文件不存在")
         }
-        if (file.length() > MAX_AUDIO_BYTES) {
+        val fileLen = file.length()
+        if (fileLen > MAX_AUDIO_BYTES) {
             return@withContext (false to "文件超过 64MB 限制")
         }
         try {
-            val bytes = file.readBytes()
             val ext = file.extension.ifBlank { "mp3" }
             (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 5_000)
-                sock.soTimeout = 25_000
-                val out = BufferedOutputStream(sock.getOutputStream())
+                sock.soTimeout = 30_000
+                val out = BufferedOutputStream(sock.getOutputStream(), 32 * 1024)
                 val reqHeader = "POST /upload-track HTTP/1.1\r\n" +
                     "Host: $host:$port\r\n" +
+                    tokenHeaderLine() +
                     "Content-Type: application/octet-stream\r\n" +
-                    "Content-Length: ${bytes.size}\r\n" +
+                    "Content-Length: $fileLen\r\n" +
                     "X-Track-Id: ${track.id}\r\n" +
                     "X-Track-Title: ${encodeHeader(track.title)}\r\n" +
                     "X-Track-Artist: ${encodeHeader(track.artist)}\r\n" +
@@ -470,7 +498,16 @@ object ListeningStatsSync {
                     "X-Track-Ext: $ext\r\n" +
                     "Connection: close\r\n\r\n"
                 out.write(reqHeader.toByteArray(Charsets.US_ASCII))
-                out.write(bytes)
+                file.inputStream().buffered(32 * 1024).use { fis ->
+                    val buf = ByteArray(32 * 1024)
+                    var remaining = fileLen
+                    while (remaining > 0L) {
+                        val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        remaining -= n
+                    }
+                }
                 out.flush()
 
                 val input = BufferedInputStream(sock.getInputStream())
@@ -488,7 +525,8 @@ object ListeningStatsSync {
     }
 
     /**
-     * Transfers any local Song (via filePath or ContentResolver Uri) from Phone to Watch over Wi-Fi LAN TCP.
+     * Transfers any local Song (via filePath or ContentResolver Uri) from Phone to Watch over Wi-Fi LAN TCP
+     * using streaming chunked I/O (zero 64MB heap spike).
      */
     internal suspend fun sendLocalSongToHost(
         context: Context,
@@ -497,30 +535,15 @@ object ListeningStatsSync {
         socketFactory: javax.net.SocketFactory? = null,
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput) ?: return@withContext (false to "未找到手表 IP，请先在同步页输入或等待发现")
-        val bytes: ByteArray?
-        val ext: String
         val directFile = song.filePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        var tempFile: File? = null
+        val sourceFile: File
+        val ext: String
         if (directFile != null) {
             if (directFile.length() > MAX_AUDIO_BYTES) return@withContext (false to "「${song.title}」超过 64MB 限制")
-            bytes = runCatching { directFile.readBytes() }.getOrNull()
+            sourceFile = directFile
             ext = directFile.extension.ifBlank { "mp3" }
         } else {
-            val loaded: ByteArray? = runCatching {
-                context.contentResolver.openInputStream(android.net.Uri.parse(song.contentUri))?.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > MAX_AUDIO_BYTES) return@use null
-                        out.write(buf, 0, n)
-                    }
-                    out.toByteArray()
-                }
-            }.getOrNull()
-            bytes = loaded
             val mime = runCatching { context.contentResolver.getType(android.net.Uri.parse(song.contentUri)) }.getOrNull().orEmpty()
             ext = when {
                 mime.contains("flac", true) -> "flac"
@@ -529,20 +552,42 @@ object ListeningStatsSync {
                 mime.contains("wav", true) -> "wav"
                 else -> "mp3"
             }
-        }
-        if (bytes == null || bytes.isEmpty()) {
-            return@withContext (false to "无法读取「${song.title}」音频文件")
+            val staged = File(context.applicationContext.cacheDir, "lan_send_${System.nanoTime()}.$ext")
+            val copied = runCatching {
+                context.contentResolver.openInputStream(android.net.Uri.parse(song.contentUri))?.use { input ->
+                    staged.outputStream().buffered(32 * 1024).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_AUDIO_BYTES) return@use -1L
+                            out.write(buf, 0, n)
+                        }
+                        total
+                    }
+                } ?: -1L
+            }.getOrDefault(-1L)
+            if (copied <= 0L) {
+                runCatching { staged.delete() }
+                return@withContext (false to "无法读取「${song.title}」音频文件（或超过 64MB）")
+            }
+            tempFile = staged
+            sourceFile = staged
         }
         try {
+            val fileLen = sourceFile.length()
             val numericId = song.cloudId?.takeIf { it > 0L } ?: kotlin.math.abs(song.id.hashCode().toLong()).coerceAtLeast(1L)
             (socketFactory?.createSocket() ?: Socket()).use { sock ->
                 sock.connect(InetSocketAddress(host, port), 5_000)
-                sock.soTimeout = 25_000
-                val out = BufferedOutputStream(sock.getOutputStream())
+                sock.soTimeout = 30_000
+                val out = BufferedOutputStream(sock.getOutputStream(), 32 * 1024)
                 val reqHeader = "POST /upload-track HTTP/1.1\r\n" +
                     "Host: $host:$port\r\n" +
+                    tokenHeaderLine() +
                     "Content-Type: application/octet-stream\r\n" +
-                    "Content-Length: ${bytes.size}\r\n" +
+                    "Content-Length: $fileLen\r\n" +
                     "X-Track-Id: $numericId\r\n" +
                     "X-Track-Title: ${encodeHeader(song.title)}\r\n" +
                     "X-Track-Artist: ${encodeHeader(song.artist)}\r\n" +
@@ -551,7 +596,16 @@ object ListeningStatsSync {
                     "X-Track-Ext: $ext\r\n" +
                     "Connection: close\r\n\r\n"
                 out.write(reqHeader.toByteArray(Charsets.US_ASCII))
-                out.write(bytes)
+                sourceFile.inputStream().buffered(32 * 1024).use { fis ->
+                    val buf = ByteArray(32 * 1024)
+                    var remaining = fileLen
+                    while (remaining > 0L) {
+                        val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        remaining -= n
+                    }
+                }
                 out.flush()
 
                 val input = BufferedInputStream(sock.getInputStream())
@@ -565,6 +619,8 @@ object ListeningStatsSync {
             }
         } catch (e: Exception) {
             false to "传输失败：${e.message?.take(40) ?: "请确认同 Wi-Fi 且手表已打开云腕音乐"}"
+        } finally {
+            runCatching { tempFile?.delete() }
         }
     }
 
@@ -610,7 +666,7 @@ object ListeningStatsSync {
 
     private fun readAsciiLine(input: BufferedInputStream): String? {
         val sb = StringBuilder()
-        while (true) {
+        while (sb.length < MAX_HEADER_LINE_LEN) {
             val b = input.read()
             if (b == -1) return if (sb.isEmpty()) null else sb.toString()
             if (b == '\n'.code) break

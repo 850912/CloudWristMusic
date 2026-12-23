@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -593,6 +595,7 @@ internal fun NetEaseDirectRootPage(
     onOpenToplists: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenCloudDrive: () -> Unit = {},
     onOpenPlaylist: (NetEasePlaylist) -> Unit,
     onOpenSearch: (String) -> Unit,
     onSwitchToLocal: () -> Unit,
@@ -979,13 +982,25 @@ internal fun NetEaseDirectRootPage(
                                 onClick = onOpenProfile,
                             )
                         }
-                        NetEaseQuickPill(
-                            icon = Icons.Rounded.DownloadDone,
-                            label = "离线缓存",
-                            active = false,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = onOpenDownloads,
-                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            NetEaseQuickPill(
+                                icon = Icons.Rounded.Cloud,
+                                label = "音乐云盘",
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenCloudDrive,
+                            )
+                            NetEaseQuickPill(
+                                icon = Icons.Rounded.DownloadDone,
+                                label = "离线缓存",
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenDownloads,
+                            )
+                        }
                     }
                 }
             }
@@ -1523,27 +1538,103 @@ internal fun NetEaseTrackListPage(
                     }
                 }
             }
-            if (playlistId != null && playlistId > 0L) {
-                item {
-                    NetEaseQuickPill(
-                        icon = if (playlistSubscribed) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                        label = if (playlistSubscribed) "已收藏此歌单" else "收藏歌单到网易云",
-                        active = playlistSubscribed,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        onClick = {
-                            haptics.tap()
-                            val next = !playlistSubscribed
-                            scope.launch {
-                                val ok = repository.subscribePlaylist(playlistId, next)
-                                if (ok) {
-                                    playlistSubscribed = next
-                                    Toast.makeText(ctx, if (next) "已收藏歌单" else "已取消收藏", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(ctx, "操作失败，请先登录网易云", Toast.LENGTH_SHORT).show()
+            item {
+                val failedTasks by downloadRepository.failedTasks.collectAsStateWithLifecycle()
+                var batchRunning by remember { mutableStateOf(false) }
+                var batchProgressText by remember { mutableStateOf("") }
+                var retryRunning by remember { mutableStateOf(false) }
+                val concurrency = if (isPhone) 3 else 2
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        NetEaseQuickPill(
+                            icon = Icons.Rounded.DownloadForOffline,
+                            label = if (batchRunning) batchProgressText.ifBlank { "多线程下载中…" } else "多线程下载全部",
+                            active = batchRunning,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (batchRunning) return@NetEaseQuickPill
+                                haptics.tap()
+                                val targetList = displayTracks.ifEmpty { tracks }
+                                if (targetList.isEmpty()) return@NetEaseQuickPill
+                                batchRunning = true
+                                batchProgressText = "0/${targetList.size}"
+                                scope.launch {
+                                    val (ok, fail) = downloadRepository.downloadBatchConcurrently(
+                                        tracks = targetList,
+                                        directRepo = repository,
+                                        lyricsRepo = lyricsRepository,
+                                        quality = dlQuality,
+                                        concurrency = concurrency,
+                                    ) { done, total, _ ->
+                                        batchProgressText = "$done/$total"
+                                    }
+                                    batchRunning = false
+                                    batchProgressText = ""
+                                    if (ok > 0) onDownloadsChanged()
+                                    val msg = when {
+                                        ok == 0 && fail == 0 -> "当前列表歌曲均已下载"
+                                        fail == 0 -> "多线程下载完成 · 共 $ok 首"
+                                        else -> "完成 $ok 首，失败 $fail 首（可一键重试）"
+                                    }
+                                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                        if (playlistId != null && playlistId > 0L) {
+                            NetEaseQuickPill(
+                                icon = if (playlistSubscribed) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                                label = if (playlistSubscribed) "已收藏" else "收藏歌单",
+                                active = playlistSubscribed,
+                                modifier = Modifier.weight(0.85f),
+                                onClick = {
+                                    haptics.tap()
+                                    val next = !playlistSubscribed
+                                    scope.launch {
+                                        val ok = repository.subscribePlaylist(playlistId, next)
+                                        if (ok) {
+                                            playlistSubscribed = next
+                                            Toast.makeText(ctx, if (next) "已收藏歌单" else "已取消收藏", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(ctx, "操作失败，请先登录网易云", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (failedTasks.isNotEmpty()) {
+                        NetEaseQuickPill(
+                            icon = Icons.Rounded.Refresh,
+                            label = if (retryRunning) "正在多线程重试…" else "一键重试失败下载 (${failedTasks.size} 首)",
+                            active = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (retryRunning) return@NetEaseQuickPill
+                                haptics.tap()
+                                retryRunning = true
+                                scope.launch {
+                                    val (ok, fail) = downloadRepository.retryAllFailed(
+                                        directRepo = repository,
+                                        lyricsRepo = lyricsRepository,
+                                        concurrency = concurrency,
+                                    )
+                                    retryRunning = false
+                                    if (ok > 0) onDownloadsChanged()
+                                    Toast.makeText(
+                                        ctx,
+                                        if (fail == 0) "全部重试成功 ($ok 首)" else "重试成功 $ok 首，仍失败 $fail 首",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1851,39 +1942,47 @@ internal fun NetEaseTrackListPage(
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 } else {
-                    userPlaylists.take(6).forEach { pl ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .clickable {
-                                    addToPlaylistTarget = null
-                                    scope.launch {
-                                        val ok = repository.addTrackToPlaylist(pl.id, targetTrack.id)
-                                        Toast.makeText(
-                                            ctx,
-                                            if (ok) "已加入「${pl.name}」" else "加入歌单失败，请检查权限",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        userPlaylists.forEach { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .clickable {
+                                        addToPlaylistTarget = null
+                                        scope.launch {
+                                            val ok = repository.addTrackToPlaylist(pl.id, targetTrack.id)
+                                            Toast.makeText(
+                                                ctx,
+                                                if (ok) "已加入「${pl.name}」" else "加入歌单失败，请检查权限",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
                                     }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                pl.name,
-                                fontSize = 12.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                "${pl.trackCount}首",
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    pl.name,
+                                    fontSize = 12.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "${pl.trackCount}首",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -2067,15 +2166,98 @@ internal fun NetEaseDownloadsPage(
     directRepository: NetEaseDirectRepository? = null,
 ) {
     val downloadedTracks by downloadRepository.tracks.collectAsStateWithLifecycle()
+    val failedTasks by downloadRepository.failedTasks.collectAsStateWithLifecycle()
     val autoWifiCache by downloadRepository.autoCacheLikedOnWifi.collectAsStateWithLifecycle()
     val maxCacheMb by downloadRepository.maxCacheSizeMb.collectAsStateWithLifecycle()
+    val isPhone = LocalIsPhone.current
     val scope = rememberCoroutineScope()
     val haptics = rememberWatchHaptics()
     val context = LocalContext.current
     var syncingWifi by remember { mutableStateOf(false) }
+    var retryingFailed by remember { mutableStateOf(false) }
+    var retryProgressText by remember { mutableStateOf("") }
 
-    WatchList(compact = true) { spec ->
+    WatchList(compact = !isPhone) { spec ->
         item { WatchPageHeader("已下载", SurfaceTransformation(spec), action = onRescanWatch) }
+        if (failedTasks.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f))
+                        .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "下载失败 / 中断（${failedTasks.size} 首）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    failedTasks.take(4).forEach { ft ->
+                        Text(
+                            "• ${ft.title} · ${ft.reason}",
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (failedTasks.size > 4) {
+                        Text(
+                            "… 另有 ${failedTasks.size - 4} 首未完成",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        NetEaseQuickPill(
+                            icon = Icons.Rounded.Refresh,
+                            label = if (retryingFailed) retryProgressText.ifBlank { "重试中…" } else "一键多线程重试",
+                            active = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (retryingFailed) return@NetEaseQuickPill
+                                haptics.tap()
+                                retryingFailed = true
+                                retryProgressText = "0/${failedTasks.size}"
+                                scope.launch {
+                                    val (ok, fail) = downloadRepository.retryAllFailed(
+                                        directRepo = directRepository,
+                                        concurrency = if (isPhone) 3 else 2,
+                                    ) { done, total, _ ->
+                                        retryProgressText = "$done/$total"
+                                    }
+                                    retryingFailed = false
+                                    retryProgressText = ""
+                                    if (ok > 0) onDownloadsChanged()
+                                    Toast.makeText(
+                                        context,
+                                        if (fail == 0) "全部重试成功 · 共 $ok 首" else "重试成功 $ok 首，仍失败 $fail 首",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        )
+                        NetEaseQuickPill(
+                            icon = Icons.Rounded.ClearAll,
+                            label = "清空",
+                            active = false,
+                            modifier = Modifier.weight(0.55f),
+                            onClick = {
+                                haptics.tap()
+                                downloadRepository.clearAllFailures()
+                            },
+                        )
+                    }
+                }
+            }
+        }
         item {
             ToggleRow(
                 title = "仅 Wi-Fi 自动缓存红心前 30 首",
@@ -2159,7 +2341,7 @@ internal fun NetEaseDownloadsPage(
                 )
             }
         }
-        if (downloadedTracks.isEmpty() && watchNetEaseSongs.isEmpty()) {
+        if (downloadedTracks.isEmpty() && watchNetEaseSongs.isEmpty() && failedTasks.isEmpty()) {
             item {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 10.dp),

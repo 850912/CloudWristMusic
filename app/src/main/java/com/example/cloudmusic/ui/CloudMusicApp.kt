@@ -209,7 +209,7 @@ private val LocalCoverTone = staticCompositionLocalOf { Color(0xFF403842) }
 private val LocalCoverLuminance = staticCompositionLocalOf { 0.25f }
 private val LocalSecondaryCoverTone = staticCompositionLocalOf { Color(0xFF323A52) }
 private val OptionCorner = 28.dp
-private val SongCorner = 32.dp
+internal val SongCorner = 32.dp
 private val SongPressedCorner = 15.dp
 private val OptionPressedCorner = 14.dp
 private val OptionPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
@@ -337,7 +337,8 @@ fun CloudMusicApp(
     var qualityPickerFromOptions by rememberSaveable { mutableStateOf(false) }
     val musicVolume = rememberMusicVolume()
     var sourceSongs by remember { mutableStateOf(emptyList<Song>()) }
-    val handoffIsPhone = LocalIsPhone.current
+    val isPhone = rememberIsPhoneDevice()
+    val handoffIsPhone = isPhone
     val deleteRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -371,7 +372,7 @@ fun CloudMusicApp(
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
     val listeningStats = remember(context) { ListeningStatsRepository.getInstance(context) }
     val unifiedFavorites = remember(context) { UnifiedFavoritesRepository.getInstance(context) }
-    val netEaseDownloads = remember { NetEaseDownloadRepository(context) }
+    val netEaseDownloads = remember { NetEaseDownloadRepository.getInstance(context) }
     DisposableEffect(handoffIsPhone, listeningStats, unifiedFavorites, netEaseDownloads) {
         DeviceSyncScheduler.start(
             context = context,
@@ -398,9 +399,6 @@ fun CloudMusicApp(
     val loudnessNorm by PlaybackExtrasHost.loudnessNorm.collectAsStateWithLifecycle()
     val smoothFade by PlaybackExtrasHost.smoothFade.collectAsStateWithLifecycle()
     val crossfadeSeconds by PlaybackExtrasHost.crossfadeSeconds.collectAsStateWithLifecycle()
-    val isPhoneInit = LocalIsPhone.current
-    LaunchedEffect(isPhoneInit) {
-    }
     val carLyricBroadcast by PlaybackExtrasHost.carLyricBroadcast.collectAsStateWithLifecycle()
     val customEqBands by playerConnection.customEqBands.collectAsStateWithLifecycle()
     val playbackSpeed by playerConnection.playbackSpeed.collectAsStateWithLifecycle()
@@ -546,8 +544,8 @@ fun CloudMusicApp(
         runCatching {
             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
             val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
-            (pi.versionName.orEmpty().ifBlank { "1.1.0.0" }) to code
-        }.getOrDefault("1.1.0.0" to 0L)
+            (pi.versionName.orEmpty().ifBlank { "1.2.0.0" }) to code
+        }.getOrDefault("1.2.0.0" to 0L)
     }
     val appVersionName = appVersionInfo.first
     val appVersionCode = appVersionInfo.second
@@ -613,6 +611,9 @@ fun CloudMusicApp(
     LaunchedEffect(permissionGranted) { reload() }
 
     val isRemote = cloudActive && (currentRoute == "cloud_home" || playerOverlay != PlayerOverlay.NONE)
+    LaunchedEffect(lifecycleState) {
+        PlaybackHandoffManager.setForegroundActive(lifecycleState.isAtLeast(Lifecycle.State.STARTED))
+    }
     LaunchedEffect(local.playing, homePage, currentRoute, playerOverlay, reduced, lifecycleState, isRemote) {
         val needsPosition = !isRemote && ((currentRoute == "home" && homePage > 0) || playerOverlay == PlayerOverlay.PROGRESS)
         if (needsPosition && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -729,8 +730,6 @@ fun CloudMusicApp(
     val secondaryCoverTone = artworkTheme.secondarySeed
     val coverLuminance = artworkTheme.coverLuminance
     val accent = colors.primary
-
-    val isPhone = rememberIsPhoneDevice()
 
     val onboardingTargetRegistry = remember { OnboardingTargetRegistry() }
     CompositionLocalProvider(
@@ -910,6 +909,7 @@ fun CloudMusicApp(
             fun DestinationScreen(
                 surface: BackdropSurface = BackdropSurface.LIST,
                 showPhoneBack: Boolean = currentRoute != "home",
+                isHomeRoute: Boolean = false,
                 content: @Composable BoxScope.() -> Unit,
             ) {
                 DisposableEffect(Unit) {
@@ -921,6 +921,7 @@ fun CloudMusicApp(
                 } else {
                     null
                 }
+                val reserveMiniPlayer = isPhone && hasActiveTrack && !isHomeRoute
                 CompositionLocalProvider(LocalPhoneBack provides backAction) {
                     Box(
                         Modifier.fillMaxSize().drawBehind {
@@ -929,7 +930,16 @@ fun CloudMusicApp(
                         },
                     ) {
                         Backdrop(backdropImage, surface, sharedAuroraPhase)
-                        content()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (reserveMiniPlayer) {
+                                        Modifier.navigationBarsPadding().padding(bottom = 80.dp)
+                                    } else Modifier
+                                ),
+                            content = content,
+                        )
                     }
                 }
             }
@@ -973,7 +983,10 @@ fun CloudMusicApp(
                         userSwipeEnabled = currentRoute != "home",
                     ) {
                         composable("home") {
-                            DestinationScreen(if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST) {
+                            DestinationScreen(
+                                surface = if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST,
+                                isHomeRoute = true,
+                            ) {
                             LaunchedEffect(Unit) { cloudActive = false }
                             val showDemoOnboardingLyrics = showOnboarding && effectiveLyric == null && homePage == 2
                             val onboardingDemoPosState = remember { mutableLongStateOf(0L) }
@@ -1002,7 +1015,7 @@ fun CloudMusicApp(
                             val homeArtist = if (showDemoOnboardingLyrics && localArtist.isBlank()) "AMLL 逐字弹簧歌词" else localArtist
                             HomePager(
                                 homeTitle, homeArtist, artwork, homePlaying, homePosState, homeDurMs,
-                                songs, loading, error ?: local.error, local.mediaId, permissionGranted,
+                                songs, loading, error, local.mediaId, permissionGranted,
                                 homeLyric, if (showDemoOnboardingLyrics) false else lyric.second, lyricSize, lyricBlur, radius, strength, lyricCentered, lyricSimplify,
                                 remember(title, artist, lyricOffset, songLyricOffsetNonce) {
                                     songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000)
@@ -1122,6 +1135,7 @@ fun CloudMusicApp(
                                         onOpenToplists = { navController.navigate("netease/toplists") },
                                         onOpenProfile = { navController.navigate("netease/profile") },
                                         onOpenDownloads = { navController.navigate("netease/downloads") },
+                                        onOpenCloudDrive = { navController.navigate("netease/cloud_drive") },
                                         onOpenPlaylist = { pl ->
                                             val encoded = Uri.encode(pl.name)
                                             navController.navigate("netease/playlist/${pl.id}/$encoded")
@@ -1143,7 +1157,10 @@ fun CloudMusicApp(
                         }
 
                         composable("cloud_home") {
-                            DestinationScreen(if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST) {
+                            DestinationScreen(
+                                surface = if (homePage == 2) BackdropSurface.LYRICS else if (homePage == 1) BackdropSurface.PLAYER else BackdropSurface.LIST,
+                                isHomeRoute = true,
+                            ) {
                             LaunchedEffect(Unit) { cloudActive = true }
                             if (remote.connected && remote.accessGranted) {
                                 HomePager(
@@ -1204,6 +1221,7 @@ fun CloudMusicApp(
                                 onOpenToplists = { navController.navigate("netease/toplists") },
                                 onOpenProfile = { navController.navigate("netease/profile") },
                                 onOpenDownloads = { navController.navigate("netease/downloads") },
+                                onOpenCloudDrive = { navController.navigate("netease/cloud_drive") },
                                 onOpenPlaylist = { pl ->
                                     val encoded = Uri.encode(pl.name)
                                     navController.navigate("netease/playlist/${pl.id}/$encoded")
@@ -1315,6 +1333,32 @@ fun CloudMusicApp(
                                 onDownloadsChanged = { scope.launch { reload() } },
                             )
                                                     }
+                        }
+
+                        composable("netease/cloud_drive") {
+                            DestinationScreen(BackdropSurface.LIST) {
+                            NetEaseTrackListPage(
+                                title = "音乐云盘",
+                                loader = { netEaseDirect.fetchCloudDriveTracks(limit = 50, offset = 0) },
+                                loadMore = { offset -> netEaseDirect.fetchCloudDriveTracks(limit = 50, offset = offset) },
+                                emptyMessage = "云盘暂无歌曲或未登录",
+                                repository = netEaseDirect,
+                                downloadRepository = netEaseDownloads,
+                                lyricsRepository = lyricsRepository,
+                                activeNetEaseSongId = local.netEaseSongId,
+                                onPlayTrack = { track, trackQueue ->
+                                    cloudActive = false
+                                    playerConnection.playNetEase(track, trackQueue)
+                                    homePage = 1
+                                    navController.popBackStack("home", false)
+                                },
+                                onPlayNext = { track ->
+                                    playerConnection.playNextNetEase(track)
+                                    Toast.makeText(context, "已添加到下一首播放：${track.title}", Toast.LENGTH_SHORT).show()
+                                },
+                                onDownloadsChanged = { scope.launch { reload() } },
+                            )
+                            }
                         }
 
                         composable("netease/downloads") {
@@ -2204,6 +2248,104 @@ fun CloudMusicApp(
                             }
                         }
                     }
+                    if (isPhone && hasActiveTrack && currentRoute != "home" && currentRoute != "cloud_home" && playerOverlay == PlayerOverlay.NONE) {
+                        var miniSwipeX by remember { mutableFloatStateOf(0f) }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .widthIn(max = 520.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                                .pointerInput(isRemote) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { miniSwipeX = 0f },
+                                        onHorizontalDrag = { _, dragAmount -> miniSwipeX += dragAmount },
+                                        onDragEnd = {
+                                            when {
+                                                miniSwipeX < -72f -> if (isRemote) CloudSessionBridge.next() else playerConnection.next()
+                                                miniSwipeX > 72f -> if (isRemote) CloudSessionBridge.previous() else playerConnection.previous()
+                                            }
+                                            miniSwipeX = 0f
+                                        },
+                                    )
+                                }
+                                .clickable {
+                                    homePage = 1
+                                    navController.popBackStack("home", inclusive = false)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Cover(
+                                    artwork = themeArtwork,
+                                    modifier = Modifier.size(40.dp),
+                                    title = title,
+                                    artist = artist,
+                                    cornerRadius = 10.dp,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        title.ifBlank { "云腕音乐" },
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        artist.ifBlank { "左右滑动切歌 · 点击返回播放页" },
+                                        fontSize = 11.sp,
+                                        color = Secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                val miniPlaying = if (isRemote) remote.playing else local.playing
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f))
+                                        .clickable {
+                                            if (isRemote) CloudSessionBridge.toggle() else playerConnection.toggle()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (miniPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (miniPlaying) "暂停" else "播放",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            if (isRemote) CloudSessionBridge.next() else playerConnection.next()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.SkipNext,
+                                        contentDescription = "下一首",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (!isPhone && aodMinimalMode) {
                         val parsedAodLines = remember(effectiveLyric) {
                             effectiveLyric?.let { LyricTimeline.parse(it, preferWordSynced = false) }.orEmpty()
@@ -2578,46 +2720,19 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
     val pressed by interaction.collectIsPressedAsState()
     val customization = LocalUiCustomization.current
     val reduced = LocalReducedMotion.current
+    val isPhone = LocalIsPhone.current
     val animAllowed = enabled && !reduced && customization.animationsEnabled
-    var tapNonce by remember { mutableIntStateOf(0) }
-    var tapAnimating by remember { mutableStateOf(false) }
-    // Single synchronized GPU-phase spring Animatable — guaranteed full press+rebound cycle on tap even during track switch
-    val pressProgress = remember { Animatable(0f) }
-    LaunchedEffect(tapNonce) {
-        if (tapNonce <= 0 || !animAllowed) return@LaunchedEffect
-        tapAnimating = true
-        try {
-            pressProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 115, easing = FastOutSlowInEasing),
-            )
-            delay(28L)
-            if (!pressed) {
-                pressProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 340f),
-                )
-            }
-        } finally {
-            tapAnimating = false
-        }
-    }
-    LaunchedEffect(pressed, reduced) {
-        if (reduced) {
-            pressProgress.snapTo(if (pressed && animAllowed) 1f else 0f)
-        } else if (!tapAnimating) {
-            val target = if (pressed && animAllowed) 1f else 0f
-            pressProgress.animateTo(
-                targetValue = target,
-                animationSpec = if (target > 0.5f) tween(100, easing = FastOutSlowInEasing) else spring(dampingRatio = 0.56f, stiffness = 340f),
-            )
-        }
-    }
     val skipTiltDir = when (icon) {
         Icons.Rounded.SkipPrevious -> -1f
         Icons.Rounded.SkipNext -> 1f
         else -> 0f
     }
+    // Lightweight single GPU-phase animation without competing LaunchedEffects or per-frame shape morphing
+    val pressProgress by animateFloatAsState(
+        targetValue = if (pressed && animAllowed) 1f else 0f,
+        animationSpec = if (!animAllowed) snap() else if (pressed) tween(65, easing = FastOutSlowInEasing) else tween(140, easing = FastOutSlowInEasing),
+        label = "icon-press",
+    )
     val colors = if (mediaAction) IconButtonDefaults.filledIconButtonColors(
         containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary
     ) else if (primary || selected) IconButtonDefaults.filledIconButtonColors(
@@ -2626,34 +2741,44 @@ internal fun IconControl(icon: ImageVector, label: String, onClick: () -> Unit, 
         containerColor = LocalSurfaceTone.current.copy(alpha = 0.82f),
         contentColor = Color.White,
     )
+    val iconTint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
+        else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White
+    val iconSize = if (primary) 30.dp else 23.dp
     FilledIconButton(
         onClick = {
             haptics.tap()
-            if (animAllowed) tapNonce++
             onClick()
         },
         enabled = enabled,
         modifier = Modifier.size(size).graphicsLayer {
-            val s = 1f - 0.13f * pressProgress.value
+            val s = 1f - 0.10f * pressProgress
             scaleX = s
             scaleY = s
         },
         interactionSource = interaction,
-        shapes = IconButtonDefaults.animatedShapes(),
+        // Avoid Wear M3 per-frame RoundedPolygon morphing on Watch skip buttons (major source of frame drops)
+        shapes = if (primary && isPhone && animAllowed) IconButtonDefaults.animatedShapes() else IconButtonDefaults.shapes(),
         colors = colors,
         border = null,
     ) {
-        AnimatedContent(icon, transitionSpec = { fadeIn(tween(iconFade)) togetherWith fadeOut(tween(iconFade)) }, label = "icon") {
+        if (skipTiltDir != 0f) {
             Icon(
-                it,
+                icon,
                 label,
-                Modifier.size(if (primary) 30.dp else 23.dp).graphicsLayer {
-                    rotationZ = skipTiltDir * 13f * pressProgress.value
-                    translationX = skipTiltDir * 3.dp.toPx() * pressProgress.value
+                Modifier.size(iconSize).graphicsLayer {
+                    translationX = skipTiltDir * 2.5.dp.toPx() * pressProgress
                 },
-                tint = if (mediaAction) MaterialTheme.colorScheme.onSecondary
-                    else if (primary || selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                tint = iconTint,
             )
+        } else {
+            AnimatedContent(icon, transitionSpec = { fadeIn(tween(iconFade)) togetherWith fadeOut(tween(iconFade)) }, label = "icon") {
+                Icon(
+                    it,
+                    label,
+                    Modifier.size(iconSize),
+                    tint = iconTint,
+                )
+            }
         }
     }
 }
@@ -3236,160 +3361,306 @@ private fun PhonePlayerPage(
             .padding(bottom = bottomInset + 12.dp, start = 24.dp, end = 24.dp, top = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val coverSize = minOf(maxWidth * 0.86f, maxHeight * 0.48f, 360.dp).coerceAtLeast(180.dp)
-        Column(
-            modifier = Modifier
-                .fillMaxHeight()
-                .widthIn(max = 420.dp)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            if (!sourceBadge.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f))
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+        val isLandscapeOrWide = maxWidth >= 560.dp && maxWidth > maxHeight
+        // Suppress default GeneratedCover flash for 280ms while real artwork decodes asynchronously
+        var showFallbackCover by remember(trackKey) { mutableStateOf(false) }
+        LaunchedEffect(trackKey, safeArtwork) {
+            if (safeArtwork != null) {
+                showFallbackCover = false
+            } else {
+                delay(280L)
+                showFallbackCover = true
+            }
+        }
+        val isIdlePlayer = safeArtwork == null && !playing && (title.isBlank() || title == "选择一首歌")
+        val waitLoading = safeArtwork == null && !showFallbackCover && !isIdlePlayer
+        val audioBadge by NetEasePlaybackHost.audioBadge.collectAsStateWithLifecycle()
+
+        if (isLandscapeOrWide) {
+            val wideCoverSize = minOf(maxHeight * 0.78f, maxWidth * 0.40f, 340.dp).coerceAtLeast(140.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 920.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+            ) {
+                Column(
+                    modifier = Modifier.weight(0.46f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                 ) {
-                    if (playing) {
-                        NowPlayingEqualizer(
-                            playing = visible,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(12.dp),
+                    if (!sourceBadge.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f))
+                                .padding(horizontal = 14.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (playing) {
+                                NowPlayingEqualizer(
+                                    playing = visible,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            Text(
+                                sourceBadge,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    key(trackKey) {
+                        Cover(
+                            artwork = safeArtwork,
+                            modifier = Modifier
+                                .size(wideCoverSize)
+                                .graphicsLayer {
+                                    scaleX = coverScale
+                                    scaleY = coverScale
+                                },
+                            title = title,
+                            artist = artist,
+                            cornerRadius = 24.dp,
+                            loadingPlaceholder = waitLoading,
+                            idleAppIcon = isIdlePlayer,
                         )
                     }
-                    Text(
-                        sourceBadge,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
+                }
+                Column(
+                    modifier = Modifier.weight(0.54f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            title,
+                            fontSize = 20.sp,
+                            lineHeight = 25.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .basicMarquee(iterations = if (reduced) 0 else 2, initialDelayMillis = 1_500),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            artist,
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            color = Secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    PhoneSeekBar(
+                        position = position,
+                        duration = duration,
+                        playing = playing,
+                        canSeek = canSeek,
+                        onSeek = seek,
+                        audioBadge = audioBadge,
+                        onClickQualityBadge = openQualityPicker,
+                        active = visible,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        IconControl(Icons.Rounded.SkipPrevious, "上一首", previous, mediaAction = true)
+                        MediaPlaybackButton(position, duration, playing, toggle, diameter = 68.dp, active = visible)
+                        IconControl(Icons.Rounded.SkipNext, "下一首", next, mediaAction = true)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 290.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(
+                            onClick = openVolume,
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            ),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("音量", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = openOptions,
+                            modifier = Modifier.weight(1f).height(42.dp).onboardingTarget("player_options"),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("选项", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        } else {
+            val coverSize = minOf(maxWidth * 0.86f, maxHeight * 0.46f, 360.dp).coerceAtLeast(136.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                if (!sourceBadge.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f))
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (playing) {
+                            NowPlayingEqualizer(
+                                playing = visible,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            sourceBadge,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                // Large rounded-square album artwork: show 云腕音乐 app icon immediately when idle (no music playing)
+                key(trackKey) {
+                    Cover(
+                        artwork = safeArtwork,
+                        modifier = Modifier
+                            .size(coverSize)
+                            .graphicsLayer {
+                                scaleX = coverScale
+                                scaleY = coverScale
+                            },
+                        title = title,
+                        artist = artist,
+                        cornerRadius = 24.dp,
+                        loadingPlaceholder = waitLoading,
+                        idleAppIcon = isIdlePlayer,
                     )
                 }
-            } else {
-                Spacer(Modifier.height(4.dp))
-            }
 
-            // Suppress default GeneratedCover flash for 280ms while real artwork decodes asynchronously
-            var showFallbackCover by remember(trackKey) { mutableStateOf(false) }
-            LaunchedEffect(trackKey, safeArtwork) {
-                if (safeArtwork != null) {
-                    showFallbackCover = false
-                } else {
-                    delay(280L)
-                    showFallbackCover = true
-                }
-            }
-
-            // Large rounded-square album artwork: show 云腕音乐 app icon immediately when idle (no music playing)
-            val isIdlePlayer = safeArtwork == null && !playing && (title.isBlank() || title == "选择一首歌")
-            val waitLoading = safeArtwork == null && !showFallbackCover && !isIdlePlayer
-            key(trackKey) {
-                Cover(
-                    artwork = safeArtwork,
-                    modifier = Modifier
-                        .size(coverSize)
-                        .graphicsLayer {
-                            scaleX = coverScale
-                            scaleY = coverScale
-                        },
-                    title = title,
-                    artist = artist,
-                    cornerRadius = 24.dp,
-                    loadingPlaceholder = waitLoading,
-                    idleAppIcon = isIdlePlayer,
-                )
-            }
-
-            // Track title & artist
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    title,
-                    fontSize = 21.sp,
-                    lineHeight = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .basicMarquee(iterations = if (reduced) 0 else 2, initialDelayMillis = 1_500),
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    artist,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
-                    color = Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            val audioBadge by NetEasePlaybackHost.audioBadge.collectAsStateWithLifecycle()
-            // Apple Music-style expanding capsule seekbar + centered Dolby Atmos / Lossless badge
-            PhoneSeekBar(
-                position = position,
-                duration = duration,
-                playing = playing,
-                canSeek = canSeek,
-                onSeek = seek,
-                audioBadge = audioBadge,
-                onClickQualityBadge = openQualityPicker,
-                active = visible,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            )
-
-            // Transport controls
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                IconControl(Icons.Rounded.SkipPrevious, "上一首", previous, mediaAction = true)
-                MediaPlaybackButton(position, duration, playing, toggle, diameter = 76.dp, active = visible)
-                IconControl(Icons.Rounded.SkipNext, "下一首", next, mediaAction = true)
-            }
-
-            // Bottom M3E tonal quick action pills
-            Row(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 290.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilledTonalButton(
-                    onClick = openVolume,
-                    modifier = Modifier.weight(1f).height(46.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    ),
+                // Track title & artist
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("音量", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        title,
+                        fontSize = 21.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .basicMarquee(iterations = if (reduced) 0 else 2, initialDelayMillis = 1_500),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        artist,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        color = Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-                FilledTonalButton(
-                    onClick = openOptions,
-                    modifier = Modifier.weight(1f).height(46.dp).onboardingTarget("player_options"),
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    ),
+
+                // Apple Music-style expanding capsule seekbar + centered Dolby Atmos / Lossless badge
+                PhoneSeekBar(
+                    position = position,
+                    duration = duration,
+                    playing = playing,
+                    canSeek = canSeek,
+                    onSeek = seek,
+                    audioBadge = audioBadge,
+                    onClickQualityBadge = openQualityPicker,
+                    active = visible,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                )
+
+                // Transport controls
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    Icon(Icons.Rounded.Tune, null, Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("选项", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    IconControl(Icons.Rounded.SkipPrevious, "上一首", previous, mediaAction = true)
+                    MediaPlaybackButton(position, duration, playing, toggle, diameter = 76.dp, active = visible)
+                    IconControl(Icons.Rounded.SkipNext, "下一首", next, mediaAction = true)
+                }
+
+                // Bottom M3E tonal quick action pills
+                Row(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 290.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = openVolume,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("音量", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    FilledTonalButton(
+                        onClick = openOptions,
+                        modifier = Modifier.weight(1f).height(46.dp).onboardingTarget("player_options"),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.90f),
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Tune, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("选项", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -4594,792 +4865,7 @@ internal fun SourceModeTogglePill(
     }
 }
 
-@Composable
-private fun LibraryActionPill(
-    icon: ImageVector,
-    label: String,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val haptics = rememberWatchHaptics()
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val reduced = LocalReducedMotion.current
-    val activePress = pressed && !reduced && LocalUiCustomization.current.animationsEnabled
-    val scale by animateFloatAsState(
-        if (activePress) 0.92f else 1f,
-        if (reduced) snap() else spring(dampingRatio = 0.54f, stiffness = 560f),
-        label = "lib-action-scale",
-    )
-    val corner by animateDpAsState(
-        if (activePress) 13.dp else 22.dp,
-        if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "lib-action-corner",
-    )
-    val bg by animateColorAsState(
-        if (active) MaterialTheme.colorScheme.primaryContainer else optionFill(false),
-        if (reduced) snap() else tween(180, easing = FastOutSlowInEasing),
-        label = "lib-action-bg",
-    )
-    val fg by animateColorAsState(
-        if (active) MaterialTheme.colorScheme.onPrimaryContainer else Foreground,
-        if (reduced) snap() else tween(180, easing = FastOutSlowInEasing),
-        label = "lib-action-fg",
-    )
-    val isPhone = LocalIsPhone.current
-    if (isPhone) {
-        Row(
-            modifier = modifier
-                .height(46.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
-                .clip(RoundedCornerShape(18.dp))
-                .background(bg)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = LocalIndication.current,
-                    role = Role.Button,
-                ) {
-                    haptics.tap()
-                    onClick()
-                }
-                .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, Modifier.size(19.dp), tint = if (active) fg else Accent)
-            Spacer(Modifier.width(7.dp))
-            Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
-        }
-        return
-    }
-    FilledTonalButton(
-        onClick = {
-            haptics.tap()
-            onClick()
-        },
-        modifier = modifier.height(42.dp).graphicsLayer { scaleX = scale; scaleY = scale },
-        shape = RoundedCornerShape(corner),
-        interactionSource = interaction,
-        colors = ButtonDefaults.filledTonalButtonColors(containerColor = bg, contentColor = fg),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-    ) {
-        Icon(icon, null, Modifier.size(17.dp), tint = if (active) fg else Accent)
-        Spacer(Modifier.width(5.dp))
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun HomeLibraryPanel(songs: List<Song>, loading: Boolean, error: String?, active: String?, isPlaying: Boolean, granted: Boolean,
-                             openCloud: () -> Unit, openSettings: () -> Unit,
-                             reload: () -> Unit, permission: () -> Unit, play: (Song) -> Unit, remotePlayback: Boolean,
-                             remote: RemotePlayerState, onToggleSource: () -> Unit, netEaseLoggedIn: Boolean,
-                             pageVisible: Boolean = true,
-                             openExternalSearch: () -> Unit = {},
-                             openStats: () -> Unit = {},
-                             openFavorites: () -> Unit = {},
-                             onDeleteSongs: (List<Song>) -> Unit = {},
-                             onResumeLastPlayback: ((com.cloudwrist.music.playback.LastPlaybackResume) -> Unit)? = null) {
-    val cloud = remotePlayback
-    val queue = remote.queue
-    val androidContext = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    var searching by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var searchFocusRequestNonce by remember { mutableIntStateOf(0) }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedSongIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-
-    val duplicateSongs = remember(songs) { LocalMusicRepository.findDuplicateSongs(songs) }
-    LaunchedEffect(songs) {
-        if (selectionMode) {
-            val validIds = songs.mapTo(HashSet()) { it.id }
-            selectedSongIds = selectedSongIds.intersect(validIds)
-            if (selectedSongIds.isEmpty()) selectionMode = false
-        }
-    }
-    LaunchedEffect(pageVisible) {
-        if (!pageVisible) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            if (query.isBlank()) searching = false
-        }
-    }
-    LaunchedEffect(cloud, remote.source) { if (cloud) CloudSessionBridge.refresh(androidContext) }
-    val libPrefs = remember(androidContext) { androidContext.getSharedPreferences("local_library_prefs", Context.MODE_PRIVATE) }
-    var hideShortAudio by remember { mutableStateOf(libPrefs.getBoolean("hide_short_audio", false)) }
-    val visibleLocalSongs = remember(songs, hideShortAudio) { filterShortLocalSongs(songs, hideShortAudio) }
-    val filtered = remember(visibleLocalSongs, query) { visibleLocalSongs.filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) } }
-    var groupTab by rememberSaveable { mutableStateOf(LocalLibraryGroupTab.ALL) }
-    var selectedGroupName by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = !cloud && selectedGroupName != null) { selectedGroupName = null }
-    val localGroups = remember(visibleLocalSongs, groupTab) { buildLocalSongGroups(visibleLocalSongs, groupTab) }
-    val groupedFiltered = remember(filtered, groupTab, selectedGroupName, localGroups) {
-        if (groupTab == LocalLibraryGroupTab.ALL || selectedGroupName == null) filtered
-        else localGroups.firstOrNull { it.title == selectedGroupName }?.songs ?: filtered
-    }
-    val headerTitle = if (cloud) remote.source.displayName else "资料库"
-    val countText = if (cloud) "${remote.queue.size} 首队列" else "${songs.size} 首曲目"
-
-    val emptyEdgeButton: (@Composable BoxScope.() -> Unit)? = when {
-        !cloud && !granted && songs.isEmpty() -> {
-            {
-                EdgeButton(onClick = permission) {
-                    Text("授权读取", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        !cloud && granted && !loading && songs.isEmpty() -> {
-            {
-                EdgeButton(onClick = onToggleSource) {
-                    Text("去网易云", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        else -> null
-    }
-    val isPhone = LocalIsPhone.current
-    val savedResume = remember(active, cloud) {
-        if (!cloud && active == null) com.cloudwrist.music.playback.PlaybackResumeStore.load(androidContext) else null
-    }
-    WatchList(compact = !isPhone, edgeButton = emptyEdgeButton, scrollToTopKey = searchFocusRequestNonce, scrollToItemIndex = if (isPhone) 0 else 4, rotaryActive = pageVisible && !searching) { spec ->
-        if (isPhone) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                        Text(
-                            headerTitle,
-                            fontSize = 26.sp,
-                            lineHeight = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                        )
-                        Text(
-                            countText,
-                            fontSize = 12.sp,
-                            color = Secondary,
-                            maxLines = 1,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (searching) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
-                                )
-                                .clickable(role = Role.Button) {
-                                    val next = !searching
-                                    searching = next
-                                    if (next) {
-                                        searchFocusRequestNonce++
-                                    } else {
-                                        query = ""
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
-                                if (searching) "关闭搜索" else "搜索",
-                                Modifier.size(20.dp),
-                                tint = if (searching) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .onboardingTarget("library_settings")
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
-                                .clickable(role = Role.Button, onClick = openSettings),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Settings, "设置", Modifier.size(20.dp), tint = Color.White)
-                        }
-                    }
-                }
-            }
-            item {
-                PhoneSourceSegmentedBar(
-                    isNetEase = cloud,
-                    onSelectLocal = { if (cloud) onToggleSource() },
-                    onSelectNetEase = { if (!cloud) onToggleSource() },
-                    modifier = Modifier.padding(bottom = 2.dp),
-                )
-            }
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 2.dp).onboardingTarget("library_quick_actions"),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    LibraryActionPill(
-                        icon = Icons.Rounded.Bookmarks,
-                        label = "聚合收藏",
-                        active = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = openFavorites,
-                    )
-                    LibraryActionPill(
-                        icon = Icons.Rounded.TravelExplore,
-                        label = "全网搜歌",
-                        active = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = openExternalSearch,
-                    )
-                    LibraryActionPill(
-                        icon = Icons.Rounded.BarChart,
-                        label = "听歌统计",
-                        active = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = openStats,
-                    )
-                }
-            }
-        } else {
-            item {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    WatchPageHeader(headerTitle, SurfaceTransformation(spec))
-                    Text(
-                        countText,
-                        fontSize = 10.sp,
-                        color = Secondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(bottom = 2.dp),
-                    )
-                }
-            }
-            item {
-                SourceModeTogglePill(
-                    isNetEase = cloud,
-                    label = if (cloud) "网易云 · 联动" else "本地音乐",
-                    subtitle = if (cloud) "点击切到本地音乐" else "点击切到网易云音乐",
-                    liveDot = netEaseLoggedIn || RemoteSource.NETEASE in remote.availableSources,
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                    onClick = onToggleSource,
-                )
-            }
-            // Clean Watch action bar: strictly max 2 buttons per row so text is never clipped
-            item {
-                var showMoreLibTools by remember { mutableStateOf(false) }
-                val reducedLib = LocalReducedMotion.current
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LibraryActionPill(
-                            icon = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
-                            label = if (searching) "关闭" else "搜索",
-                            active = searching,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val next = !searching
-                                searching = next
-                                if (next) {
-                                    searchFocusRequestNonce++
-                                } else {
-                                    query = ""
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                }
-                            },
-                        )
-                        LibraryActionPill(
-                            icon = Icons.Rounded.Settings,
-                            label = "设置",
-                            active = false,
-                            modifier = Modifier.weight(1f),
-                            onClick = openSettings,
-                        )
-                    }
-                    LibraryActionPill(
-                        icon = if (showMoreLibTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        label = if (showMoreLibTools) "收起工具" else "更多工具",
-                        active = showMoreLibTools,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { showMoreLibTools = !showMoreLibTools },
-                    )
-                    AnimatedVisibility(
-                        visible = showMoreLibTools,
-                        enter = fadeIn(tween(if (reducedLib) 0 else 200)) +
-                            expandVertically(if (reducedLib) snap() else spring(dampingRatio = 0.86f, stiffness = 360f)),
-                        exit = fadeOut(tween(if (reducedLib) 0 else 160)) +
-                            shrinkVertically(if (reducedLib) snap() else spring(dampingRatio = 0.90f, stiffness = 400f)),
-                    ) {
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                LibraryActionPill(
-                                    icon = Icons.Rounded.Bookmarks,
-                                    label = "聚合收藏",
-                                    active = false,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = openFavorites,
-                                )
-                                LibraryActionPill(
-                                    icon = Icons.Rounded.TravelExplore,
-                                    label = "全网搜歌",
-                                    active = false,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = openExternalSearch,
-                                )
-                            }
-                            LibraryActionPill(
-                                icon = Icons.Rounded.BarChart,
-                                label = "听歌统计",
-                                active = false,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = openStats,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        // Cross-restart breakpoint resume pill when nothing is actively playing
-        if (savedResume != null && onResumeLastPlayback != null) {
-            item(key = "resume-last-playback") {
-                val mins = (savedResume.positionMs / 60_000L).toInt()
-                val secs = ((savedResume.positionMs / 1_000L) % 60L).toInt()
-                val timeTag = if (savedResume.positionMs >= 1_000L) " (%02d:%02d)".format(mins, secs) else ""
-                LibraryActionPill(
-                    icon = Icons.Rounded.PlayArrow,
-                    label = "继续：${savedResume.title}$timeTag",
-                    active = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onResumeLastPlayback(savedResume) },
-                )
-            }
-        }
-        // Full-width expandable search bar right below when searching is active
-        item {
-            val reduced = LocalReducedMotion.current
-            val searchFocus = remember { FocusRequester() }
-            LaunchedEffect(searchFocusRequestNonce) {
-                if (searchFocusRequestNonce > 0 && searching && pageVisible) {
-                    delay(220)
-                    if (searching && pageVisible) {
-                        runCatching {
-                            searchFocus.requestFocus()
-                            keyboardController?.show()
-                        }
-                    }
-                }
-            }
-            AnimatedVisibility(
-                visible = searching,
-                enter = fadeIn(tween(if (reduced) 0 else 200, easing = FastOutSlowInEasing)) +
-                    expandVertically(if (reduced) snap() else spring(dampingRatio = 0.86f, stiffness = 340f)),
-                exit = fadeOut(tween(if (reduced) 0 else 160, easing = FastOutSlowInEasing)) +
-                    shrinkVertically(if (reduced) snap() else spring(dampingRatio = 0.90f, stiffness = 380f)),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f))
-                        .border(1.2.dp, Accent.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Search, null, Modifier.size(16.dp), tint = Accent)
-                    Spacer(Modifier.width(6.dp))
-                    Box(Modifier.weight(1f)) {
-                        if (pageVisible) {
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
-                                textStyle = androidx.compose.ui.text.TextStyle(color = Foreground, fontSize = 13.sp),
-                                singleLine = true,
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                }),
-                                cursorBrush = SolidColor(Accent),
-                                decorationBox = { field ->
-                                    if (query.isBlank()) Text("输入歌名或歌手", fontSize = 11.sp, color = Secondary)
-                                    field()
-                                },
-                            )
-                        } else {
-                            Text(
-                                query.ifBlank { "输入歌名或歌手" },
-                                fontSize = if (query.isBlank()) 11.sp else 13.sp,
-                                color = if (query.isBlank()) Secondary else Foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (query.isNotEmpty()) {
-                        Box(
-                            Modifier.size(24.dp).clip(CircleShape).clickable { query = "" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Clear, "清空", Modifier.size(14.dp), tint = Secondary)
-                        }
-                    }
-                }
-            }
-        }
-        if (!cloud && selectionMode) {
-            item(key = "batch-delete-bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .clickable {
-                                selectedSongIds = if (selectedSongIds.size == filtered.size) emptySet()
-                                else filtered.mapTo(HashSet()) { it.id }
-                            }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (selectedSongIds.size == filtered.size) "全不选" else "全选",
-                            fontSize = if (isPhone) 12.sp else 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .clip(CircleShape)
-                            .background(if (selectedSongIds.isNotEmpty()) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.08f))
-                            .clickable(enabled = selectedSongIds.isNotEmpty()) {
-                                val targets = songs.filter { it.id in selectedSongIds }
-                                selectionMode = false
-                                selectedSongIds = emptySet()
-                                onDeleteSongs(targets)
-                            }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "删除(${selectedSongIds.size})",
-                            fontSize = if (isPhone) 12.sp else 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(0.9f)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .clickable {
-                                selectionMode = false
-                                selectedSongIds = emptySet()
-                            }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("取消", fontSize = if (isPhone) 12.sp else 10.sp, color = Color.White)
-                    }
-                }
-            }
-        } else if (!cloud && duplicateSongs.isNotEmpty()) {
-            item(key = "dedup-banner") {
-                LibraryActionPill(
-                    icon = Icons.Rounded.AutoFixHigh,
-                    label = "一键去重（清理 ${duplicateSongs.size} 首重复）",
-                    active = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onDeleteSongs(duplicateSongs) },
-                )
-            }
-        }
-        when {
-            cloud -> {
-                item {
-                    MenuRow(Icons.Rounded.Refresh, "刷新播放列表", "", { CloudSessionBridge.refresh(androidContext) },
-                        modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
-                }
-                if (queue.isEmpty()) item { Status(Icons.AutoMirrored.Rounded.QueueMusic, "暂无播放列表",
-                    if (remote.connected) "${remote.source.displayName}未公开当前播放队列" else "请先在${remote.source.displayName}开始播放",
-                    "打开${remote.source.shortName}", { openRemoteApp(androidContext, remote.source) }) }
-                else {
-                    if (!remote.canPlayQueue) item { Text("${remote.source.displayName}未提供队列切歌控制", fontSize = 11.sp, color = Secondary) }
-                    val filteredQueue = queue.filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) }
-                    if (filteredQueue.isEmpty()) item { Status(Icons.Rounded.SearchOff, "没有匹配歌曲", "") }
-                    itemsIndexed(filteredQueue, key = { index, song -> "$index:${song.queueId}:${song.mediaId}" }) { _, song ->
-                        val currentSong = remote.activeQueueId != -1L && song.queueId == remote.activeQueueId
-                        SurfaceButton(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).transformedHeight(this, spec),
-                            selected = currentSong,
-                            click = { if (CloudSessionBridge.playQueue(song)) openCloud() },
-                            enabled = remote.canPlayQueue,
-                            songRow = true,
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            val cover = song.artwork ?: rememberArtwork(song.artworkUri, preferFastAlbumArt = true)
-                            Cover(cover, Modifier.size(38.dp), song.title, song.artist)
-                            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                Text(song.title, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (song.artist.isNotBlank()) Text(song.artist, fontSize = 10.sp, color = Secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (currentSong) NowPlayingEqualizer(playing = remote.playing, color = Accent)
-                        }
-                    }
-                }
-            }
-            !granted && songs.isEmpty() -> item { Status(Icons.Rounded.LibraryMusic, "允许读取音乐", "读取手表本地与手表网易云下载曲目", "授权", permission) }
-            error != null -> item { Status(Icons.Rounded.ErrorOutline, "读取失败", error, "重试", reload) }
-            loading && songs.isEmpty() -> item { Status(Icons.Rounded.Refresh, "正在整理音乐", "") }
-            filtered.isEmpty() -> item { Status(Icons.Rounded.MusicNote, "没有匹配歌曲", "可点击上方切换网易云下载") }
-            else -> {
-                if (!searching && !selectionMode && songs.isNotEmpty()) {
-                    item(key = "local-group-tabs") {
-                        LocalLibraryGroupTabRow(
-                            selectedTab = groupTab,
-                            selectedGroupName = selectedGroupName,
-                            onSelectTab = { next ->
-                                groupTab = next
-                                selectedGroupName = null
-                            },
-                            onClearGroup = { selectedGroupName = null },
-                            hideShortAudio = hideShortAudio,
-                            onToggleHideShortAudio = {
-                                val nextVal = !hideShortAudio
-                                hideShortAudio = nextVal
-                                libPrefs.edit().putBoolean("hide_short_audio", nextVal).apply()
-                            },
-                        )
-                    }
-                }
-                if (groupTab != LocalLibraryGroupTab.ALL && selectedGroupName == null && !searching && !selectionMode) {
-                    items(localGroups, key = { it.key }) { grp ->
-                        SurfaceButton(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).transformedHeight(this, spec),
-                            selected = false,
-                            click = { selectedGroupName = grp.title },
-                            transformation = SurfaceTransformation(spec),
-                        ) {
-                            Icon(
-                                imageVector = when (groupTab) {
-                                    LocalLibraryGroupTab.ARTIST -> Icons.Rounded.Person
-                                    LocalLibraryGroupTab.ALBUM -> Icons.Rounded.Album
-                                    else -> Icons.Rounded.Folder
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = Accent,
-                            )
-                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                                Text(grp.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${grp.songs.size} 首歌曲", fontSize = 10.sp, color = Secondary, maxLines = 1)
-                            }
-                        }
-                    }
-                } else {
-                    items(groupedFiltered, key = { it.id }) { song ->
-                val isChecked = song.id in selectedSongIds
-                SongRow(
-                    song = song,
-                    selected = if (selectionMode) isChecked else song.id.toString() == active,
-                    isPlaying = !selectionMode && isPlaying,
-                    selectionMode = selectionMode,
-                    checked = isChecked,
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                    onLongPress = {
-                        selectionMode = true
-                        selectedSongIds = selectedSongIds + song.id
-                    },
-                ) {
-                    if (selectionMode) {
-                        selectedSongIds = if (isChecked) selectedSongIds - song.id else selectedSongIds + song.id
-                        if (selectedSongIds.isEmpty()) selectionMode = false
-                    } else {
-                        play(song)
-                    }
-                }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SongRow(song: Song, selected: Boolean, isPlaying: Boolean, modifier: Modifier = Modifier,
-                    transformation: SurfaceTransformation? = null,
-                    selectionMode: Boolean = false,
-                    checked: Boolean = false,
-                    onLongPress: (() -> Unit)? = null,
-                    play: () -> Unit) {
-    val haptics = rememberWatchHaptics()
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val reduced = LocalReducedMotion.current
-    val activePress = pressed && !reduced && LocalUiCustomization.current.animationsEnabled
-    val pressSpring = if (reduced) snap<Float>() else spring(dampingRatio = 0.56f, stiffness = 560f)
-    val scale = animateFloatAsState(if (activePress) 0.945f else 1f, pressSpring, label = "song-press")
-    val baseFill = optionFill(selected)
-    val targetFill = if (activePress) lerp(baseFill, MaterialTheme.colorScheme.primary, 0.16f) else baseFill
-    val fillState = animateColorAsState(targetFill, if (reduced) snap() else tween(120), label = "song-selection")
-    val infoKey = remember(song) { SongInfoMatch.key(song) }
-    val cover = rememberArtwork(song.artworkUri, song.contentUri, informationKey = infoKey, preferFastAlbumArt = true)
-    val isPhone = LocalIsPhone.current
-    if (isPhone) {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .heightIn(min = 66.dp)
-                .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-                .clip(RoundedCornerShape(20.dp))
-                .drawBehind { drawRect(fillState.value) }
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = LocalIndication.current,
-                    role = Role.Button,
-                    onClick = {
-                        haptics.tap()
-                        play()
-                    },
-                    onLongClick = onLongPress?.let { lp ->
-                        {
-                            haptics.step()
-                            lp()
-                        }
-                    },
-                )
-                .padding(horizontal = 12.dp, vertical = 9.dp)
-                .semantics { this.selected = selected },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (selectionMode) {
-                Icon(
-                    if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    null,
-                    Modifier.size(22.dp),
-                    tint = if (checked) Accent else Secondary,
-                )
-                Spacer(Modifier.width(10.dp))
-            }
-            Cover(cover, Modifier.size(46.dp), song.title, song.artist)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(song.title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
-                    color = if (selected) Accent else Foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                    val badge = song.origin.badge
-                    if (badge != null) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                        ) {
-                            Text(badge, fontSize = 9.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
-                        }
-                    }
-                    Text(song.artist, fontSize = 12.sp, lineHeight = 16.sp, color = Secondary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Box(Modifier.width(38.dp), contentAlignment = Alignment.CenterEnd) {
-                if (selected) NowPlayingEqualizer(playing = isPlaying, color = Accent)
-                else Text(clock(song.durationMs), fontSize = 11.sp, color = Secondary, maxLines = 1)
-            }
-        }
-        return
-    }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(SongCorner))
-            .drawBehind { drawRect(fillState.value) }
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                role = Role.Button,
-                onClick = {
-                    haptics.tap()
-                    play()
-                },
-                onLongClick = onLongPress?.let { lp ->
-                    {
-                        haptics.step()
-                        lp()
-                    }
-                },
-            )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (selectionMode) {
-            Icon(
-                if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                null,
-                Modifier.size(18.dp),
-                tint = if (checked) Accent else Secondary,
-            )
-            Spacer(Modifier.width(8.dp))
-        } else {
-            Cover(cover, Modifier.size(36.dp), song.title, song.artist)
-            Spacer(Modifier.width(8.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                song.title,
-                fontSize = 13.sp,
-                lineHeight = 16.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (selected) Accent else Foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                song.artist,
-                fontSize = 10.sp,
-                lineHeight = 13.sp,
-                color = Secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (selected && !selectionMode) {
-            Spacer(Modifier.width(4.dp))
-            NowPlayingEqualizer(playing = isPlaying, color = Accent)
-        }
-    }
-}
+// HomeLibraryPanel, LibraryActionPill, and SongRow moved to HomeLibraryPanel.kt
 
 @Composable
 internal fun SectionTitle(label: String) {
@@ -5793,7 +5279,7 @@ internal fun rememberArtwork(uri: String?, trackUri: String? = null, repository:
     }
     return bitmap
 }
-private fun clock(value: Long): String { val seconds = value.coerceAtLeast(0) / 1000; return "%d:%02d".format(seconds / 60, seconds % 60) }
+internal fun clock(value: Long): String { val seconds = value.coerceAtLeast(0) / 1000; return "%d:%02d".format(seconds / 60, seconds % 60) }
 internal fun openRemoteApp(context: Context, source: RemoteSource): Boolean {
     val intent = source.launchIntent(context) ?: return false
     return runCatching { context.startActivity(intent); true }.getOrDefault(false)

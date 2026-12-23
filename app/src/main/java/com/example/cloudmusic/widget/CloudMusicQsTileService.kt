@@ -20,18 +20,11 @@ class CloudMusicQsTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val prefs = getSharedPreferences("cloudwrist_widget_state", Context.MODE_PRIVATE); val snapTitle = prefs.getString("title", "云腕音乐").orEmpty(); val snapPlaying = prefs.getBoolean("playing", false)
-        val hasTrack = snapTitle.isNotBlank() && snapTitle != "云腕音乐"
+        val snap = com.cloudwrist.music.playback.WidgetStateStore.load(this)
+        val hasTrack = snap.title.isNotBlank() && snap.title != "云腕音乐"
         if (hasTrack) {
-            val toggleIntent = Intent(this, MusicService::class.java).apply {
-                action = MusicService.ACTION_WIDGET_TOGGLE
-            }
-            runCatching {
-                ContextCompat.startForegroundService(this, toggleIntent)
-            }.onFailure {
-                runCatching { startService(toggleIntent) }
-            }
-            syncTileState(overridePlaying = !snapPlaying)
+            MusicService.dispatchControlAction(this, MusicService.ACTION_WIDGET_TOGGLE)
+            syncTileState()
         } else {
             val launch = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -51,19 +44,18 @@ class CloudMusicQsTileService : TileService() {
         }
     }
 
-    private fun syncTileState(overridePlaying: Boolean? = null) {
+    private fun syncTileState() {
         val tile = qsTile ?: return
-        val prefs = getSharedPreferences("cloudwrist_widget_state", Context.MODE_PRIVATE); val snapTitle = prefs.getString("title", "云腕音乐").orEmpty(); val snapPlaying = prefs.getBoolean("playing", false)
-        val playing = overridePlaying ?: snapPlaying
+        val snap = com.cloudwrist.music.playback.WidgetStateStore.load(this)
         tile.label = "云腕音乐"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
-                snapTitle.isNotBlank() && snapTitle != "云腕音乐" -> snapTitle
-                playing -> "正在播放"
+                snap.title.isNotBlank() && snap.title != "云腕音乐" -> snap.title
+                snap.isPlaying -> "正在播放"
                 else -> "点击续播"
             }
         }
-        tile.state = if (playing) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = if (snap.isPlaying) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.updateTile()
     }
 

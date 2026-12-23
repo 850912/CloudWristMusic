@@ -24,10 +24,10 @@ import com.cloudwrist.music.playback.WidgetStateStore
 class CloudMusicWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        if (appWidgetIds.isEmpty()) return
         val snapshot = WidgetStateStore.load(context)
-        for (appWidgetId in appWidgetIds) {
-            appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context, snapshot))
-        }
+        val views = buildRemoteViews(context, snapshot)
+        appWidgetManager.updateAppWidget(appWidgetIds, views)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -44,17 +44,28 @@ class CloudMusicWidgetProvider : AppWidgetProvider() {
         const val ACTION_PREV = "com.cloudwrist.music.widget.ACTION_PREV"
         const val ACTION_NEXT = "com.cloudwrist.music.widget.ACTION_NEXT"
 
+        @Volatile private var cachedBgKey: Long = Long.MIN_VALUE
+        @Volatile private var cachedBgBitmap: Bitmap? = null
+        private val bgLock = Any()
+
         fun requestUpdate(context: Context) {
-            val manager = AppWidgetManager.getInstance(context) ?: return
-            val ids = manager.getAppWidgetIds(ComponentName(context, CloudMusicWidgetProvider::class.java))
+            val app = context.applicationContext
+            val manager = AppWidgetManager.getInstance(app) ?: return
+            val ids = manager.getAppWidgetIds(ComponentName(app, CloudMusicWidgetProvider::class.java))
             if (ids.isEmpty()) return
-            val snapshot = WidgetStateStore.load(context)
-            for (id in ids) {
-                manager.updateAppWidget(id, buildRemoteViews(context, snapshot))
-            }
+            val snapshot = WidgetStateStore.load(app)
+            val views = buildRemoteViews(app, snapshot)
+            manager.updateAppWidget(ids, views)
         }
 
         private fun buildGradientBackground(topColor: Int, bottomColor: Int): Bitmap {
+            val key = (topColor.toLong() shl 32) or (bottomColor.toLong() and 0xFFFFFFFFL)
+            synchronized(bgLock) {
+                val existing = cachedBgBitmap
+                if (existing != null && !existing.isRecycled && cachedBgKey == key) {
+                    return existing
+                }
+            }
             val w = 480
             val h = 220
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -94,6 +105,10 @@ class CloudMusicWidgetProvider : AppWidgetProvider() {
                 )
             }
             canvas.drawRoundRect(RectF(1f, 1f, w - 1f, h - 1f), radius, radius, borderPaint)
+            synchronized(bgLock) {
+                cachedBgKey = key
+                cachedBgBitmap = bmp
+            }
             return bmp
         }
 

@@ -537,7 +537,7 @@ class ExternalMusicRepository {
     // -------------------------------------------------------------------------
     private suspend fun searchKugouOfficial(query: String, limit: Int): List<ExternalTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val url = "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=$encoded&page=1&pagesize=$limit&showtype=1"
+        val url = "https://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=$encoded&page=1&pagesize=$limit&showtype=1"
         val raw = httpGet(url, referer = "https://www.kugou.com/") ?: return emptyList()
         return parseKugouSearchJson(raw)
     }

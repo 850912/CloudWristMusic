@@ -226,7 +226,7 @@ class CloudMusicTileService : TileService() {
 
         val tile = TileBuilders.Tile.Builder()
             .setResourcesVersion(RESOURCES_VERSION)
-            .setFreshnessIntervalMillis(60_000L)
+            .setFreshnessIntervalMillis(0L)
             .setTileTimeline(
                 TimelineBuilders.Timeline.fromLayoutElement(rootLayout),
             )

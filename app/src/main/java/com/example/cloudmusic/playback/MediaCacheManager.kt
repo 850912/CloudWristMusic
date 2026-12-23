@@ -92,10 +92,13 @@ internal object MediaCacheManager {
             .putInt(KEY_MAX_MB, safe)
             .apply()
         _maxCacheMb.value = safe
-        synchronized(lock) {
-            if (simpleCache != null && activeMaxMb != safe) {
-                runCatching { simpleCache?.release() }
-                simpleCache = null
+        // Never release an active SimpleCache while ExoPlayer holds it; if capped to 0, evict keys safely in place.
+        if (safe == 0) {
+            synchronized(lock) {
+                val active = simpleCache ?: return
+                runCatching {
+                    active.keys.toList().forEach { key -> runCatching { active.removeResource(key) } }
+                }
             }
         }
     }
@@ -109,16 +112,16 @@ internal object MediaCacheManager {
     private fun lyricsCacheDir(context: Context): File =
         File(context.applicationContext.filesDir, "lyrics")
 
+    private var dbProviderRef: StandaloneDatabaseProvider? = null
+
     private fun getOrCreateCache(context: Context): SimpleCache? {
         val maxMb = loadMaxCacheMb(context)
         if (maxMb <= 0) return null
         synchronized(lock) {
-            if (simpleCache != null && activeMaxMb == maxMb) return simpleCache
-            runCatching { simpleCache?.release() }
-            simpleCache = null
+            simpleCache?.let { return it }
             val dir = audioCacheDir(context).apply { mkdirs() }
             val evictor = LeastRecentlyUsedCacheEvictor(maxMb.toLong() * 1024L * 1024L)
-            val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
+            val dbProvider = dbProviderRef ?: StandaloneDatabaseProvider(context.applicationContext).also { dbProviderRef = it }
             simpleCache = runCatching { SimpleCache(dir, evictor, dbProvider) }.getOrNull()
             activeMaxMb = maxMb
             return simpleCache
@@ -140,27 +143,33 @@ internal object MediaCacheManager {
 
     /**
      * Pre-buffers the first ~1.5 MB of [streamUrl] into [SimpleCache] so the next track starts
-     * instantaneously with zero network stall. Safe to cancel or fail silently.
+     * instantaneously with zero network stall. Cancels IO immediately on coroutine cancellation.
      */
     suspend fun prefetchStreamHead(context: Context, streamUrl: String) = withContext(Dispatchers.IO) {
         if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) return@withContext
         val cache = getOrCreateCache(context) ?: return@withContext
-        runCatching {
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(6_000)
-                .setReadTimeoutMs(8_000)
-            val cacheDataSource = CacheDataSource.Factory()
-                .setCache(cache)
-                .setUpstreamDataSourceFactory(httpFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                .createDataSource()
-            val spec = DataSpec.Builder()
-                .setUri(Uri.parse(streamUrl))
-                .setPosition(0L)
-                .setLength(PREFETCH_HEAD_BYTES)
-                .build()
-            CacheWriter(cacheDataSource, spec, null, null).cache()
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(6_000)
+            .setReadTimeoutMs(8_000)
+        val cacheDataSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(httpFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSource()
+        val spec = DataSpec.Builder()
+            .setUri(Uri.parse(streamUrl))
+            .setPosition(0L)
+            .setLength(PREFETCH_HEAD_BYTES)
+            .build()
+        val writer = CacheWriter(cacheDataSource, spec, null, null)
+        val completionHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { writer.cancel() }
+        }
+        try {
+            runCatching { writer.cache() }
+        } finally {
+            completionHandle?.dispose()
         }
     }
 
@@ -174,10 +183,16 @@ internal object MediaCacheManager {
 
     suspend fun clearAudioCache(context: Context) = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            runCatching { simpleCache?.release() }
-            simpleCache = null
+            val active = simpleCache
+            if (active != null) {
+                // Evict all cached entries in place so ExoPlayer's live CacheDataSource keeps working cleanly
+                runCatching {
+                    active.keys.toList().forEach { key -> runCatching { active.removeResource(key) } }
+                }
+            } else {
+                runCatching { audioCacheDir(context).deleteRecursively() }
+            }
         }
-        runCatching { audioCacheDir(context).deleteRecursively() }
         runCatching { File(context.applicationContext.cacheDir, "netease_uc_decoded").deleteRecursively() }
     }
 

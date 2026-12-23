@@ -18,6 +18,8 @@
 -keepnames class com.cloudwrist.music.remote.CloudSessionListenerService
 -keepnames class com.cloudwrist.music.widget.CloudMusicWidgetProvider
 -keepnames class com.cloudwrist.music.widget.CloudMusicTileService
+-keepnames class com.cloudwrist.music.widget.CloudMusicQsTileService
+-keepnames class com.cloudwrist.music.widget.CloudMusicComplicationService
 
 # R8 full-mode release optimizations:
 # - Aggressive class/member merging, access modification, and repackaging

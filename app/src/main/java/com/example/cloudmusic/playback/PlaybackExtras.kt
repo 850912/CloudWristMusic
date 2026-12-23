@@ -108,6 +108,24 @@ internal object PlaybackExtrasHost {
     private val _vocalAttenuation = MutableStateFlow(0f)
     val vocalAttenuation: StateFlow<Float> = _vocalAttenuation.asStateFlow()
 
+    private val _crossfeedLevel = MutableStateFlow(0f)
+    val crossfeedLevel: StateFlow<Float> = _crossfeedLevel.asStateFlow()
+
+    private val _tubeWarmth = MutableStateFlow(0f)
+    val tubeWarmth: StateFlow<Float> = _tubeWarmth.asStateFlow()
+
+    private val _monoDownmix = MutableStateFlow(false)
+    val monoDownmix: StateFlow<Boolean> = _monoDownmix.asStateFlow()
+
+    private val _lrBalance = MutableStateFlow(0f)
+    val lrBalance: StateFlow<Float> = _lrBalance.asStateFlow()
+
+    private val _skipSilence = MutableStateFlow(false)
+    val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
+
+    private val _audioPathInfo = MutableStateFlow("64-bit DSP · TPDF 无损处理")
+    val audioPathInfo: StateFlow<String> = _audioPathInfo.asStateFlow()
+
     fun clampCrossfadeSeconds(seconds: Int): Int = seconds.coerceIn(0, 5)
 
     fun attach(target: MusicService) {
@@ -202,6 +220,82 @@ internal object PlaybackExtrasHost {
         MasterAudioDspProcessor.setVocalAttenuation(clamped)
     }
 
+    fun setCrossfeedLevel(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        _crossfeedLevel.value = clamped
+        service?.applyCrossfeedLevel(clamped)
+    }
+
+    fun setTubeWarmth(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        _tubeWarmth.value = clamped
+        service?.applyTubeWarmth(clamped)
+    }
+
+    fun setMonoDownmix(enabled: Boolean) {
+        _monoDownmix.value = enabled
+        service?.applyMonoDownmix(enabled)
+    }
+
+    fun setLrBalance(balance: Float) {
+        val clamped = balance.coerceIn(-1f, 1f)
+        _lrBalance.value = clamped
+        service?.applyLrBalance(clamped)
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        _skipSilence.value = enabled
+        service?.applySkipSilence(enabled)
+    }
+
+    private val _autoEqAutoMatch = MutableStateFlow(true)
+    val autoEqAutoMatch: StateFlow<Boolean> = _autoEqAutoMatch.asStateFlow()
+
+    private val _autoEqProfileId = MutableStateFlow<String?>(null)
+    val autoEqProfileId: StateFlow<String?> = _autoEqProfileId.asStateFlow()
+
+    private val _detectedBtDeviceName = MutableStateFlow<String?>(null)
+    val detectedBtDeviceName: StateFlow<String?> = _detectedBtDeviceName.asStateFlow()
+
+    private val _bitPerfectHiRes = MutableStateFlow(false)
+    val bitPerfectHiRes: StateFlow<Boolean> = _bitPerfectHiRes.asStateFlow()
+
+    private val _autoplaySimilar = MutableStateFlow(true)
+    val autoplaySimilar: StateFlow<Boolean> = _autoplaySimilar.asStateFlow()
+
+    fun setAutoEqAutoMatch(enabled: Boolean) {
+        _autoEqAutoMatch.value = enabled
+        service?.applyAutoEqAutoMatch(enabled)
+    }
+
+    fun setAutoEqProfileId(profileId: String?) {
+        _autoEqProfileId.value = profileId
+        service?.applyAutoEqProfileId(profileId)
+    }
+
+    fun onBluetoothDeviceChanged(deviceName: String?) {
+        _detectedBtDeviceName.value = deviceName
+        service?.applyDetectedBluetoothDevice(deviceName)
+    }
+
+    fun setBitPerfectHiRes(enabled: Boolean) {
+        _bitPerfectHiRes.value = enabled
+        service?.applyBitPerfectHiRes(enabled)
+    }
+
+    fun setAutoplaySimilar(enabled: Boolean) {
+        _autoplaySimilar.value = enabled
+        service?.applyAutoplaySimilar(enabled)
+    }
+
+    fun handleEarbudWearChange(inEar: Boolean) {
+        service?.handleEarbudWearChange(inEar)
+    }
+
+    internal fun updateAudioPathInfo(summary: String) {
+        _audioPathInfo.value = summary
+    }
+
     fun updateAvrcpLyric(lyricLine: String) {
         if (_carLyricBroadcast.value) {
             service?.pushAvrcpLyricMetadata(lyricLine)
@@ -229,6 +323,15 @@ internal object PlaybackExtrasHost {
         spatialAudio: Boolean = false,
         crossfadeSeconds: Int = 0,
         custom10Bands: List<Float> = List(10) { 0f },
+        crossfeedLevel: Float = 0f,
+        tubeWarmth: Float = 0f,
+        monoDownmix: Boolean = false,
+        lrBalance: Float = 0f,
+        skipSilence: Boolean = false,
+        autoEqAutoMatch: Boolean = true,
+        autoEqProfileId: String? = null,
+        bitPerfectHiRes: Boolean = false,
+        autoplaySimilar: Boolean = true,
     ) {
         _eqPreset.value = preset
         _playbackSpeed.value = speed
@@ -240,6 +343,15 @@ internal object PlaybackExtrasHost {
         _carLyricBroadcast.value = carLyricBroadcast
         _spatialAudio.value = spatialAudio
         _crossfadeSeconds.value = clampCrossfadeSeconds(crossfadeSeconds)
+        _crossfeedLevel.value = crossfeedLevel.coerceIn(0f, 1f)
+        _tubeWarmth.value = tubeWarmth.coerceIn(0f, 1f)
+        _monoDownmix.value = monoDownmix
+        _lrBalance.value = lrBalance.coerceIn(-1f, 1f)
+        _skipSilence.value = skipSilence
+        _autoEqAutoMatch.value = autoEqAutoMatch
+        _autoEqProfileId.value = autoEqProfileId
+        _bitPerfectHiRes.value = bitPerfectHiRes
+        _autoplaySimilar.value = autoplaySimilar
     }
 }
 
@@ -315,6 +427,72 @@ internal class AudioEffectsManager(context: Context) {
     var crossfadeSeconds: Int = getSafeInt("crossfade_seconds", 0).coerceIn(0, 5)
         private set
 
+    var crossfeedLevel: Float = getSafeFloat("crossfeed_level", 0f).coerceIn(0f, 1f)
+        private set
+
+    var tubeWarmth: Float = getSafeFloat("tube_warmth", 0f).coerceIn(0f, 1f)
+        private set
+
+    var monoDownmix: Boolean = getSafeBoolean("mono_downmix", false)
+        private set
+
+    var lrBalance: Float = getSafeFloat("lr_balance", 0f).coerceIn(-1f, 1f)
+        private set
+
+    var skipSilence: Boolean = getSafeBoolean("skip_silence", false)
+        private set
+
+    var autoEqAutoMatch: Boolean = getSafeBoolean("autoeq_auto_match", true)
+        private set
+
+    var manualAutoEqId: String? = prefs.getString("autoeq_profile_id", null)?.takeIf { it.isNotBlank() }
+        private set
+
+    var autoMatchedAutoEqId: String? = null
+        private set
+
+    var bitPerfectHiRes: Boolean = getSafeBoolean("bit_perfect_hires", false)
+        private set
+
+    var autoplaySimilar: Boolean = getSafeBoolean("autoplay_similar", true)
+        private set
+
+    fun activeAutoEqProfile(): AutoEqProfile? {
+        val manual = AutoEqDatabase.findById(manualAutoEqId)
+        if (manual != null) return manual
+        if (autoEqAutoMatch) return AutoEqDatabase.findById(autoMatchedAutoEqId)
+        return null
+    }
+
+    fun setAutoEqAutoMatch(enabled: Boolean) {
+        autoEqAutoMatch = enabled
+        prefs.edit().putBoolean("autoeq_auto_match", enabled).apply()
+        syncDspProcessor()
+    }
+
+    fun setAutoEqProfileId(profileId: String?) {
+        manualAutoEqId = profileId?.takeIf { it.isNotBlank() }
+        prefs.edit().putString("autoeq_profile_id", manualAutoEqId ?: "").apply()
+        syncDspProcessor()
+    }
+
+    fun setDetectedBluetoothDevice(deviceName: String?) {
+        autoMatchedAutoEqId = AutoEqDatabase.matchByDeviceName(deviceName)?.id
+        if (autoEqAutoMatch) {
+            syncDspProcessor()
+        }
+    }
+
+    fun setBitPerfectHiRes(enabled: Boolean) {
+        bitPerfectHiRes = enabled
+        prefs.edit().putBoolean("bit_perfect_hires", enabled).apply()
+    }
+
+    fun setAutoplaySimilar(enabled: Boolean) {
+        autoplaySimilar = enabled
+        prefs.edit().putBoolean("autoplay_similar", enabled).apply()
+    }
+
     fun setBtAutoResume(enabled: Boolean) {
         btAutoResume = enabled
         prefs.edit().putBoolean("bt_auto_resume", enabled).apply()
@@ -324,7 +502,6 @@ internal class AudioEffectsManager(context: Context) {
         loudnessNorm = enabled
         prefs.edit().putBoolean("loudness_norm", enabled).apply()
         syncDspProcessor()
-        applyLoudnessInternal()
     }
 
     fun setSmoothFade(enabled: Boolean) {
@@ -340,12 +517,41 @@ internal class AudioEffectsManager(context: Context) {
     fun setSpatialAudio(enabled: Boolean) {
         spatialAudio = enabled
         prefs.edit().putBoolean("spatial_audio", enabled).apply()
-        applySpatialAudioInternal()
+        syncDspProcessor()
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
         crossfadeSeconds = seconds.coerceIn(0, 5)
         prefs.edit().putInt("crossfade_seconds", crossfadeSeconds).apply()
+    }
+
+    fun setCrossfeedLevel(level: Float) {
+        crossfeedLevel = level.coerceIn(0f, 1f)
+        prefs.edit().putFloat("crossfeed_level", crossfeedLevel).apply()
+        syncDspProcessor()
+    }
+
+    fun setTubeWarmth(level: Float) {
+        tubeWarmth = level.coerceIn(0f, 1f)
+        prefs.edit().putFloat("tube_warmth", tubeWarmth).apply()
+        syncDspProcessor()
+    }
+
+    fun setMonoDownmix(enabled: Boolean) {
+        monoDownmix = enabled
+        prefs.edit().putBoolean("mono_downmix", enabled).apply()
+        syncDspProcessor()
+    }
+
+    fun setLrBalance(balance: Float) {
+        lrBalance = balance.coerceIn(-1f, 1f)
+        prefs.edit().putFloat("lr_balance", lrBalance).apply()
+        syncDspProcessor()
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        skipSilence = enabled
+        prefs.edit().putBoolean("skip_silence", enabled).apply()
     }
 
     var customBands: List<Float> = (0..4).map { idx ->
@@ -364,16 +570,29 @@ internal class AudioEffectsManager(context: Context) {
     }
 
     private fun syncDspProcessor() {
-        val gains10 = if (currentPreset == EqPreset.CUSTOM) {
-            custom10Bands.toFloatArray()
-        } else {
-            currentPreset.bandGains10Db
+        val autoEq = activeAutoEqProfile()
+        val baseGains = when {
+            currentPreset == EqPreset.CUSTOM -> custom10Bands.toFloatArray()
+            currentPreset != EqPreset.OFF -> currentPreset.bandGains10Db
+            else -> FloatArray(10)
         }
+        val combinedGains = FloatArray(10) { i ->
+            val a = baseGains.getOrElse(i) { 0f }
+            val b = autoEq?.gains10Db?.getOrElse(i) { 0f } ?: 0f
+            (a + b).coerceIn(-12f, 12f)
+        }
+        val eqShouldEnable = !dolbyBypassActive && (currentPreset != EqPreset.OFF || autoEq != null)
+        MasterAudioDspProcessor.setDolbyBypass(dolbyBypassActive)
         MasterAudioDspProcessor.setEq10Bands(
-            enabled = !dolbyBypassActive && currentPreset != EqPreset.OFF,
-            gainsDb = gains10,
+            enabled = eqShouldEnable,
+            gainsDb = combinedGains,
         )
         MasterAudioDspProcessor.setLoudnessNormalization(!dolbyBypassActive && loudnessNorm)
+        MasterAudioDspProcessor.setSpatialSoundstage(!dolbyBypassActive && spatialAudio)
+        MasterAudioDspProcessor.setCrossfeedLevel(if (dolbyBypassActive) 0f else crossfeedLevel)
+        MasterAudioDspProcessor.setTubeWarmth(if (dolbyBypassActive) 0f else tubeWarmth)
+        MasterAudioDspProcessor.setMonoDownmix(!dolbyBypassActive && monoDownmix)
+        MasterAudioDspProcessor.setLrBalance(if (dolbyBypassActive) 0f else lrBalance)
     }
 
     private fun loadPreset(): EqPreset = runCatching {
@@ -387,75 +606,49 @@ internal class AudioEffectsManager(context: Context) {
         if (dolbyBypassActive == bypass) return
         dolbyBypassActive = bypass
         syncDspProcessor()
-        if (bypass) {
-            // Detach ALL session-level stereo AudioEffects so Android Spatializer & Samsung Dolby DAP
-            // process the native E-AC-3 JOC / AC-4 multichannel stream without downmix clipping or muddiness.
-            val savedSession = boundSessionId.takeIf { it > 0 } ?: lastKnownSessionId
-            releaseEffects()
-            lastKnownSessionId = savedSession
-        } else {
-            val restoreSession = lastKnownSessionId
-            if (restoreSession > 0) {
-                bindSession(restoreSession)
-            }
-        }
+        // Keep all legacy AudioFlinger stereo effects released so both Hi-Res Float and Dolby paths stay pristine
+        val savedSession = boundSessionId.takeIf { it > 0 } ?: lastKnownSessionId
+        releaseEffects()
+        lastKnownSessionId = savedSession
     }
 
     fun bindSession(audioSessionId: Int) {
         if (audioSessionId <= 0) return
         lastKnownSessionId = audioSessionId
-        if (dolbyBypassActive) {
-            releaseEffects()
-            lastKnownSessionId = audioSessionId
-            return
-        }
-        if (audioSessionId == boundSessionId) {
-            applyPresetInternal(currentPreset)
-            return
-        }
+        // All DSP (10-band EQ, Loudness Norm, Soundstage, Crossfeed, Warmth, Limiter) runs inside
+        // 64-bit-state MasterAudioDspProcessor on 32-bit Float PCM; never attach legacy 16-bit
+        // AudioFlinger Equalizer/BassBoost/LoudnessEnhancer/Virtualizer which cause resampling & clipping.
         releaseEffects()
         boundSessionId = audioSessionId
         lastKnownSessionId = audioSessionId
-        applyPresetInternal(currentPreset)
-    }
-
-    private fun ensureEqualizer(): Equalizer? {
-        if (dolbyBypassActive || boundSessionId <= 0) return null
-        return equalizer ?: runCatching { Equalizer(0, boundSessionId) }.getOrNull()?.also { equalizer = it }
-    }
-
-    private fun ensureBassBoost(): BassBoost? {
-        if (dolbyBypassActive || boundSessionId <= 0) return null
-        return bassBoost ?: runCatching { BassBoost(0, boundSessionId) }.getOrNull()?.also { bassBoost = it }
-    }
-
-    private fun ensureLoudnessEnhancer(): LoudnessEnhancer? {
-        if (dolbyBypassActive || boundSessionId <= 0) return null
-        return loudnessEnhancer ?: runCatching { LoudnessEnhancer(boundSessionId) }.getOrNull()?.also { loudnessEnhancer = it }
-    }
-
-    private fun ensureVirtualizer(): Virtualizer? {
-        if (dolbyBypassActive || boundSessionId <= 0) return null
-        return virtualizer ?: runCatching { Virtualizer(0, boundSessionId) }.getOrNull()?.also { virtualizer = it }
+        syncDspProcessor()
     }
 
     fun setPreset(preset: EqPreset) {
         currentPreset = preset
         prefs.edit().putString("eq_preset", preset.name).apply()
         syncDspProcessor()
-        applyPresetInternal(preset)
     }
 
     fun setCustomBands(bands: List<Float>) {
         val safe = (0..4).map { i -> bands.getOrElse(i) { 0f }.coerceIn(-6.0f, 8.0f) }
         customBands = safe
+        // Map legacy 5-band adjustments cleanly onto the 10-band engine so both UIs stay synchronized
+        val mapped10 = listOf(
+            safe[0], safe[0],
+            safe[1], safe[1],
+            safe[2], safe[2],
+            safe[3], safe[3],
+            safe[4], safe[4],
+        )
+        custom10Bands = mapped10
         currentPreset = EqPreset.CUSTOM
         prefs.edit().apply {
             putString("eq_preset", EqPreset.CUSTOM.name)
             safe.forEachIndexed { idx, v -> putFloat("custom_band_$idx", v) }
+            mapped10.forEachIndexed { idx, v -> putFloat("custom10_band_$idx", v) }
         }.apply()
         syncDspProcessor()
-        applyPresetInternal(EqPreset.CUSTOM)
     }
 
     fun setCustom10Bands(bands: List<Float>) {
@@ -467,7 +660,6 @@ internal class AudioEffectsManager(context: Context) {
             safe.forEachIndexed { idx, v -> putFloat("custom10_band_$idx", v) }
         }.apply()
         syncDspProcessor()
-        applyPresetInternal(EqPreset.CUSTOM)
     }
 
     fun setVocalAttenuation(level: Float) {
@@ -478,81 +670,6 @@ internal class AudioEffectsManager(context: Context) {
     fun setSpeed(speed: Float) {
         currentSpeed = speed.coerceIn(0.5f, 2.0f)
         prefs.edit().putFloat("playback_speed", currentSpeed).apply()
-    }
-
-    private fun applyPresetInternal(preset: EqPreset) {
-        syncDspProcessor()
-        if (dolbyBypassActive) return
-        // 10-band EQ is now processed cleanly in MasterAudioDspProcessor; keep legacy 5-band Equalizer off to prevent double-EQ.
-        runCatching {
-            if (true) {
-                equalizer?.enabled = false
-                equalizer?.release()
-                equalizer = null
-            } else {
-                val eq = ensureEqualizer() ?: return@runCatching
-                eq.enabled = true
-                val bands = eq.numberOfBands.toInt().coerceAtLeast(1)
-                val range = eq.bandLevelRange
-                val minLevel = range.getOrNull(0)?.toInt() ?: -1500
-                val maxLevel = range.getOrNull(1)?.toInt() ?: 1500
-                val curve = if (preset == EqPreset.CUSTOM) customBands.toFloatArray() else preset.bandGainsDb
-                for (b in 0 until bands) {
-                    val normPos = if (bands == 1) 0f else b.toFloat() / (bands - 1).toFloat()
-                    val curveIdx = (normPos * (curve.size - 1)).toInt().coerceIn(0, curve.lastIndex)
-                    val mb = (curve[curveIdx] * 100f).toInt().coerceIn(minLevel, maxLevel).toShort()
-                    eq.setBandLevel(b.toShort(), mb)
-                }
-            }
-        }
-        runCatching {
-            if (preset == EqPreset.OFF || preset.bassStrength <= 0) {
-                bassBoost?.enabled = false
-                bassBoost?.release()
-                bassBoost = null
-            } else {
-                val bb = ensureBassBoost() ?: return@runCatching
-                bb.enabled = true
-                if (bb.strengthSupported) {
-                    bb.setStrength(preset.bassStrength.coerceIn(0, 1000))
-                }
-            }
-        }
-        applyLoudnessInternal()
-        applySpatialAudioInternal()
-    }
-
-    private fun applyLoudnessInternal() {
-        if (dolbyBypassActive) return
-        runCatching {
-            if (loudnessNorm) {
-                val le = ensureLoudnessEnhancer() ?: return@runCatching
-                // Gentle +1.8 dB dynamic loudness normalization with clean headroom
-                le.setTargetGain(180)
-                le.enabled = true
-            } else {
-                loudnessEnhancer?.enabled = false
-                loudnessEnhancer?.release()
-                loudnessEnhancer = null
-            }
-        }
-    }
-
-    private fun applySpatialAudioInternal() {
-        if (dolbyBypassActive) return
-        runCatching {
-            if (spatialAudio) {
-                val v = ensureVirtualizer() ?: return@runCatching
-                if (v.strengthSupported) {
-                    v.setStrength(650.toShort())
-                }
-                v.enabled = true
-            } else {
-                virtualizer?.enabled = false
-                virtualizer?.release()
-                virtualizer = null
-            }
-        }
     }
 
     fun releaseEffects() {
@@ -654,6 +771,7 @@ internal object WidgetStateStore {
         runCatching { CloudMusicWidgetProvider.requestUpdate(app) }
         runCatching { CloudMusicTileService.requestTileUpdate(app) }
         runCatching { com.cloudwrist.music.widget.CloudMusicQsTileService.requestListeningState(app) }
+        runCatching { com.cloudwrist.music.widget.CloudMusicComplicationService.requestUpdate(app) }
     }
 
     fun saveCoverAndNotify(context: Context, cover: Bitmap?) {
@@ -668,33 +786,49 @@ internal object WidgetStateStore {
                 .apply()
         } else {
             runCatching {
-                val thumb = Bitmap.createScaledBitmap(cover, 160, 160, true)
-                val rounded = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
-                val c = Canvas(rounded)
-                val path = Path().apply { addRoundRect(RectF(0f, 0f, 160f, 160f), 28f, 28f, Path.Direction.CW) }
-                c.clipPath(path)
-                c.drawBitmap(thumb, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                FileOutputStream(file).use { out -> rounded.compress(Bitmap.CompressFormat.PNG, 92, out) }
-
-                // Extract soft dark tinted gradient from cover
-                val tiny = Bitmap.createScaledBitmap(thumb, 8, 8, true)
-                var r = 0L; var g = 0L; var b = 0L; var n = 0L
-                for (y in 0 until tiny.height) {
-                    for (x in 0 until tiny.width) {
-                        val px = tiny.getPixel(x, y)
-                        r += AndroidColor.red(px); g += AndroidColor.green(px); b += AndroidColor.blue(px); n++
-                    }
-                }
-                val hsv = FloatArray(3)
-                AndroidColor.RGBToHSV((r / n).toInt(), (g / n).toInt(), (b / n).toInt(), hsv)
-                val (top, bottom) = if (hsv[1] < 0.14f) {
-                    // Neutral obsidian-slate gradient for white/silver/gray covers so widget text stays razor-sharp
-                    AndroidColor.rgb(34, 40, 51) to AndroidColor.rgb(18, 21, 28)
+                val softCover = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && cover.config == Bitmap.Config.HARDWARE) {
+                    cover.copy(Bitmap.Config.ARGB_8888, false)
                 } else {
-                    AndroidColor.HSVToColor(floatArrayOf(hsv[0], hsv[1].coerceIn(0.28f, 0.64f), 0.30f)) to
-                        AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 20f) % 360f, hsv[1].coerceIn(0.20f, 0.52f), 0.13f))
+                    cover
                 }
-                prefs.edit().putInt("bg_top", top).putInt("bg_bottom", bottom).apply()
+                val thumb = Bitmap.createScaledBitmap(softCover, 160, 160, true)
+                val rounded = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+                val tiny = Bitmap.createScaledBitmap(thumb, 8, 8, true)
+                try {
+                    val c = Canvas(rounded)
+                    val path = Path().apply { addRoundRect(RectF(0f, 0f, 160f, 160f), 28f, 28f, Path.Direction.CW) }
+                    c.clipPath(path)
+                    c.drawBitmap(thumb, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    val tmpFile = File(app.cacheDir, "$COVER_FILE.tmp")
+                    FileOutputStream(tmpFile).use { out -> rounded.compress(Bitmap.CompressFormat.PNG, 92, out) }
+                    if (!tmpFile.renameTo(file)) {
+                        tmpFile.copyTo(file, overwrite = true)
+                        tmpFile.delete()
+                    }
+
+                    // Extract soft dark tinted gradient from cover
+                    var r = 0L; var g = 0L; var b = 0L; var n = 0L
+                    for (y in 0 until tiny.height) {
+                        for (x in 0 until tiny.width) {
+                            val px = tiny.getPixel(x, y)
+                            r += AndroidColor.red(px); g += AndroidColor.green(px); b += AndroidColor.blue(px); n++
+                        }
+                    }
+                    val hsv = FloatArray(3)
+                    AndroidColor.RGBToHSV((r / n.coerceAtLeast(1L)).toInt(), (g / n.coerceAtLeast(1L)).toInt(), (b / n.coerceAtLeast(1L)).toInt(), hsv)
+                    val (top, bottom) = if (hsv[1] < 0.14f) {
+                        AndroidColor.rgb(34, 40, 51) to AndroidColor.rgb(18, 21, 28)
+                    } else {
+                        AndroidColor.HSVToColor(floatArrayOf(hsv[0], hsv[1].coerceIn(0.28f, 0.64f), 0.30f)) to
+                            AndroidColor.HSVToColor(floatArrayOf((hsv[0] + 20f) % 360f, hsv[1].coerceIn(0.20f, 0.52f), 0.13f))
+                    }
+                    prefs.edit().putInt("bg_top", top).putInt("bg_bottom", bottom).apply()
+                } finally {
+                    if (tiny !== thumb && !tiny.isRecycled) tiny.recycle()
+                    if (!rounded.isRecycled) rounded.recycle()
+                    if (thumb !== softCover && !thumb.isRecycled) thumb.recycle()
+                    if (softCover !== cover && !softCover.isRecycled) softCover.recycle()
+                }
             }
         }
         runCatching { CloudMusicWidgetProvider.requestUpdate(app) }

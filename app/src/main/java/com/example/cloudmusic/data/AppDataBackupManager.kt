@@ -48,25 +48,58 @@ internal object AppDataBackupManager {
     private fun legacyPublicBackupDir(): File =
         File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), PUBLIC_SUBDIR)
 
+    private val FLOAT_PREF_KEYS = setOf(
+        "playback_speed",
+        "lr_balance",
+        "crossfeed_level",
+        "stereo_width",
+        "tube_warmth",
+        "replaygain_preamp_db",
+        "custom_band_0", "custom_band_1", "custom_band_2", "custom_band_3", "custom_band_4",
+        "custom10_band_0", "custom10_band_1", "custom10_band_2", "custom10_band_3", "custom10_band_4",
+        "custom10_band_5", "custom10_band_6", "custom10_band_7", "custom10_band_8", "custom10_band_9",
+    )
+
+    private fun serializePrefsToJson(prefs: android.content.SharedPreferences): JSONObject {
+        val obj = JSONObject()
+        prefs.all.forEach { (k, v) ->
+            when (v) {
+                null -> Unit
+                is Set<*> -> {
+                    val arr = JSONArray()
+                    v.forEach { item -> if (item != null) arr.put(item.toString()) }
+                    obj.put(k, arr)
+                }
+                else -> obj.put(k, v)
+            }
+        }
+        return obj
+    }
+
     fun exportBackupJson(
         context: Context,
         statsRepo: ListeningStatsRepository,
         favoritesRepo: UnifiedFavoritesRepository,
     ): String {
-        val uiPrefs = context.applicationContext.getSharedPreferences("watch_cloud_music", Context.MODE_PRIVATE)
-        val audioPrefs = context.applicationContext.getSharedPreferences("cloudwrist_audio_effects", Context.MODE_PRIVATE)
-        val uiObj = JSONObject()
-        uiPrefs.all.forEach { (k, v) -> if (v != null) uiObj.put(k, v) }
-        val audioObj = JSONObject()
-        audioPrefs.all.forEach { (k, v) -> if (v != null) audioObj.put(k, v) }
+        val app = context.applicationContext
+        val uiPrefs = app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        val audioPrefs = app.getSharedPreferences("audio_effects", Context.MODE_PRIVATE)
+        val lyricOffsetPrefs = app.getSharedPreferences("song_lyric_offsets", Context.MODE_PRIVATE)
+        val statsRaw = statsRepo.exportJson().trim()
+        val statsNode: Any = when {
+            statsRaw.startsWith("[") -> JSONArray(statsRaw)
+            statsRaw.startsWith("{") -> JSONObject(statsRaw)
+            else -> JSONObject()
+        }
 
         return JSONObject()
-            .put("format", "CloudWristBackup_v1")
+            .put("format", "CloudWristBackup_v2")
             .put("exportedAt", System.currentTimeMillis())
-            .put("stats", JSONArray(statsRepo.exportJson()))
+            .put("stats", statsNode)
             .put("favorites", favoritesRepo.exportJson())
-            .put("uiPrefs", uiObj)
-            .put("audioPrefs", audioObj)
+            .put("uiPrefs", serializePrefsToJson(uiPrefs))
+            .put("audioPrefs", serializePrefsToJson(audioPrefs))
+            .put("lyricOffsetPrefs", serializePrefsToJson(lyricOffsetPrefs))
             .toString()
     }
 
@@ -78,20 +111,30 @@ internal object AppDataBackupManager {
     ): Pair<Boolean, String> {
         val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull()
             ?: return false to "备份文件格式无效"
-        if (obj.optString("format") != "CloudWristBackup_v1" && !obj.has("stats") && !obj.has("favorites")) {
+        val fmt = obj.optString("format")
+        if (fmt != "CloudWristBackup_v1" && fmt != "CloudWristBackup_v2" && !obj.has("stats") && !obj.has("favorites")) {
             return false to "未识别的云腕音乐备份格式"
         }
-        val addedStats = obj.optJSONArray("stats")?.toString()?.let { statsRepo.mergeFromJson(it) } ?: 0
+        val statsJsonStr = obj.optJSONObject("stats")?.toString()
+            ?: obj.optJSONArray("stats")?.toString()
+            ?: obj.optString("stats").takeIf { it.isNotBlank() }
+        val addedStats = statsJsonStr?.let { statsRepo.mergeFromJson(it) } ?: 0
         val addedFavs = obj.optString("favorites").takeIf { it.isNotBlank() }?.let { favoritesRepo.importFromText(it) } ?: 0
 
+        val app = context.applicationContext
         obj.optJSONObject("uiPrefs")?.let { uiObj ->
-            val ed = context.applicationContext.getSharedPreferences("watch_cloud_music", Context.MODE_PRIVATE).edit()
+            val ed = app.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
             applyJsonToPrefs(uiObj, ed)
             ed.apply()
         }
         obj.optJSONObject("audioPrefs")?.let { audioObj ->
-            val ed = context.applicationContext.getSharedPreferences("cloudwrist_audio_effects", Context.MODE_PRIVATE).edit()
+            val ed = app.getSharedPreferences("audio_effects", Context.MODE_PRIVATE).edit()
             applyJsonToPrefs(audioObj, ed)
+            ed.apply()
+        }
+        obj.optJSONObject("lyricOffsetPrefs")?.let { offsetObj ->
+            val ed = app.getSharedPreferences("song_lyric_offsets", Context.MODE_PRIVATE).edit()
+            applyJsonToPrefs(offsetObj, ed)
             ed.apply()
         }
         return true to "恢复完成：合并 $addedStats 条记录、$addedFavs 首收藏及界面设置"
@@ -278,12 +321,23 @@ internal object AppDataBackupManager {
         val keys = obj.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            when (val v = obj.opt(k)) {
-                is Boolean -> editor.putBoolean(k, v)
-                is Int -> editor.putInt(k, v)
-                is Long -> editor.putLong(k, v)
-                is Double -> editor.putFloat(k, v.toFloat())
-                is String -> editor.putString(k, v)
+            val v = obj.opt(k)
+            when {
+                v == null || v == JSONObject.NULL -> Unit
+                v is Boolean -> editor.putBoolean(k, v)
+                k in FLOAT_PREF_KEYS && v is Number -> editor.putFloat(k, v.toFloat())
+                v is Int -> editor.putInt(k, v)
+                v is Long -> editor.putLong(k, v)
+                v is Double -> editor.putFloat(k, v.toFloat())
+                v is String -> editor.putString(k, v)
+                v is JSONArray -> {
+                    val set = LinkedHashSet<String>(v.length())
+                    for (i in 0 until v.length()) {
+                        val s = v.optString(i)
+                        if (s.isNotEmpty()) set.add(s)
+                    }
+                    editor.putStringSet(k, set)
+                }
             }
         }
     }

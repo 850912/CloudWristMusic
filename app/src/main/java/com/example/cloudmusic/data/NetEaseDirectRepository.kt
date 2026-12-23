@@ -388,14 +388,20 @@ class NetEaseDirectRepository(context: Context) {
         val token = cookies["MUSIC_U"]
         val code = response.json.optInt("code")
         if (!token.isNullOrBlank() && (code == 803 || code == 200)) {
+            val prevU = prefs.getString("music_u", null)
+            val prevCsrf = prefs.getString("csrf", "")
             prefs.edit()
                 .putString("music_u", token)
                 .putString("csrf", cookies["__csrf"].orEmpty())
                 .apply()
-            val profile = refreshAccountInternal()
+            val profile = refreshAccountInternal(allowCachedFallback = false)
             return@withContext if (profile != null) {
                 NetEaseQrCheck(NetEaseQrStatus.AUTHORIZED, "欢迎，${profile.nickname}")
             } else {
+                prefs.edit()
+                    .putString("music_u", prevU)
+                    .putString("csrf", prevCsrf)
+                    .apply()
                 NetEaseQrCheck(NetEaseQrStatus.ERROR, "已获取凭证，但读取账号失败")
             }
         }
@@ -566,14 +572,20 @@ class NetEaseDirectRepository(context: Context) {
         if (token.isNullOrBlank()) {
             return@withContext NetEaseSmsResult(false, "登录成功但未收到凭证，请重试或改用扫码登录")
         }
+        val prevU = prefs.getString("music_u", null)
+        val prevCsrf = prefs.getString("csrf", "")
         prefs.edit()
             .putString("music_u", token)
             .putString("csrf", cookies["__csrf"].orEmpty())
             .apply()
-        val profile = refreshAccountInternal()
+        val profile = refreshAccountInternal(allowCachedFallback = false)
         return@withContext if (profile != null) {
             NetEaseSmsResult(true, "欢迎，${profile.nickname}")
         } else {
+            prefs.edit()
+                .putString("music_u", prevU)
+                .putString("csrf", prevCsrf)
+                .apply()
             NetEaseSmsResult(false, "已获取凭证，但读取账号失败")
         }
     }
@@ -594,7 +606,7 @@ class NetEaseDirectRepository(context: Context) {
             .putString("music_u", token)
             .putString("csrf", parsed["__csrf"].orEmpty())
             .apply()
-        val profile = refreshAccountInternal()
+        val profile = refreshAccountInternal(allowCachedFallback = false)
         if (profile != null) {
             NetEaseSmsResult(true, "欢迎，${profile.nickname}")
         } else {
@@ -608,14 +620,14 @@ class NetEaseDirectRepository(context: Context) {
 
     suspend fun refreshAccount(): NetEaseAccount? = withContext(Dispatchers.IO) {
         if (musicU().isNullOrBlank()) return@withContext null
-        refreshAccountInternal()
+        refreshAccountInternal(allowCachedFallback = true)
     }
 
-    private suspend fun refreshAccountInternal(): NetEaseAccount? {
+    private suspend fun refreshAccountInternal(allowCachedFallback: Boolean = true): NetEaseAccount? {
         val response = postWeapi("/weapi/w/nuser/account/get", JSONObject())
             ?.takeIf { it.json.optJSONObject("profile") != null || it.json.optJSONObject("account") != null }
             ?: postWatchEapi("/api/w/nuser/account/get", JSONObject(), useAuthCookie = true)
-            ?: return _account.value
+            ?: return if (allowCachedFallback) _account.value else null
         val profile = response.json.optJSONObject("profile")
         val accountObj = response.json.optJSONObject("account")
         val uid = profile?.optLong("userId")?.takeIf { it > 0L }
@@ -1759,6 +1771,20 @@ class NetEaseDirectRepository(context: Context) {
         ok
     }
 
+    suspend fun fetchCloudDriveTracks(
+        limit: Int = 100,
+        offset: Int = 0,
+    ): List<NetEaseTrack> = withContext(Dispatchers.IO) {
+        if (musicU().isNullOrBlank()) return@withContext emptyList()
+        val payload = JSONObject()
+            .put("limit", limit.coerceIn(1, 200))
+            .put("offset", offset.coerceAtLeast(0))
+        val resp = postWeapi("/weapi/v1/cloud/get", payload, useAuthCookie = true)
+            ?: postWatchEapi("/api/v1/cloud/get", payload, useAuthCookie = true)
+            ?: return@withContext emptyList()
+        parseCloudDriveJson(resp.json)
+    }
+
     companion object {
         internal const val LIKE_OVERRIDE_GRACE_MS = 5 * 60_000L
         @Volatile
@@ -1947,6 +1973,33 @@ class NetEaseDirectRepository(context: Context) {
         internal fun parseTracksList(array: JSONArray): List<NetEaseTrack> =
             (0 until array.length()).mapNotNull { parseTrackObject(array.optJSONObject(it)) }
 
+        internal fun parseCloudDriveJson(root: JSONObject?): List<NetEaseTrack> {
+            val data = root?.optJSONArray("data") ?: return emptyList()
+            val result = ArrayList<NetEaseTrack>(data.length())
+            for (i in 0 until data.length()) {
+                val entry = data.optJSONObject(i) ?: continue
+                val simple = entry.optJSONObject("simpleSong")
+                val id = simple?.optLong("id", 0L)?.takeIf { it > 0L }
+                    ?: entry.optLong("songId", 0L).takeIf { it > 0L }
+                    ?: continue
+                val parsed = parseTrackObject(simple)
+                val title = entry.optString("songName").ifBlank { parsed?.title.orEmpty() }.ifBlank { "云盘曲目" }
+                val artist = entry.optString("artist").ifBlank { parsed?.artist.orEmpty() }.ifBlank { "未知音乐人" }
+                val album = entry.optString("album").ifBlank { parsed?.album.orEmpty() }.ifBlank { "网易云音乐云盘" }
+                val cover = parsed?.coverUrl.orEmpty()
+                val dur = parsed?.durationMs?.takeIf { it > 0L } ?: 0L
+                result += NetEaseTrack(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    durationMs = dur,
+                    coverUrl = cover,
+                )
+            }
+            return result
+        }
+
         internal fun parseIntelligenceTracks(array: JSONArray): List<NetEaseTrack> {
             val seen = HashSet<Long>()
             val result = ArrayList<NetEaseTrack>(array.length())
@@ -2004,6 +2057,27 @@ class NetEaseDirectRepository(context: Context) {
             return """[{"action":"startplay","json":{"id":$songId,"type":"song","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
         }
 
+        private fun escapeJsonString(raw: String): String = buildString(raw.length + 2) {
+            append('"')
+            for (ch in raw) {
+                when (ch) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) {
+                        append(String.format(java.util.Locale.US, "\\u%04x", ch.code))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+            append('"')
+        }
+
         internal fun buildScrobbleLogsJson(
             songId: Long,
             playedSeconds: Long,
@@ -2013,11 +2087,11 @@ class NetEaseDirectRepository(context: Context) {
         ): String {
             // NetEase clientlog.music.163.com requires end="playend" and string sourceId
             // to credit listening duration and ranking; ScrobbleSessionTracker already gates <30s skips.
-            val end = if (completed) "playend" else "playend"
+            val end = "playend"
             val src = sourceId.coerceAtLeast(0L)
             val sec = playedSeconds.coerceAtLeast(1L)
-            val safeSource = source.ifBlank { "list" }
-            return """[{"action":"play","json":{"type":"song","wifi":0,"download":0,"id":$songId,"time":$sec,"end":"$end","source":"$safeSource","sourceId":"$src","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
+            val safeSource = escapeJsonString(source.ifBlank { "list" })
+            return """[{"action":"play","json":{"type":"song","wifi":0,"download":0,"id":$songId,"time":$sec,"end":"$end","source":$safeSource,"sourceId":"$src","mainsite":"1","mainsiteWeb":"1","content":"id=$src"}}]"""
         }
 
         /**

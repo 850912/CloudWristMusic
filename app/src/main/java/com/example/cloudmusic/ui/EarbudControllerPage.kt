@@ -376,6 +376,28 @@ internal fun EarbudControllerPage() {
             }
         }
 
+        // Smart automation: App-level in-ear wear auto-pause/resume + low-battery vibration alert
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ToggleRow(
+                    title = "本机摘下自动暂停 / 戴回续播",
+                    subtitle = "App 内实时监听入耳状态，手表独立听歌亦生效",
+                    checked = uiState.appAutoWearPause,
+                    modifier = Modifier.transformedHeight(this@item, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = { manager.setAppAutoWearPause(!uiState.appAutoWearPause) },
+                )
+                ToggleRow(
+                    title = "耳机低电量 (≤15%) 震动提醒",
+                    subtitle = "单耳或整机电量过低时震动并弹窗提醒",
+                    checked = uiState.lowBatteryAlert,
+                    modifier = Modifier.transformedHeight(this@item, spec),
+                    transformation = SurfaceTransformation(spec),
+                    click = { manager.setLowBatteryAlert(!uiState.lowBatteryAlert) },
+                )
+            }
+        }
+
         // Universal Stereo Acoustic Find My Earbuds (ALL brands!)
         item {
             Text(

@@ -138,6 +138,14 @@ internal object PlaybackHandoffManager {
     private val _peers = MutableStateFlow<List<HandoffPeer>>(emptyList())
     val peers: StateFlow<List<HandoffPeer>> = _peers.asStateFlow()
 
+    @Volatile private var foregroundActive = true
+    private var udpListenSocket: DatagramSocket? = null
+    private val jobsLock = Any()
+
+    fun setForegroundActive(active: Boolean) {
+        foregroundActive = active
+    }
+
     fun start(
         context: Context,
         isPhone: Boolean,
@@ -155,21 +163,27 @@ internal object PlaybackHandoffManager {
         selfDeviceName = "${Build.MODEL.ifBlank { "云腕设备" }} (${if (isPhone) "手机" else "手表"})"
 
         val srv = runCatching { ServerSocket(0) }.getOrNull()
-        if (srv != null) {
-            serverSocket = srv
-            tcpPort = srv.localPort
-            discoveryJobs += scope.launch { runTcpServer(srv) }
+        synchronized(jobsLock) {
+            if (srv != null) {
+                serverSocket = srv
+                tcpPort = srv.localPort
+                discoveryJobs += scope.launch { runTcpServer(srv) }
+            }
+            discoveryJobs += scope.launch { runUdpListener() }
+            discoveryJobs += scope.launch { runUdpAnnouncer() }
         }
-        discoveryJobs += scope.launch { runUdpListener() }
-        discoveryJobs += scope.launch { runUdpAnnouncer() }
     }
 
     fun stop() {
         started = false
-        discoveryJobs.forEach { it.cancel() }
-        discoveryJobs.clear()
+        synchronized(jobsLock) {
+            discoveryJobs.forEach { it.cancel() }
+            discoveryJobs.clear()
+        }
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { udpListenSocket?.close() }
+        udpListenSocket = null
         _peers.value = emptyList()
     }
 
@@ -219,14 +233,29 @@ internal object PlaybackHandoffManager {
         }.getOrDefault(false)
     }
 
+    private fun readBoundedLine(input: java.io.InputStream, maxBytes: Int = 128 * 1024): String? {
+        val buf = java.io.ByteArrayOutputStream(256)
+        while (buf.size() < maxBytes) {
+            val b = input.read()
+            if (b < 0 || b == '\n'.code) break
+            if (b != '\r'.code) buf.write(b)
+        }
+        return if (buf.size() == 0) null else buf.toString(Charsets.UTF_8.name())
+    }
+
     private suspend fun runTcpServer(srv: ServerSocket) {
-        while (scope.isActive && !srv.isClosed) {
-            val client = runCatching { srv.accept() }.getOrNull() ?: break
+        while (scope.isActive && started && !srv.isClosed) {
+            val client = runCatching { srv.accept() }.getOrNull()
+            if (client == null) {
+                if (!started || srv.isClosed) break
+                delay(200)
+                continue
+            }
             scope.launch {
                 runCatching {
                     client.use { s ->
                         s.soTimeout = 4_000
-                        val line = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8)).readLine()
+                        val line = readBoundedLine(s.getInputStream())
                         if (!line.isNullOrBlank()) {
                             val payload = HandoffPayload.fromJson(JSONObject(line))
                             if (payload != null) {
@@ -248,6 +277,7 @@ internal object PlaybackHandoffManager {
                 soTimeout = 4_000
             }
         }.getOrNull() ?: return
+        udpListenSocket = sock
         sock.use { s ->
             val buf = ByteArray(1024)
             while (scope.isActive && started) {
@@ -275,7 +305,6 @@ internal object PlaybackHandoffManager {
                             val updated = (_peers.value.filterNot { it.deviceId == id || now - it.lastSeenMs > PEER_TTL_MS } + peer)
                                 .sortedByDescending { it.lastSeenMs }
                             _peers.value = updated
-                            // Ping-pong unicast reply so the sender discovers us immediately without waiting 18s
                             if (!obj.optBoolean("reply", false) && packet.address != null) {
                                 sendUnicastReply(packet.address)
                             }
@@ -287,6 +316,7 @@ internal object PlaybackHandoffManager {
                 }
             }
         }
+        if (udpListenSocket === sock) udpListenSocket = null
     }
 
     internal fun hasWifiOrLanInterface(): Boolean {
@@ -300,10 +330,14 @@ internal object PlaybackHandoffManager {
         }
         return runCatching {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().any { iface ->
-                iface.isUp && !iface.isLoopback && iface.inetAddresses.toList().any { addr ->
-                    addr is Inet4Address && (addr.hostAddress?.startsWith("192.168.") == true ||
-                        addr.hostAddress?.startsWith("10.") == true ||
-                        addr.hostAddress?.startsWith("172.") == true)
+                val n = iface.name.orEmpty().lowercase()
+                val isCellular = n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("pdp") || n.startsWith("wwan")
+                iface.isUp && !iface.isLoopback && !isCellular && iface.inetAddresses.toList().any { addr ->
+                    if (addr !is Inet4Address) return@any false
+                    val b = addr.address
+                    val b0 = b[0].toInt() and 0xFF
+                    val b1 = b[1].toInt() and 0xFF
+                    (b0 == 192 && b1 == 168) || b0 == 10 || (b0 == 172 && b1 in 16..31)
                 }
             }
         }.getOrDefault(false)
@@ -348,10 +382,10 @@ internal object PlaybackHandoffManager {
         }.getOrNull() ?: return
         sock.use { s ->
             while (scope.isActive && started) {
-                if (tcpPort > 0 && hasWifiOrLanInterface()) {
+                if (foregroundActive && tcpPort > 0 && hasWifiOrLanInterface()) {
                     sendAnnouncementPacket(s)
                 }
-                delay(if (selfIsPhone) 5_000L else 18_000L)
+                delay(if (!foregroundActive) 30_000L else if (selfIsPhone) 6_000L else 18_000L)
             }
         }
     }

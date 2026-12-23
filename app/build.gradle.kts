@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudwrist.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 202
-        versionName = "1.1.0.0-beta77"
+        versionCode = 210
+        versionName = "1.2.0.0"
         testInstrumentationRunner = "com.cloudwrist.music.LyricsVerification"
     }
 
@@ -86,6 +86,7 @@ dependencies {
     implementation("androidx.wear.compose:compose-navigation:1.7.2")
     implementation("androidx.wear.tiles:tiles:1.4.1")
     implementation("androidx.wear:wear-ongoing:1.1.0")
+    implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
     implementation("androidx.wear.protolayout:protolayout:1.2.1")
     implementation("androidx.wear.protolayout:protolayout-material:1.2.1")
     implementation("androidx.media3:media3-exoplayer:1.8.0")

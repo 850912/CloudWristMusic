@@ -164,8 +164,13 @@ internal object DeviceSyncScheduler {
                 refreshConnectivity()
             }
         }
-        wifiNetworkCallback = cb
-        runCatching { cm.requestNetwork(req, cb) }
+        val registered = runCatching {
+            cm.requestNetwork(req, cb)
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            wifiNetworkCallback = cb
+        }
     }
 
     fun releaseWifiForSyncSession() {

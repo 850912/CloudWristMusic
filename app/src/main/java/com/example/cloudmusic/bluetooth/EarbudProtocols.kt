@@ -448,56 +448,82 @@ internal object SamsungBudsCodec {
         return when (frame.msgId) {
             MSG_STATUS_UPDATED -> {
                 if (p.size < 7) return null
+                // Official SPP layout (GalaxyBudsClient StatusUpdateDecoder):
+                // [0]=Rev, [1]=BatL, [2]=BatR, [3]=IsCoupled, [4]=MainConn, [5]=Placement (hi=L, lo=R), [6]=BatCase, [7]=Charging
                 val l = (p[1].toInt() and 0xFF).takeIf { it in 1..100 }
                 val r = (p[2].toInt() and 0xFF).takeIf { it in 1..100 }
                 val c = (p[6].toInt() and 0xFF).takeIf { it in 1..100 }
-                val placement = p.getOrNull(4)?.toInt()?.and(0xFF) ?: 0
-                val leftInEar = ((placement shr 4) and 0x0F) == 1
-                val rightInEar = (placement and 0x0F) == 1
+                val placement = p.getOrNull(5)?.toInt()?.and(0xFF) ?: 0
+                val leftPlacement = (placement shr 4) and 0x0F
+                val rightPlacement = placement and 0x0F
+                val chargingByte = p.getOrNull(7)?.toInt()?.and(0xFF) ?: 0
+                val leftCharging = p.size > 7 && (chargingByte and 0x10) != 0
+                val rightCharging = p.size > 7 && (chargingByte and 0x04) != 0
+                val caseCharging = p.size > 7 && (chargingByte and 0x01) != 0
+                val leftInEar = if (p.size > 5 && leftPlacement != 0) (!leftCharging && leftPlacement == 1) else if (p.size > 5) false else null
+                val rightInEar = if (p.size > 5 && rightPlacement != 0) (!rightCharging && rightPlacement == 1) else if (p.size > 5) false else null
                 SamsungStatusSnapshot(
                     battery = EarbudBatteryInfo(
                         left = l,
                         right = r,
                         caseLevel = c,
-                        leftInEar = if (p.size > 4) leftInEar else null,
-                        rightInEar = if (p.size > 4) rightInEar else null,
+                        leftCharging = leftCharging,
+                        rightCharging = rightCharging,
+                        caseCharging = caseCharging,
+                        leftInEar = leftInEar,
+                        rightInEar = rightInEar,
                     ),
                 )
             }
             MSG_EXTENDED_STATUS_UPDATED -> {
                 if (p.size < 8) return null
+                // Official SPP layout (GalaxyBudsClient ExtendedStatusUpdateDecoder):
+                // [0]=Rev, [1]=EarType, [2]=BatL, [3]=BatR, [4]=IsCoupled, [5]=MainConn, [6]=Placement, [7]=BatCase,
+                // [9]=EqMode, [12]=NoiseControlMode, [35]=SpatialAudio
                 val l = (p[2].toInt() and 0xFF).takeIf { it in 1..100 }
                 val r = (p[3].toInt() and 0xFF).takeIf { it in 1..100 }
                 val c = (p[7].toInt() and 0xFF).takeIf { it in 1..100 }
-                val placement = p.getOrNull(5)?.toInt()?.and(0xFF) ?: 0
-                val leftInEar = ((placement shr 4) and 0x0F) == 1
-                val rightInEar = (placement and 0x0F) == 1
+                val placement = p.getOrNull(6)?.toInt()?.and(0xFF) ?: 0
+                val leftPlacement = (placement shr 4) and 0x0F
+                val rightPlacement = placement and 0x0F
                 val chargingByte = when (family) {
                     SamsungModelFamily.BUDS4_SERIES -> p.getOrNull(43)?.toInt()?.and(0xFF) ?: 0
-                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(44)?.toInt()?.and(0xFF) ?: 0
-                    else -> p.getOrNull(43)?.toInt()?.and(0xFF) ?: 0
+                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(42)?.toInt()?.and(0xFF) ?: 0
+                    else -> p.getOrNull(42)?.toInt()?.and(0xFF) ?: 0
                 }
-                val eqCode = p.getOrNull(14)?.toInt()?.and(0xFF)
-                val ancCode = p.getOrNull(22)?.toInt()?.and(0xFF)
-                    ?: p.getOrNull(21)?.toInt()?.and(0xFF)
+                val leftCharging = (chargingByte and 0x10) != 0
+                val rightCharging = (chargingByte and 0x04) != 0
+                val caseCharging = (chargingByte and 0x01) != 0
+                val leftInEar = if (p.size > 6) (!leftCharging && leftPlacement == 1) else null
+                val rightInEar = if (p.size > 6) (!rightCharging && rightPlacement == 1) else null
+                val eqCode = p.getOrNull(9)?.toInt()?.and(0xFF)
+                val ancCode = p.getOrNull(12)?.toInt()?.and(0xFF)
                 val spatialAudio = p.getOrNull(35)?.let { (it.toInt() and 0xFF) == 1 }
                 val wearPause = when (family) {
                     SamsungModelFamily.BUDS4_SERIES -> p.getOrNull(46)?.let { (it.toInt() and 0xFF) == 1 }
-                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(47)?.let { (it.toInt() and 0xFF) == 1 }
+                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(45)?.let { (it.toInt() and 0xFF) == 1 }
                     else -> null
                 }
-                val adaptiveVol = p.getOrNull(50)?.let { (it.toInt() and 0xFF) == 1 }
-                val sirenDetect = p.getOrNull(52)?.let { (it.toInt() and 0xFF) == 1 }
+                val adaptiveVol = when (family) {
+                    SamsungModelFamily.BUDS4_SERIES -> p.getOrNull(50)?.let { (it.toInt() and 0xFF) == 1 }
+                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(49)?.let { (it.toInt() and 0xFF) == 1 }
+                    else -> null
+                }
+                val sirenDetect = when (family) {
+                    SamsungModelFamily.BUDS4_SERIES -> p.getOrNull(52)?.let { (it.toInt() and 0xFF) == 1 }
+                    SamsungModelFamily.BUDS3_SERIES -> p.getOrNull(53)?.let { (it.toInt() and 0xFF) == 1 }
+                    else -> null
+                }
                 SamsungStatusSnapshot(
                     battery = EarbudBatteryInfo(
                         left = l,
                         right = r,
                         caseLevel = c,
-                        leftCharging = (chargingByte and 0x10) != 0,
-                        rightCharging = (chargingByte and 0x04) != 0,
-                        caseCharging = (chargingByte and 0x01) != 0,
-                        leftInEar = if (p.size > 5) leftInEar else null,
-                        rightInEar = if (p.size > 5) rightInEar else null,
+                        leftCharging = leftCharging,
+                        rightCharging = rightCharging,
+                        caseCharging = caseCharging,
+                        leftInEar = leftInEar,
+                        rightInEar = rightInEar,
                     ),
                     ancMode = ancCode?.let(::decodeAncCode),
                     eqPreset = eqCode?.let(::decodeEqCode),

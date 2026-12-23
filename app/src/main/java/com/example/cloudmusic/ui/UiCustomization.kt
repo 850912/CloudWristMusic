@@ -23,15 +23,15 @@ internal enum class LyricAnimationStyle(
 ) {
     APPLE_SPRING(
         title = "Apple Music 弹簧瀑布",
-        subtitle = "AMLL 过阻尼丝滑错峰拖动，唱完偏缓渐隐（推荐）",
+        subtitle = "AMLL 过阻尼丝滑错峰拖动，支持自定义速度与错峰（推荐）",
         dragDp = 38f,
-        staggerMs = 62L,
-        damping = 1.08f,
-        stiffness = 72f,
-        scrollDamping = 1.06f,
-        scrollStiffness = 78f,
-        exitFadeMs = 640,
-        sungFadeMs = 580,
+        staggerMs = 46L,
+        damping = 1.04f,
+        stiffness = 108f,
+        scrollDamping = 1.04f,
+        scrollStiffness = 115f,
+        exitFadeMs = 520,
+        sungFadeMs = 460,
     ),
     BETTER_WAVE(
         title = "波浪浮起 · BetterLyrics",
@@ -132,6 +132,8 @@ internal enum class UiFontWeight(val title: String, val weightValue: Int) {
 internal data class UiCustomization(
     val animationMode: AnimationMode = AnimationMode.EXPRESSIVE,
     val lyricAnimationStyle: LyricAnimationStyle = LyricAnimationStyle.APPLE_SPRING,
+    val lyricSpringSpeed: Int = 100,
+    val lyricStaggerScale: Int = 100,
     val lyricSpacing: Int = 10,
     val lyricLetterSpacing: Int = 0,
     val backgroundStrength: Int = 60,
@@ -190,6 +192,8 @@ internal data class UiCustomization(
         preferences.edit()
             .putString("animation_mode", animationMode.name)
             .putString("lyric_animation_style", lyricAnimationStyle.name)
+            .putInt("lyric_spring_speed", lyricSpringSpeed)
+            .putInt("lyric_stagger_scale", lyricStaggerScale)
             .putInt("lyric_spacing", lyricSpacing)
             .putInt("lyric_letter_spacing", lyricLetterSpacing)
             .putInt("background_strength", backgroundStrength)
@@ -230,6 +234,8 @@ internal data class UiCustomization(
             lyricAnimationStyle = runCatching {
                 LyricAnimationStyle.valueOf(preferences.getString("lyric_animation_style", LyricAnimationStyle.APPLE_SPRING.name)!!)
             }.getOrDefault(LyricAnimationStyle.APPLE_SPRING),
+            lyricSpringSpeed = preferences.getInt("lyric_spring_speed", 100).coerceIn(50, 220),
+            lyricStaggerScale = preferences.getInt("lyric_stagger_scale", 100).coerceIn(0, 200),
             lyricSpacing = preferences.getInt("lyric_spacing", 10).coerceIn(0, 24),
             lyricLetterSpacing = preferences.getInt("lyric_letter_spacing", 0).coerceIn(-5, 20),
             backgroundStrength = preferences.getInt("background_strength", 60).coerceIn(0, 100),

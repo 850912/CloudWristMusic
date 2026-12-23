@@ -428,12 +428,18 @@ class MusicService : MediaSessionService() {
     private val scrobbleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var errorRetryTrackKey: String = ""
     private var errorRetryCount: Int = 0
+    private var consecutiveErrorSkips: Int = 0
+    private var gaplessQueuedSongId: Long = 0L
+    private var gaplessQueuedIndex: Int = -1
+    private var pausedByWearDetection: Boolean = false
+    private var pausedByWearAtMs: Long = 0L
     private var btReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
+        com.cloudwrist.music.util.CrashLogManager.install(this)
         netEaseRepository = NetEaseDirectRepository.getInstance(this)
-        netEaseDownloadRepository = NetEaseDownloadRepository(this)
+        netEaseDownloadRepository = NetEaseDownloadRepository.getInstance(this)
         statsRepository = ListeningStatsRepository.getInstance(this)
         favoritesRepository = UnifiedFavoritesRepository.getInstance(this)
         audioEffects = AudioEffectsManager(this)
@@ -447,6 +453,16 @@ class MusicService : MediaSessionService() {
             carLyricBroadcast = audioEffects.carLyricBroadcast,
             spatialAudio = audioEffects.spatialAudio,
             crossfadeSeconds = audioEffects.crossfadeSeconds,
+            custom10Bands = audioEffects.custom10Bands,
+            crossfeedLevel = audioEffects.crossfeedLevel,
+            tubeWarmth = audioEffects.tubeWarmth,
+            monoDownmix = audioEffects.monoDownmix,
+            lrBalance = audioEffects.lrBalance,
+            skipSilence = audioEffects.skipSilence,
+            autoEqAutoMatch = audioEffects.autoEqAutoMatch,
+            autoEqProfileId = audioEffects.manualAutoEqId,
+            bitPerfectHiRes = audioEffects.bitPerfectHiRes,
+            autoplaySimilar = audioEffects.autoplaySimilar,
         )
         restoreQueueSnapshotIfNeeded()
         registerBtAutoResumeReceiver()
@@ -462,20 +478,28 @@ class MusicService : MediaSessionService() {
                 false
             }
         }
-        // Use EXTENSION_RENDERER_MODE_ON so Samsung/Android native hardware Dolby Atmos (c2.dolby.eac3-joc)
-        // decodes full JOC spatial object audio instead of FFmpeg stripping Atmos metadata, while keeping
-        // Jellyfin FFmpeg available as a clean fallback for devices without hardware decoders.
+        // Default (bitPerfectHiRes=false): ALL formats pass through 64-bit DSP + TPDF + 360° Spatial + AutoEQ.
+        // Optional USB DAC mode (bitPerfectHiRes=true): 24-bit/32-bit Hi-Res FLAC routes straight to 32-bit Float
+        // AudioTrack (Bit-Perfect bypass), while 16-bit MP3/AAC stays 100% crash-free via PCM_16BIT processor chain.
+        val allowFloatDirect = audioEffects.bitPerfectHiRes
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink = DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableFloatOutput(allowFloatDirect)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(MultichannelHeadroomLimiterProcessor(isSpatializerActive), MasterAudioDspProcessor()))
+                .setAudioProcessors(
+                    arrayOf(
+                        MultichannelHeadroomLimiterProcessor(isSpatializerActive, preferFloatOutput = false),
+                        MasterAudioDspProcessor(preferFloatOutput = false),
+                    ),
+                )
                 .build()
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        }
+            .setEnableAudioFloatOutput(allowFloatDirect)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         val trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setConstrainAudioChannelCountToDeviceCapabilities(false)
@@ -494,10 +518,11 @@ class MusicService : MediaSessionService() {
                 true,
             )
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         exoPlayer = player
         player.setPlaybackSpeed(audioEffects.currentSpeed)
+        player.skipSilenceEnabled = audioEffects.skipSilence
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2 && audioMgr != null) {
             runCatching {
                 val sp = audioMgr.spatializer
@@ -505,13 +530,17 @@ class MusicService : MediaSessionService() {
                 val listener = object : android.media.Spatializer.OnSpatializerStateChangedListener {
                     override fun onSpatializerEnabledChanged(spatializer: android.media.Spatializer, enabled: Boolean) {
                         if (NetEasePlaybackHost.audioBadge.value == AudioQualityBadge.DOLBY_ATMOS) {
-                            trackSelector.parameters = trackSelector.buildUponParameters().build()
+                            val pos = player.currentPosition.coerceAtLeast(0L)
+                            player.prepare()
+                            player.seekTo(pos)
                         }
                     }
 
                     override fun onSpatializerAvailableChanged(spatializer: android.media.Spatializer, available: Boolean) {
                         if (NetEasePlaybackHost.audioBadge.value == AudioQualityBadge.DOLBY_ATMOS) {
-                            trackSelector.parameters = trackSelector.buildUponParameters().build()
+                            val pos = player.currentPosition.coerceAtLeast(0L)
+                            player.prepare()
+                            player.seekTo(pos)
                         }
                     }
                 }
@@ -525,6 +554,10 @@ class MusicService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 var detected = AudioQualityBadge.NONE
+                var sampleRate = 0
+                var channelCount = 0
+                var codecLabel = ""
+                var replayGainDb: Float? = null
                 for (group in tracks.groups) {
                     if (group.type != C.TRACK_TYPE_AUDIO || !group.isSelected) continue
                     for (i in 0 until group.length) {
@@ -532,6 +565,23 @@ class MusicService : MediaSessionService() {
                         val fmt = group.getTrackFormat(i)
                         val mime = fmt.sampleMimeType.orEmpty().lowercase()
                         val codecs = fmt.codecs.orEmpty().lowercase()
+                        if (fmt.sampleRate > 0) sampleRate = fmt.sampleRate
+                        if (fmt.channelCount > 0) channelCount = fmt.channelCount
+                        codecLabel = when {
+                            mime == MimeTypes.AUDIO_E_AC3_JOC -> "Dolby Atmos (E-AC-3 JOC)"
+                            mime == MimeTypes.AUDIO_AC4 -> "Dolby Atmos (AC-4)"
+                            mime == MimeTypes.AUDIO_E_AC3 -> "Dolby Digital+"
+                            mime == MimeTypes.AUDIO_FLAC -> "FLAC 无损"
+                            mime == MimeTypes.AUDIO_ALAC -> "ALAC 无损"
+                            mime == MimeTypes.AUDIO_AAC -> "AAC"
+                            mime == MimeTypes.AUDIO_MPEG -> "MP3"
+                            mime == MimeTypes.AUDIO_OPUS -> "Opus"
+                            mime == MimeTypes.AUDIO_VORBIS -> "Ogg Vorbis"
+                            else -> mime.substringAfter("audio/").uppercase().ifBlank { "PCM" }
+                        }
+                        if (replayGainDb == null) {
+                            replayGainDb = extractReplayGainDb(fmt.metadata)
+                        }
                         detected = when {
                             mime == MimeTypes.AUDIO_E_AC3_JOC ||
                                 mime == MimeTypes.AUDIO_E_AC3 ||
@@ -545,9 +595,17 @@ class MusicService : MediaSessionService() {
                 }
                 val isDolbyTrack = detected == AudioQualityBadge.DOLBY_ATMOS
                 audioEffects.setDolbyBypass(isDolbyTrack)
-                if (detected == AudioQualityBadge.DOLBY_ATMOS || detected == AudioQualityBadge.LOSSLESS) {
-                    NetEasePlaybackHost.updateAudioBadge(detected)
-                }
+                MasterAudioDspProcessor.setReplayGainDb(replayGainDb ?: 0f)
+                NetEasePlaybackHost.updateAudioBadge(detected)
+                val srStr = if (sampleRate > 0) "%.1f kHz".format(sampleRate / 1000.0) else "48.0 kHz"
+                val chStr = if (channelCount >= 6) "${channelCount}ch 空间音频" else if (channelCount == 1) "单声道" else "立体声"
+                val rgStr = replayGainDb?.let { " · RG %+.1fdB".format(it) }.orEmpty()
+                val spatialStr = if (!isDolbyTrack && audioEffects.spatialAudio) " · 360°" else ""
+                PlaybackExtrasHost.updateAudioPathInfo("$codecLabel · $srStr · $chStr · 64-bit DSP$spatialStr$rgStr")
+            }
+
+            override fun onMetadata(metadata: androidx.media3.common.Metadata) {
+                extractReplayGainDb(metadata)?.let { MasterAudioDspProcessor.setReplayGainDb(it) }
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -600,8 +658,14 @@ class MusicService : MediaSessionService() {
                         resolveAndPlayCurrent(seekToMs = resumePos)
                         return
                     }
+                    consecutiveErrorSkips++
+                    if (consecutiveErrorSkips >= 4 || netEaseQueue.size <= 1) {
+                        consecutiveErrorSkips = 0
+                        NetEasePlaybackHost.updateError("连续播放失败（${error.errorCodeName}），已停止自动跳歌")
+                        return
+                    }
                     NetEasePlaybackHost.updateError("「${track.title}」播放失败，已跳过")
-                    if (netEaseQueue.size > 1) stepNetEase(1)
+                    stepNetEase(1)
                 } else if (extTrack != null) {
                     val key = "ext:${extTrack.id}"
                     if (errorRetryTrackKey != key) {
@@ -613,8 +677,14 @@ class MusicService : MediaSessionService() {
                         resolveAndPlayCurrentExternal(seekToMs = resumePos)
                         return
                     }
+                    consecutiveErrorSkips++
+                    if (consecutiveErrorSkips >= 4 || externalQueue.size <= 1) {
+                        consecutiveErrorSkips = 0
+                        ExternalPlaybackHost.updateError("连续播放失败，已停止自动跳歌")
+                        return
+                    }
                     ExternalPlaybackHost.updateError("「${extTrack.title}」音源异常，已跳过")
-                    if (externalQueue.size > 1) stepExternal(1)
+                    stepExternal(1)
                 }
             }
 
@@ -623,6 +693,21 @@ class MusicService : MediaSessionService() {
                     sleepStopAtTrackEnd = false
                     PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
                     player.pause()
+                }
+                val songId = extractCloudSongId(mediaItem)
+                // Handle true 0ms gapless transition when next NetEase item was pre-appended to ExoPlayer
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    gaplessQueuedSongId > 0L &&
+                    songId == gaplessQueuedSongId &&
+                    gaplessQueuedIndex in netEaseQueue.indices
+                ) {
+                    netEaseIndex = gaplessQueuedIndex
+                    gaplessQueuedSongId = 0L
+                    gaplessQueuedIndex = -1
+                    val nextTrack = netEaseQueue[netEaseIndex]
+                    NetEasePlaybackHost.updateCurrent(nextTrack)
+                    saveQueueSnapshot()
+                    scheduleNextNetEasePrefetch(nextTrack.durationMs)
                 }
                 val cfSec = audioEffects.crossfadeSeconds
                 if (cfSec > 0 && player.isPlaying && sleepTimerJob?.isActive != true) {
@@ -640,7 +725,6 @@ class MusicService : MediaSessionService() {
                         if (sleepTimerJob?.isActive != true) player.volume = 1f
                     }
                 }
-                val songId = extractCloudSongId(mediaItem)
                 val dur = player.duration.takeIf { it > 0L } ?: (mediaItem?.mediaMetadata?.extras?.getLong("track_duration_ms", 0L) ?: 0L)
                 val completedPrev = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                 if (completedPrev) {
@@ -662,6 +746,8 @@ class MusicService : MediaSessionService() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    errorRetryCount = 0
+                    consecutiveErrorSkips = 0
                     scrobbleTracker.updateDuration(player.duration.coerceAtLeast(0L))
                     if (player.isPlaying) {
                         scrobbleTracker.onIsPlayingChanged(true)
@@ -691,6 +777,23 @@ class MusicService : MediaSessionService() {
                             }
                             player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ALL || netEaseIndex < netEaseQueue.lastIndex -> {
                                 stepNetEase(1)
+                            }
+                            audioEffects.autoplaySimilar -> {
+                                val seedId = netEaseQueue.getOrNull(netEaseIndex)?.id ?: 0L
+                                serviceScope.launch {
+                                    val existingIds = netEaseQueue.mapTo(HashSet()) { it.id }
+                                    val recs = runCatching {
+                                        if (seedId > 0L) netEaseRepository.fetchSimilarTracks(seedId) else emptyList()
+                                    }.getOrDefault(emptyList()).ifEmpty {
+                                        runCatching { netEaseRepository.fetchPersonalFmTracks() }.getOrDefault(emptyList())
+                                    }.filter { it.id > 0L && it.id !in existingIds }
+                                    if (recs.isNotEmpty() && netEaseQueue.isNotEmpty()) {
+                                        val nextIdx = netEaseQueue.size
+                                        netEaseQueue = netEaseQueue + recs
+                                        netEaseIndex = nextIdx
+                                        resolveAndPlayCurrent()
+                                    }
+                                }
                             }
                         }
                     } else if (externalQueue.isNotEmpty()) {
@@ -790,6 +893,22 @@ class MusicService : MediaSessionService() {
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)
             }
+
+            override fun onPlaybackResumption(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val future = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                serviceScope.launch {
+                    val resumed = runCatching { buildResumptionMediaItems() }.getOrNull()
+                    if (resumed != null && resumed.mediaItems.isNotEmpty()) {
+                        future.set(resumed)
+                    } else {
+                        future.setException(UnsupportedOperationException("No resumable media"))
+                    }
+                }
+                return future
+            }
         }
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
@@ -802,10 +921,20 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        if (intent?.getBooleanExtra(EXTRA_STARTED_AS_FGS, false) == true) {
+            promoteLightweightForegroundIfNeeded()
+        }
+        when (action) {
             ACTION_WIDGET_TOGGLE -> {
                 exoPlayer?.let { p ->
-                    if (p.isPlaying) p.pause() else if (p.mediaItemCount > 0) p.play()
+                    when {
+                        p.isPlaying -> p.pause()
+                        p.mediaItemCount > 0 -> p.play()
+                        netEaseQueue.isNotEmpty() -> resolveAndPlayCurrent(seekToMs = restoredSnapshotPositionMs)
+                        externalQueue.isNotEmpty() -> resolveAndPlayCurrentExternal()
+                        else -> resumeFromSavedStore(p)
+                    }
                     publishWidgetSnapshot(p)
                 }
             }
@@ -1134,22 +1263,28 @@ class MusicService : MediaSessionService() {
         crossfadeMonitorJob?.cancel()
         if (audioEffects.crossfadeSeconds <= 0) return
         crossfadeMonitorJob = serviceScope.launch {
-            while (player.isPlaying && audioEffects.crossfadeSeconds > 0) {
-                val dur = player.duration
-                val pos = player.currentPosition
-                val cfMs = audioEffects.crossfadeSeconds * 1000L
-                if (dur > cfMs + 4_000L && pos > 0L && sleepTimerJob?.isActive != true && crossfadeRampJob?.isActive != true) {
-                    val remaining = dur - pos
-                    if (remaining in 120L..cfMs) {
-                        val frac = (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
-                        player.volume = (0.08f + 0.92f * frac).coerceIn(0.08f, 1f)
-                        delay(120L)
-                        continue
-                    } else if (player.volume < 0.99f && remaining > cfMs) {
-                        player.volume = 1f
+            try {
+                while (player.isPlaying && audioEffects.crossfadeSeconds > 0) {
+                    val dur = player.duration
+                    val pos = player.currentPosition
+                    val cfMs = audioEffects.crossfadeSeconds * 1000L
+                    if (dur > cfMs + 4_000L && pos > 0L && sleepTimerJob?.isActive != true && crossfadeRampJob?.isActive != true) {
+                        val remaining = dur - pos
+                        if (remaining in 120L..cfMs) {
+                            val frac = (remaining.toFloat() / cfMs.toFloat()).coerceIn(0f, 1f)
+                            player.volume = (0.08f + 0.92f * frac).coerceIn(0.08f, 1f)
+                            delay(120L)
+                            continue
+                        } else if (player.volume < 0.99f && remaining > cfMs) {
+                            player.volume = 1f
+                        }
                     }
+                    delay(450L)
                 }
-                delay(450L)
+            } finally {
+                if (sleepTimerJob?.isActive != true && crossfadeRampJob?.isActive != true && !player.isPlaying) {
+                    player.volume = 1f
+                }
             }
         }
     }
@@ -1214,14 +1349,206 @@ class MusicService : MediaSessionService() {
         audioEffects.setVocalAttenuation(level)
     }
 
+    internal fun applyCrossfeedLevel(level: Float) {
+        audioEffects.setCrossfeedLevel(level)
+    }
+
+    internal fun applyTubeWarmth(level: Float) {
+        audioEffects.setTubeWarmth(level)
+    }
+
+    internal fun applyMonoDownmix(enabled: Boolean) {
+        audioEffects.setMonoDownmix(enabled)
+    }
+
+    internal fun applyLrBalance(balance: Float) {
+        audioEffects.setLrBalance(balance)
+    }
+
+    internal fun applySkipSilence(enabled: Boolean) {
+        audioEffects.setSkipSilence(enabled)
+        exoPlayer?.skipSilenceEnabled = enabled
+    }
+
     internal fun applyPlaybackSpeed(speed: Float) {
         val safe = speed.coerceIn(0.5f, 2.0f)
         audioEffects.setSpeed(safe)
         exoPlayer?.setPlaybackSpeed(safe)
     }
 
+    private fun extractReplayGainDb(metadata: androidx.media3.common.Metadata?): Float? {
+        if (metadata == null) return null
+        val rgRegex = Regex("""([+-]?\d+(?:\.\d+)?)\s*dB""", RegexOption.IGNORE_CASE)
+        for (i in 0 until metadata.length()) {
+            val raw = metadata.get(i).toString()
+            val upper = raw.uppercase()
+            if ("REPLAYGAIN_TRACK_GAIN" in upper || "R128_TRACK_GAIN" in upper) {
+                val m = rgRegex.find(raw)
+                val parsed = m?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                if (parsed != null && parsed.isFinite()) {
+                    return parsed.coerceIn(-12f, 12f)
+                }
+                if ("R128_TRACK_GAIN" in upper) {
+                    val intMatch = Regex("""value\s*=\s*([+-]?\d+)""", RegexOption.IGNORE_CASE).find(raw)
+                    val q78 = intMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (q78 != null) {
+                        return (q78 / 256.0f).coerceIn(-12f, 12f)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun promoteLightweightForegroundIfNeeded() {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = "cloudwrist_playback_ctrl"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(channelId) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(channelId, "云腕音乐后台控制", NotificationManager.IMPORTANCE_LOW).apply {
+                        setShowBadge(false)
+                    },
+                )
+            }
+            val snap = WidgetStateStore.load(this)
+            val openApp = PendingIntent.getActivity(
+                this,
+                41099,
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val notif = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(com.cloudwrist.music.R.drawable.ic_widget_play)
+                .setContentTitle(snap.title.ifBlank { "云腕音乐" })
+                .setContentText(snap.artist.ifBlank { "正在恢复播放…" })
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .setSilent(true)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(41099, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(41099, notif)
+            }
+        }
+    }
+
+    private suspend fun buildResumptionMediaItems(): MediaSession.MediaItemsWithStartPosition? {
+        if (netEaseQueue.isNotEmpty()) {
+            val track = netEaseQueue.getOrNull(netEaseIndex.coerceIn(0, netEaseQueue.lastIndex)) ?: return null
+            val localFile = netEaseDownloadRepository.findDownloadedFile(track.id)
+            val resolvedUri = localFile?.let { android.net.Uri.fromFile(it) }
+                ?: netEaseRepository.resolveTrackUrl(track.id)?.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
+                ?: return null
+            val meta = androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setDisplayTitle(track.title)
+                .setArtist(track.artist)
+                .setAlbumTitle(track.album)
+                .apply {
+                    if (track.coverUrl.isNotBlank()) setArtworkUri(android.net.Uri.parse(track.coverUrl))
+                }
+                .build()
+            val item = MediaItem.Builder()
+                .setMediaId("${PlayerUiState.NETEASE_MEDIA_PREFIX}${track.id}")
+                .setUri(resolvedUri)
+                .setMediaMetadata(meta)
+                .build()
+            return MediaSession.MediaItemsWithStartPosition(listOf(item), 0, restoredSnapshotPositionMs.coerceAtLeast(0L))
+        }
+        val saved = PlaybackResumeStore.load(this) ?: return null
+        if (saved.isNetEase && saved.netEaseSongId > 0L) {
+            val localFile = netEaseDownloadRepository.findDownloadedFile(saved.netEaseSongId)
+            val resolvedUri = localFile?.let { android.net.Uri.fromFile(it) }
+                ?: netEaseRepository.resolveTrackUrl(saved.netEaseSongId)?.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
+                ?: return null
+            val meta = androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(saved.title)
+                .setDisplayTitle(saved.title)
+                .setArtist(saved.artist)
+                .apply {
+                    if (saved.coverUrl.isNotBlank()) setArtworkUri(android.net.Uri.parse(saved.coverUrl))
+                }
+                .build()
+            val item = MediaItem.Builder()
+                .setMediaId(saved.mediaId)
+                .setUri(resolvedUri)
+                .setMediaMetadata(meta)
+                .build()
+            return MediaSession.MediaItemsWithStartPosition(listOf(item), 0, saved.positionMs.coerceAtLeast(0L))
+        }
+        if (saved.mediaId.startsWith("content://") || saved.mediaId.startsWith("file://")) {
+            val meta = androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(saved.title)
+                .setDisplayTitle(saved.title)
+                .setArtist(saved.artist)
+                .build()
+            val item = MediaItem.Builder()
+                .setMediaId(saved.mediaId)
+                .setUri(android.net.Uri.parse(saved.mediaId))
+                .setMediaMetadata(meta)
+                .build()
+            return MediaSession.MediaItemsWithStartPosition(listOf(item), 0, saved.positionMs.coerceAtLeast(0L))
+        }
+        return null
+    }
+
+    private fun resumeFromSavedStore(player: ExoPlayer) {
+        serviceScope.launch {
+            val resumed = runCatching { buildResumptionMediaItems() }.getOrNull() ?: return@launch
+            if (resumed.mediaItems.isEmpty()) return@launch
+            player.setMediaItems(resumed.mediaItems, resumed.startIndex, resumed.startPositionMs)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    private var restoredSnapshotPositionMs: Long = 0L
+
     internal fun applyBtAutoResume(enabled: Boolean) {
         audioEffects.setBtAutoResume(enabled)
+    }
+
+    internal fun applyAutoEqAutoMatch(enabled: Boolean) {
+        audioEffects.setAutoEqAutoMatch(enabled)
+    }
+
+    internal fun applyAutoEqProfileId(profileId: String?) {
+        audioEffects.setAutoEqProfileId(profileId)
+    }
+
+    internal fun applyDetectedBluetoothDevice(deviceName: String?) {
+        audioEffects.setDetectedBluetoothDevice(deviceName)
+    }
+
+    internal fun applyBitPerfectHiRes(enabled: Boolean) {
+        audioEffects.setBitPerfectHiRes(enabled)
+    }
+
+    internal fun applyAutoplaySimilar(enabled: Boolean) {
+        audioEffects.setAutoplaySimilar(enabled)
+    }
+
+    internal fun handleEarbudWearChange(inEar: Boolean) {
+        serviceScope.launch {
+            val p = exoPlayer ?: return@launch
+            if (!inEar) {
+                if (p.isPlaying) {
+                    pausedByWearDetection = true
+                    pausedByWearAtMs = System.currentTimeMillis()
+                    p.pause()
+                }
+            } else {
+                val withinWindow = (System.currentTimeMillis() - pausedByWearAtMs) <= 10 * 60_000L
+                if (pausedByWearDetection && withinWindow && !p.isPlaying && p.mediaItemCount > 0) {
+                    pausedByWearDetection = false
+                    p.play()
+                }
+            }
+        }
     }
 
     private fun registerBtAutoResumeReceiver() {
@@ -1230,15 +1557,29 @@ class MusicService : MediaSessionService() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) return
                 val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
-                if (state == BluetoothProfile.STATE_CONNECTED && audioEffects.btAutoResume) {
-                    val p = exoPlayer ?: return
-                    if (!p.isPlaying && (p.mediaItemCount > 0 || netEaseQueue.isNotEmpty())) {
-                        if (p.mediaItemCount == 0 && netEaseQueue.isNotEmpty()) {
-                            resolveAndPlayCurrent()
-                        } else {
-                            p.play()
+                val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE, android.bluetooth.BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
+                }
+                if (state == BluetoothProfile.STATE_CONNECTED) {
+                    val devName = runCatching { device?.name }.getOrNull()
+                    if (!devName.isNullOrBlank()) {
+                        PlaybackExtrasHost.onBluetoothDeviceChanged(devName)
+                    }
+                    if (audioEffects.btAutoResume) {
+                        val p = exoPlayer ?: return
+                        if (!p.isPlaying) {
+                            when {
+                                p.mediaItemCount > 0 -> p.play()
+                                netEaseQueue.isNotEmpty() -> resolveAndPlayCurrent(seekToMs = restoredSnapshotPositionMs)
+                                else -> resumeFromSavedStore(p)
+                            }
                         }
                     }
+                } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                    PlaybackExtrasHost.onBluetoothDeviceChanged(null)
                 }
             }
         }
@@ -1253,7 +1594,11 @@ class MusicService : MediaSessionService() {
         if (queue.isEmpty()) return
         val idx = netEaseIndex.coerceIn(0, queue.lastIndex)
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val snapshotTracks = queue.take(60)
+        val windowSize = 60
+        val start = if (queue.size <= windowSize) 0 else (idx - 20).coerceIn(0, queue.size - windowSize)
+        val end = (start + windowSize).coerceAtMost(queue.size)
+        val snapshotTracks = queue.subList(start, end).toList()
+        val relativeIdx = (idx - start).coerceIn(0, (snapshotTracks.size - 1).coerceAtLeast(0))
         scrobbleScope.launch {
             runCatching {
                 val arr = JSONArray()
@@ -1269,7 +1614,7 @@ class MusicService : MediaSessionService() {
                     )
                 }
                 val root = JSONObject()
-                    .put("index", idx.coerceIn(0, (snapshotTracks.size - 1).coerceAtLeast(0)))
+                    .put("index", relativeIdx)
                     .put("positionMs", pos)
                     .put("heartbeat", NetEasePlaybackHost.heartbeatActive.value)
                     .put("tracks", arr)
@@ -1303,6 +1648,7 @@ class MusicService : MediaSessionService() {
             if (restored.isNotEmpty()) {
                 netEaseQueue = restored
                 netEaseIndex = root.optInt("index", 0).coerceIn(0, restored.lastIndex)
+                restoredSnapshotPositionMs = root.optLong("positionMs", 0L).coerceAtLeast(0L)
                 val hb = root.optBoolean("heartbeat", false)
                 NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
                 NetEasePlaybackHost.updateCurrent(netEaseQueue[netEaseIndex])
@@ -1399,6 +1745,8 @@ class MusicService : MediaSessionService() {
                 .setUri(playbackUri)
                 .setMediaMetadata(metadata)
                 .build()
+            gaplessQueuedSongId = 0L
+            gaplessQueuedIndex = -1
             player.setMediaItem(item)
             if (seekToMs > 0L) player.seekTo(seekToMs)
             NetEasePlaybackHost.updateLoading(null)
@@ -1411,22 +1759,65 @@ class MusicService : MediaSessionService() {
 
     private fun scheduleNextNetEasePrefetch(currentDurationMs: Long) {
         prefetchNextJob?.cancel()
-        val nextTrack = netEaseQueue.getOrNull(netEaseIndex + 1)
-            ?: if (netEaseQueue.size > 1) netEaseQueue.firstOrNull() else null
-        if (nextTrack == null) return
+        val nextIdx = when {
+            netEaseIndex + 1 in netEaseQueue.indices -> netEaseIndex + 1
+            netEaseQueue.size > 1 && exoPlayer?.repeatMode == Player.REPEAT_MODE_ALL -> 0
+            else -> -1
+        }
+        val nextTrack = netEaseQueue.getOrNull(nextIdx) ?: return
         prefetchNextJob = serviceScope.launch {
-            val waitMs = if (currentDurationMs > 25_000L) (currentDurationMs - 20_000L).coerceAtLeast(2_500L) else 2_000L
+            val waitMs = if (currentDurationMs > 25_000L) (currentDurationMs - 18_000L).coerceAtLeast(2_500L) else 2_000L
             delay(waitMs)
-            // 1. Pre-warm next track audio stream head (if not already downloaded locally)
-            if (netEaseDownloadRepository.findDownloadedFile(nextTrack.id) == null) {
-                runCatching {
-                    val nextUrl = netEaseRepository.resolveTrackUrl(nextTrack.id)
-                    if (!nextUrl.isNullOrBlank()) {
-                        MediaCacheManager.prefetchStreamHead(applicationContext, nextUrl)
-                    }
+            val player = exoPlayer ?: return@launch
+            val onWifi = MediaCacheManager.isOnWifi(applicationContext)
+            val allowWifiPrefetch = MediaCacheManager.loadWifiAutoCache(applicationContext) && onWifi
+
+            // 1. Resolve next track URI (local offline file first, then direct URL) for 0ms Gapless splice
+            val localFile = netEaseDownloadRepository.findDownloadedFile(nextTrack.id)
+            val nextUrl = if (localFile == null) {
+                runCatching { netEaseRepository.resolveTrackUrl(nextTrack.id) }.getOrNull()
+            } else null
+            val nextUri = localFile?.let { Uri.fromFile(it) }
+                ?: nextUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+
+            // Pre-append to ExoPlayer's native playlist when playing sequentially for true 0ms gapless playback
+            if (nextUri != null &&
+                player.repeatMode != Player.REPEAT_MODE_ONE &&
+                !player.shuffleModeEnabled &&
+                player.currentMediaItemIndex == player.mediaItemCount - 1 &&
+                gaplessQueuedSongId != nextTrack.id
+            ) {
+                val metaExtras = android.os.Bundle().apply {
+                    putLong("cloud_id", nextTrack.id)
+                    putLong("track_duration_ms", nextTrack.durationMs.coerceAtLeast(0L))
+                    putBoolean("is_offline_download", localFile != null)
                 }
+                val nextMeta = MediaMetadata.Builder()
+                    .setTitle(nextTrack.title)
+                    .setDisplayTitle(nextTrack.title)
+                    .setArtist(nextTrack.artist)
+                    .setAlbumTitle(nextTrack.album)
+                    .setExtras(metaExtras)
+                    .apply {
+                        if (nextTrack.coverUrl.isNotBlank()) setArtworkUri(Uri.parse(nextTrack.coverUrl))
+                    }
+                    .build()
+                val nextItem = MediaItem.Builder()
+                    .setMediaId("${PlayerUiState.NETEASE_MEDIA_PREFIX}${nextTrack.id}")
+                    .setUri(nextUri)
+                    .setMediaMetadata(nextMeta)
+                    .build()
+                gaplessQueuedSongId = nextTrack.id
+                gaplessQueuedIndex = nextIdx
+                player.addMediaItem(nextItem)
             }
-            // 2. Pre-warm next track lyrics & cover art into disk cache for zero-wait transition
+
+            if (!allowWifiPrefetch) return@launch
+            // 2. Pre-warm next track audio stream head on Wi-Fi
+            if (localFile == null && !nextUrl.isNullOrBlank()) {
+                runCatching { MediaCacheManager.prefetchStreamHead(applicationContext, nextUrl) }
+            }
+            // 3. Pre-warm next track lyrics & cover art into disk cache for zero-wait transition
             runCatching {
                 com.cloudwrist.music.data.LyricsRepository(applicationContext).findLyrics(
                     title = nextTrack.title,
@@ -1438,7 +1829,11 @@ class MusicService : MediaSessionService() {
             }
             if (nextTrack.coverUrl.isNotBlank()) {
                 runCatching {
-                    com.cloudwrist.music.data.SharedHttpClient.getBytes(nextTrack.coverUrl, emptyMap(), 4_000L, 6_000L)
+                    com.cloudwrist.music.data.ArtworkRepository.load(
+                        context = applicationContext,
+                        trackUri = "${PlayerUiState.NETEASE_MEDIA_PREFIX}${nextTrack.id}",
+                        albumUri = nextTrack.coverUrl,
+                    )
                 }
             }
         }
@@ -1684,30 +2079,38 @@ class MusicService : MediaSessionService() {
         }
     }
 
+    private val offlineScrobbleLock = Any()
+
     private fun enqueueOfflineScrobble(payload: ScrobblePayload) {
-        val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
-        val arr = runCatching { org.json.JSONArray(prefs.getString("queue", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
-        arr.put(
-            org.json.JSONObject()
-                .put("songId", payload.songId)
-                .put("playedSeconds", payload.playedSeconds)
-                .put("completed", payload.completed),
-        )
-        // Keep last 60 offline scrobbles
-        val trimmed = org.json.JSONArray()
-        val start = (arr.length() - 60).coerceAtLeast(0)
-        for (i in start until arr.length()) trimmed.put(arr.get(i))
-        prefs.edit().putString("queue", trimmed.toString()).apply()
+        synchronized(offlineScrobbleLock) {
+            val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
+            val arr = runCatching { org.json.JSONArray(prefs.getString("queue", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
+            arr.put(
+                org.json.JSONObject()
+                    .put("songId", payload.songId)
+                    .put("playedSeconds", payload.playedSeconds)
+                    .put("completed", payload.completed),
+            )
+            // Keep last 60 offline scrobbles
+            val trimmed = org.json.JSONArray()
+            val start = (arr.length() - 60).coerceAtLeast(0)
+            for (i in start until arr.length()) trimmed.put(arr.get(i))
+            prefs.edit().putString("queue", trimmed.toString()).apply()
+        }
     }
 
     private suspend fun flushPendingOfflineScrobbles() {
-        val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
-        val raw = prefs.getString("queue", null) ?: return
-        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return
-        if (arr.length() == 0) return
-        val remaining = org.json.JSONArray()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
+        val snapshot = synchronized(offlineScrobbleLock) {
+            val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
+            val raw = prefs.getString("queue", null) ?: return
+            val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return
+            if (arr.length() == 0) return
+            prefs.edit().putString("queue", "[]").apply()
+            arr
+        }
+        val failed = mutableListOf<org.json.JSONObject>()
+        for (i in 0 until snapshot.length()) {
+            val obj = snapshot.optJSONObject(i) ?: continue
             val sid = obj.optLong("songId", 0L)
             val sec = obj.optLong("playedSeconds", 0L)
             val comp = obj.optBoolean("completed", true)
@@ -1715,9 +2118,21 @@ class MusicService : MediaSessionService() {
             val sent = runCatching {
                 netEaseRepository.scrobbleTrack(songId = sid, playedSeconds = sec, completed = comp, sendStartPlay = true)
             }.getOrDefault(false)
-            if (!sent) remaining.put(obj)
+            if (!sent) failed += obj
         }
-        prefs.edit().putString("queue", remaining.toString()).apply()
+        if (failed.isNotEmpty()) {
+            synchronized(offlineScrobbleLock) {
+                val prefs = getSharedPreferences("netease_offline_scrobbles", Context.MODE_PRIVATE)
+                val cur = runCatching { org.json.JSONArray(prefs.getString("queue", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
+                val merged = org.json.JSONArray()
+                for (f in failed) merged.put(f)
+                for (i in 0 until cur.length()) merged.put(cur.get(i))
+                val trimmed = org.json.JSONArray()
+                val start = (merged.length() - 60).coerceAtLeast(0)
+                for (i in start until merged.length()) trimmed.put(merged.get(i))
+                prefs.edit().putString("queue", trimmed.toString()).apply()
+            }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1748,6 +2163,7 @@ class MusicService : MediaSessionService() {
         resolveJob?.cancel()
         prefetchNextJob?.cancel()
         serviceScope.cancel()
+        scrobbleScope.cancel()
         audioEffects.releaseEffects()
         mediaSession?.run {
             exoPlayer?.release()
@@ -1773,6 +2189,10 @@ class MusicService : MediaSessionService() {
             val id = mediaId.removePrefix(PlayerUiState.NETEASE_MEDIA_PREFIX).toLongOrNull()
             if (id != null && id > 0L) return UnifiedFavoriteTrack.keyForNetEase(id)
         }
+        val extTrack = externalQueue.getOrNull(externalIndex)
+        if (extTrack != null && mediaId == extTrack.mediaId) {
+            return UnifiedFavoriteTrack.keyForExternal(extTrack.source, extTrack.id)
+        }
         val uri = item.localConfiguration?.uri?.toString().orEmpty()
         return if (uri.isNotBlank()) UnifiedFavoriteTrack.keyForLocal(uri) else null
     }
@@ -1791,13 +2211,17 @@ class MusicService : MediaSessionService() {
     private fun toggleCurrentTrackFavorite() {
         val item = exoPlayer?.currentMediaItem ?: return
         val neTrack = netEaseQueue.getOrNull(netEaseIndex)
+        val extTrack = externalQueue.getOrNull(externalIndex)
         val cloudId = extractCloudSongId(item)
+        val cleanTitle = item.mediaMetadata.displayTitle?.toString()?.takeIf { it.isNotBlank() }
+            ?: item.mediaMetadata.title?.toString().orEmpty().ifBlank { "未知曲目" }
         val entry = when {
             neTrack != null && cloudId == neTrack.id -> UnifiedFavoriteTrack.fromNetEase(neTrack)
+            extTrack != null && item.mediaId == extTrack.mediaId -> UnifiedFavoriteTrack.fromExternal(extTrack)
             cloudId > 0L -> UnifiedFavoriteTrack(
                 key = UnifiedFavoriteTrack.keyForNetEase(cloudId),
                 platform = FavoritePlatform.NETEASE,
-                title = item.mediaMetadata.title?.toString().orEmpty().ifBlank { "未知曲目" },
+                title = cleanTitle,
                 artist = item.mediaMetadata.artist?.toString().orEmpty(),
                 album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
                 netEaseId = cloudId,
@@ -1808,7 +2232,7 @@ class MusicService : MediaSessionService() {
                 UnifiedFavoriteTrack(
                     key = UnifiedFavoriteTrack.keyForLocal(uri),
                     platform = FavoritePlatform.LOCAL,
-                    title = item.mediaMetadata.title?.toString().orEmpty().ifBlank { "未知曲目" },
+                    title = cleanTitle,
                     artist = item.mediaMetadata.artist?.toString().orEmpty(),
                     album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
                     localContentUri = uri,
@@ -1830,11 +2254,20 @@ class MusicService : MediaSessionService() {
         const val ACTION_WIDGET_TOGGLE = "com.cloudwrist.music.action.WIDGET_TOGGLE"
         const val ACTION_WIDGET_PREV = "com.cloudwrist.music.action.WIDGET_PREV"
         const val ACTION_WIDGET_NEXT = "com.cloudwrist.music.action.WIDGET_NEXT"
+        private const val EXTRA_STARTED_AS_FGS = "started_as_fgs"
 
         fun dispatchControlAction(context: Context, action: String) {
+            val app = context.applicationContext
+            val intent = Intent(app, MusicService::class.java).setAction(action)
             runCatching {
-                val intent = Intent(context.applicationContext, MusicService::class.java).setAction(action)
-                context.applicationContext.startService(intent)
+                app.startService(intent)
+            }.onFailure {
+                // On Android 12+ cold-start from Widget/Tile/QS, startService throws BackgroundServiceStartNotAllowedException.
+                // Promote via startForegroundService and immediately call startForeground() inside onStartCommand.
+                runCatching {
+                    intent.putExtra(EXTRA_STARTED_AS_FGS, true)
+                    ContextCompat.startForegroundService(app, intent)
+                }
             }
         }
     }

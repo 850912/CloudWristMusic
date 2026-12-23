@@ -140,7 +140,7 @@ class LocalMusicRepository(private val context: Context) {
         val seenCloudIds = HashSet<Long>()
 
         // 1. App's own downloads (highest priority so offline downloads are always playable & tagged).
-        val appDownloads = runCatching { NetEaseDownloadRepository(appContext).toLocalSongs() }.getOrDefault(emptyList())
+        val appDownloads = runCatching { NetEaseDownloadRepository.getInstance(appContext).toLocalSongs() }.getOrDefault(emptyList())
         val appDownloadKeys = HashSet<String>(appDownloads.size)
         for (song in appDownloads) {
             result += song
@@ -417,7 +417,7 @@ class LocalMusicRepository(private val context: Context) {
 
     suspend fun deleteSongs(targets: List<Song>): DeleteSongsResult = withContext(Dispatchers.IO) {
         if (targets.isEmpty()) return@withContext DeleteSongsResult()
-        val downloadRepo = NetEaseDownloadRepository(appContext)
+        val downloadRepo = NetEaseDownloadRepository.getInstance(appContext)
         val indexedByPath = downloadRepo.tracks.value.associateBy { it.filePath }
         var deleted = 0
         var suppressed = 0

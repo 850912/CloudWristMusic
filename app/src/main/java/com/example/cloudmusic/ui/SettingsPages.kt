@@ -430,13 +430,25 @@ internal fun SettingsSectionPage(
     val autoDowngrade by netEasePrefsRepo.autoDowngradeOnCellular.collectAsStateWithLifecycle()
     val audioCacheCapMb by MediaCacheManager.maxCacheMb.collectAsStateWithLifecycle()
     val wifiAutoCache by MediaCacheManager.wifiAutoCache.collectAsStateWithLifecycle()
+    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
     var cacheUsage by remember { mutableStateOf(CacheUsageSnapshot()) }
     var cacheBusy by remember { mutableStateOf(false) }
-    LaunchedEffect(section) {
+    var lyricPrefetchJob by remember { mutableStateOf<Job?>(null) }
+    var lyricPrefetchRunning by remember { mutableStateOf(false) }
+    var lyricDoneCount by remember { mutableIntStateOf(0) }
+    var lyricSavedCount by remember { mutableIntStateOf(0) }
+    var lyricSkippedCount by remember { mutableIntStateOf(0) }
+    var lyricTotalCount by remember { mutableIntStateOf(0) }
+    var lyricCurrentTitle by remember { mutableStateOf("") }
+    var lyricCachedTotal by remember { mutableIntStateOf(0) }
+    LaunchedEffect(section, lyricsRepository, lyricPrefetchRunning) {
         if (section == SettingsSection.DOWNLOAD) {
             MediaCacheManager.loadMaxCacheMb(ctx)
             MediaCacheManager.loadWifiAutoCache(ctx)
             cacheUsage = MediaCacheManager.computeUsage(ctx)
+        }
+        if (section == SettingsSection.LYRICS && lyricsRepository != null) {
+            lyricCachedTotal = withContext(Dispatchers.IO) { lyricsRepository.cachedCount() }
         }
     }
     WatchList { spec ->
@@ -792,7 +804,31 @@ internal fun SettingsSectionPage(
                         transformation = SurfaceTransformation(spec),
                     )
                 }
-                                item { SectionTitle("排版与字重") }
+                item {
+                    val speedText = "%.1fx".format(customization.lyricSpringSpeed / 100f)
+                    SliderAdjustmentRow(
+                        title = "弹簧滚动速度",
+                        valueLabel = speedText,
+                        value = customization.lyricSpringSpeed,
+                        range = 50..220,
+                        step = 10,
+                        onValueChange = { customize(customization.copy(lyricSpringSpeed = it)) },
+                    )
+                }
+                if (customization.lyricAnimationStyle != LyricAnimationStyle.MINIMAL_GLIDE) {
+                    item {
+                        val staggerText = if (customization.lyricStaggerScale == 0) "关闭" else "${customization.lyricStaggerScale}%"
+                        SliderAdjustmentRow(
+                            title = "瀑布错峰幅度",
+                            valueLabel = staggerText,
+                            value = customization.lyricStaggerScale,
+                            range = 0..200,
+                            step = 10,
+                            onValueChange = { customize(customization.copy(lyricStaggerScale = it)) },
+                        )
+                    }
+                }
+                item { SectionTitle("排版与字重") }
                 item {
                     SliderAdjustmentRow(
                         title = "歌词字号",
@@ -914,6 +950,51 @@ internal fun SettingsSectionPage(
                         customize(customization.copy(edgeFade = !customization.edgeFade))
                     }
                 }
+                if (isPhone) {
+                    item { SectionTitle("桌面悬浮歌词") }
+                    item {
+                        val overlayOn by DesktopLyricsOverlay.enabled.collectAsStateWithLifecycle()
+                        val overlayLocked by DesktopLyricsOverlay.locked.collectAsStateWithLifecycle()
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ToggleRow(
+                                title = "开启手机桌面悬浮歌词",
+                                subtitle = if (overlayOn) "已在桌面悬浮显示当前歌词，支持上下拖动" else "切到其他应用时在屏幕上方悬浮显示歌词",
+                                checked = overlayOn,
+                                modifier = Modifier.transformedHeight(this@item, spec),
+                                transformation = SurfaceTransformation(spec),
+                            ) {
+                                if (!overlayOn) {
+                                    if (!DesktopLyricsOverlay.hasOverlayPermission(ctx)) {
+                                        val intent = android.content.Intent(
+                                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            android.net.Uri.parse("package:${ctx.packageName}"),
+                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        runCatching { ctx.startActivity(intent) }
+                                        android.widget.Toast.makeText(ctx, "请先授予「显示在其他应用上层」权限", android.widget.Toast.LENGTH_LONG).show()
+                                    } else {
+                                        DesktopLyricsOverlay.setEnabled(ctx, true)
+                                    }
+                                } else {
+                                    DesktopLyricsOverlay.setEnabled(ctx, false)
+                                }
+                            }
+                            if (overlayOn) {
+                                ToggleRow(
+                                    title = "锁定悬浮歌词（防误触穿透）",
+                                    subtitle = if (overlayLocked) "已锁定位置，点击穿透到底层应用" else "可上下拖拽调整悬浮歌词位置",
+                                    checked = overlayLocked,
+                                    modifier = Modifier.transformedHeight(this@item, spec),
+                                    transformation = SurfaceTransformation(spec),
+                                ) {
+                                    DesktopLyricsOverlay.setLocked(!overlayLocked)
+                                }
+                            }
+                        }
+                    }
+                }
                 item { SectionTitle("时间校准") }
                 item {
                     SliderAdjustmentRow(
@@ -928,49 +1009,37 @@ internal fun SettingsSectionPage(
                 if (lyricsRepository != null) {
                     item { SectionTitle("离线歌词缓存") }
                     item {
-                        val cacheScope = rememberCoroutineScope()
-                        var prefetchJob by remember { mutableStateOf<Job?>(null) }
-                        var prefetchRunning by remember { mutableStateOf(false) }
-                        var doneCount by remember { mutableIntStateOf(0) }
-                        var savedCount by remember { mutableIntStateOf(0) }
-                        var skippedCount by remember { mutableIntStateOf(0) }
-                        var totalCount by remember { mutableIntStateOf(0) }
-                        var currentTitle by remember { mutableStateOf("") }
-                        var cachedTotal by remember { mutableIntStateOf(0) }
-                        LaunchedEffect(lyricsRepository, prefetchRunning) {
-                            cachedTotal = withContext(Dispatchers.IO) { lyricsRepository.cachedCount() }
-                        }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (!prefetchRunning) {
+                            if (!lyricPrefetchRunning) {
                                 MenuRow(
                                     icon = Icons.Rounded.CloudDownload,
                                     title = "批量预缓存本地歌词",
                                     subtitle = if (localSongs.isEmpty()) "暂无本地歌曲"
-                                    else "已缓存 $cachedTotal 份 · 永久保存本地，播放秒开",
+                                    else "已缓存 $lyricCachedTotal 份 · 永久保存本地，播放秒开",
                                     click = {
                                         if (localSongs.isEmpty()) return@MenuRow
-                                        prefetchRunning = true
-                                        doneCount = 0
-                                        savedCount = 0
-                                        skippedCount = 0
-                                        totalCount = localSongs.size
-                                        currentTitle = ""
-                                        prefetchJob = cacheScope.launch {
+                                        lyricPrefetchRunning = true
+                                        lyricDoneCount = 0
+                                        lyricSavedCount = 0
+                                        lyricSkippedCount = 0
+                                        lyricTotalCount = localSongs.size
+                                        lyricCurrentTitle = ""
+                                        lyricPrefetchJob = cacheScope.launch {
                                             try {
                                                 for (song in localSongs) {
                                                     ensureActive()
-                                                    currentTitle = song.title
+                                                    lyricCurrentTitle = song.title
                                                     val already = withContext(Dispatchers.IO) {
                                                         lyricsRepository.hasCachedLyrics(
                                                             song.title, song.artist, song.album, song.durationMs, song.cloudId,
                                                         )
                                                     }
                                                     if (already) {
-                                                        skippedCount++
+                                                        lyricSkippedCount++
                                                     } else {
                                                         var fetched: LyricsResult? = null
                                                         for (attempt in 0 until 2) {
@@ -990,15 +1059,15 @@ internal fun SettingsSectionPage(
                                                             if (LyricTimeline.hasSyncedTimeline(fetched)) break
                                                             if (attempt == 0) delay(650)
                                                         }
-                                                        if (LyricTimeline.hasSyncedTimeline(fetched)) savedCount++
+                                                        if (LyricTimeline.hasSyncedTimeline(fetched)) lyricSavedCount++
                                                         delay(360)
                                                     }
-                                                    doneCount++
+                                                    lyricDoneCount++
                                                 }
                                             } finally {
-                                                prefetchRunning = false
-                                                currentTitle = ""
-                                                cachedTotal = withContext(Dispatchers.IO) { lyricsRepository.cachedCount() }
+                                                lyricPrefetchRunning = false
+                                                lyricCurrentTitle = ""
+                                                lyricCachedTotal = withContext(Dispatchers.IO) { lyricsRepository.cachedCount() }
                                             }
                                         }
                                     },
@@ -1008,20 +1077,69 @@ internal fun SettingsSectionPage(
                             } else {
                                 MenuRow(
                                     icon = Icons.Rounded.Stop,
-                                    title = "取消歌词预缓存 ($doneCount/$totalCount)",
-                                    subtitle = if (currentTitle.isNotBlank()) "正在获取：$currentTitle · 已存 $savedCount · 跳过 $skippedCount"
-                                    else "已存 $savedCount · 跳过 $skippedCount",
-                                    click = { prefetchJob?.cancel() },
+                                    title = "取消歌词预缓存 ($lyricDoneCount/$lyricTotalCount)",
+                                    subtitle = if (lyricCurrentTitle.isNotBlank()) "正在获取：$lyricCurrentTitle · 已存 $lyricSavedCount · 跳过 $lyricSkippedCount"
+                                    else "已存 $lyricSavedCount · 跳过 $lyricSkippedCount",
+                                    click = { lyricPrefetchJob?.cancel() },
                                     modifier = Modifier.transformedHeight(this@item, spec),
                                     transformation = SurfaceTransformation(spec),
                                 )
                             }
-                            if (!prefetchRunning && totalCount > 0) {
+                            if (!lyricPrefetchRunning && lyricTotalCount > 0) {
                                 Text(
-                                    "上次批量缓存完成：新增 $savedCount 首 · 跳过已有 $skippedCount 首",
+                                    "上次批量缓存完成：新增 $lyricSavedCount 首 · 跳过已有 $lyricSkippedCount 首",
                                     fontSize = 11.sp,
                                     color = Secondary,
                                     textAlign = TextAlign.Center,
+                                )
+                            }
+                            if (localSongs.isNotEmpty()) {
+                                MenuRow(
+                                    icon = Icons.Rounded.FileDownload,
+                                    title = "导出已缓存歌词为 .lrc",
+                                    subtitle = "批量输出至 Music/CloudWristMusic/Lyrics",
+                                    click = {
+                                        cacheScope.launch {
+                                            val exported = withContext(Dispatchers.IO) {
+                                                var count = 0
+                                                for (song in localSongs) {
+                                                    val saved = lyricsRepository.saved(song.title, song.artist, song.durationMs, song.album, song.cloudId)
+                                                    if (saved != null && LyricTimeline.hasSyncedTimeline(saved)) {
+                                                        if (com.cloudwrist.music.data.PlaylistAndLyricExporter.exportSongLyricToLrc(ctx, song.title, song.artist, saved) != null) {
+                                                            count++
+                                                        }
+                                                    }
+                                                }
+                                                count
+                                            }
+                                            android.widget.Toast.makeText(
+                                                ctx,
+                                                if (exported > 0) "已导出 $exported 份 .lrc 歌词文件" else "暂无可导出的本地缓存歌词",
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier.transformedHeight(this@item, spec),
+                                    transformation = SurfaceTransformation(spec),
+                                )
+                                MenuRow(
+                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    title = "导出本地曲库为 .m3u8 歌单",
+                                    subtitle = "标准 UTF-8 M3U8，方便跨设备迁移",
+                                    click = {
+                                        cacheScope.launch {
+                                            val path = withContext(Dispatchers.IO) {
+                                                com.cloudwrist.music.data.PlaylistAndLyricExporter.exportSongsToM3u8(ctx, "云腕本地曲库", localSongs)
+                                            }
+                                            android.widget.Toast.makeText(
+                                                ctx,
+                                                if (path != null) "已导出至 $path" else "导出失败，请检查存储权限",
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier.transformedHeight(this@item, spec),
+                                    transformation = SurfaceTransformation(spec),
                                 )
                             }
                         }
@@ -1070,7 +1188,6 @@ internal fun SettingsSectionPage(
             SettingsSection.DEVICE -> {
                 item { SectionTitle("手机 ↔ 手表数据同步") }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     val peerDesc = syncState.discoveredPeerName?.let { "已发现：$it" }
                         ?: syncState.savedPeerIp.takeIf { it.isNotBlank() }?.let { "上次同步：$it" }
                         ?: "同 Wi-Fi 下自动发现对端设备"
@@ -1086,7 +1203,6 @@ internal fun SettingsSectionPage(
                     )
                 }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     val cond = "Wi-Fi:${if (syncState.wifiConnected) "已连" else "未连"} · 蓝牙:${if (syncState.bluetoothConnected) "已连" else "未连"}"
                     ToggleRow(
                         title = "每小时自动同步",
@@ -1100,7 +1216,6 @@ internal fun SettingsSectionPage(
                 }
                 item { SectionTitle("同步内容选择") }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步听歌统计",
                         subtitle = if (isPhone) "听歌时长、播放次数、最常听歌曲与每日热力图" else "听歌时长、次数与常听排行",
@@ -1112,7 +1227,6 @@ internal fun SettingsSectionPage(
                     }
                 }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步聚合收藏",
                         subtitle = if (isPhone) "本地与网易云红心收藏列表双向合并" else "本地与网易云收藏双向合并",
@@ -1124,7 +1238,6 @@ internal fun SettingsSectionPage(
                     }
                 }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步已下载的歌曲",
                         subtitle = if (isPhone) "局域网增量比对，仅传输缺失曲目并随曲打包封面与缓存歌词（单次最多20首）" else "局域网增量同步缺失曲目（≤20首/次）",
@@ -1136,7 +1249,6 @@ internal fun SettingsSectionPage(
                     }
                 }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步音效预设与歌词偏移",
                         subtitle = if (isPhone) "自定义均衡器预设与单曲歌词时间偏移双向合并" else "均衡器预设与单曲歌词偏移",
@@ -1148,7 +1260,6 @@ internal fun SettingsSectionPage(
                     }
                 }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     ToggleRow(
                         title = "同步外观与歌词偏好",
                         subtitle = if (isPhone) "翻译/罗马音、逐字高亮、背景流光与下载音质偏好" else "歌词显示、流光与下载音质",
@@ -1160,7 +1271,6 @@ internal fun SettingsSectionPage(
                     }
                 }
                 item {
-                    val syncState by DeviceSyncScheduler.state.collectAsStateWithLifecycle()
                     Text(
                         syncState.statusText,
                         fontSize = 11.sp,
@@ -1237,6 +1347,79 @@ internal fun SettingsSectionPage(
                     },
                             action.title, "", { customize(customization.copy(rotaryAction = action)) }, customization.rotaryAction == action,
                             modifier = Modifier.transformedHeight(this, spec), transformation = SurfaceTransformation(spec))
+                    }
+                }
+                item { SectionTitle("崩溃与运行诊断日志") }
+                item {
+                    var logs by remember { mutableStateOf(com.cloudwrist.music.util.CrashLogManager.listReports(ctx)) }
+                    var expanded by remember { mutableStateOf(false) }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MenuRow(
+                            icon = Icons.Rounded.BugReport,
+                            title = if (logs.isEmpty()) "诊断日志（暂无崩溃）" else "崩溃日志（共 ${logs.size} 条）",
+                            subtitle = logs.firstOrNull()?.preview ?: "异常自动落盘，免接 ADB 直接排查",
+                            click = {
+                                logs = com.cloudwrist.music.util.CrashLogManager.listReports(ctx)
+                                expanded = !expanded
+                            },
+                            modifier = Modifier.transformedHeight(this@item, spec),
+                            transformation = SurfaceTransformation(spec),
+                        )
+                        if (expanded) {
+                            val latestText = logs.firstOrNull()?.fullText
+                                ?: com.cloudwrist.music.util.CrashLogManager.exportDiagnosticBundle(ctx)
+                            Text(
+                                latestText.take(1200),
+                                fontSize = if (isPhone) 11.sp else 9.sp,
+                                lineHeight = if (isPhone) 15.sp else 12.sp,
+                                color = Color.White.copy(alpha = 0.84f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .padding(10.dp),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MenuRow(
+                                    icon = Icons.Rounded.ContentCopy,
+                                    title = "复制诊断报告",
+                                    subtitle = "可发给开发者定位",
+                                    click = {
+                                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(
+                                            android.content.ClipData.newPlainText(
+                                                "CloudWristMusic 诊断报告",
+                                                com.cloudwrist.music.util.CrashLogManager.exportDiagnosticBundle(ctx),
+                                            ),
+                                        )
+                                        android.widget.Toast.makeText(ctx, "诊断报告已复制到剪贴板", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f).transformedHeight(this@item, spec),
+                                    transformation = SurfaceTransformation(spec),
+                                )
+                            }
+                            if (logs.isNotEmpty()) {
+                                MenuRow(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    title = "清空崩溃日志",
+                                    subtitle = "删除全部本地 .log 记录",
+                                    click = {
+                                        com.cloudwrist.music.util.CrashLogManager.clearAll(ctx)
+                                        logs = emptyList()
+                                        expanded = false
+                                        android.widget.Toast.makeText(ctx, "已清空崩溃日志", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.transformedHeight(this@item, spec),
+                                    transformation = SurfaceTransformation(spec),
+                                )
+                            }
+                        }
                     }
                 }
             }

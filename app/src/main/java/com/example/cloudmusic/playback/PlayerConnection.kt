@@ -165,6 +165,7 @@ class PlayerConnection(context: Context) : Player.Listener {
         pendingPlayMediaId = song.id.toString()
         pendingPlayDeadlineMs = SystemClock.elapsedRealtime() + 1_200L
         val firstItem = buildMediaItem(song)
+        localPlaybackError = null
         _state.value = _state.value.copy(
             connected = true,
             title = song.title,
@@ -209,6 +210,7 @@ class PlayerConnection(context: Context) : Player.Listener {
 
     fun playNetEase(track: NetEaseTrack, queue: List<NetEaseTrack>, heartbeatMode: Boolean = false) {
         if (released) return
+        localPlaybackError = null
         pendingPlayMediaId = null
         ExternalPlaybackHost.clear()
         NetEasePlaybackHost.play(track, queue, heartbeatMode)
@@ -217,6 +219,42 @@ class PlayerConnection(context: Context) : Player.Listener {
     fun playNextNetEase(track: NetEaseTrack): Boolean {
         if (released) return false
         return NetEasePlaybackHost.playNext(track)
+    }
+
+    fun playExternalUri(uri: android.net.Uri, title: String) {
+        if (released) return
+        val uriStr = uri.toString()
+        if (uriStr.isBlank()) return
+        localPlaybackError = null
+        NetEasePlaybackHost.clear()
+        ExternalPlaybackHost.clear()
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title.ifBlank { "外部音频" })
+            .setDisplayTitle(title.ifBlank { "外部音频" })
+            .setArtist("外部文件")
+            .build()
+        val item = MediaItem.Builder()
+            .setMediaId(uriStr)
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
+        val player = controller
+        if (player != null) {
+            player.setMediaItem(item)
+            player.prepare()
+            player.play()
+        } else {
+            scope.launch {
+                val deadline = SystemClock.elapsedRealtime() + 4_000L
+                while (controller == null && !released && SystemClock.elapsedRealtime() < deadline) {
+                    kotlinx.coroutines.delay(80L)
+                }
+                val ready = controller ?: return@launch
+                ready.setMediaItem(item)
+                ready.prepare()
+                ready.play()
+            }
+        }
     }
 
     fun playNextLocal(song: Song): Boolean {
@@ -424,10 +462,20 @@ class PlayerConnection(context: Context) : Player.Listener {
         controller = null
     }
 
-    override fun onEvents(player: Player, events: Player.Events) = publishState()
+    @Volatile private var localPlaybackError: String? = null
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+            (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_READY)
+        ) {
+            localPlaybackError = null
+        }
+        publishState()
+    }
 
     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-        _state.value = _state.value.copy(error = "无法播放此音频，请检查网络或文件格式。")
+        localPlaybackError = "无法播放此音频，请检查网络或文件格式。"
+        _state.value = _state.value.copy(error = localPlaybackError)
     }
 
     private fun publishState() {
@@ -446,10 +494,13 @@ class PlayerConnection(context: Context) : Player.Listener {
         }
         val itemMeta = currentItem?.mediaMetadata
         val metadata = player.mediaMetadata
+        // Prefer displayTitle when AVRCP lyric broadcast temporarily projects lyric text into title
         val resolvedTitle = if (currentItem != null) {
-            itemMeta?.title?.toString().orEmpty().ifBlank { "选择一首歌" }
+            itemMeta?.displayTitle?.toString()?.takeIf { it.isNotBlank() }
+                ?: itemMeta?.title?.toString().orEmpty().ifBlank { "选择一首歌" }
         } else {
-            metadata.title?.toString().orEmpty().ifBlank { "选择一首歌" }
+            metadata.displayTitle?.toString()?.takeIf { it.isNotBlank() }
+                ?: metadata.title?.toString().orEmpty().ifBlank { "选择一首歌" }
         }
         val resolvedArtist = if (currentItem != null) {
             itemMeta?.artist?.toString().orEmpty().ifBlank { "本地音乐" }
@@ -479,7 +530,7 @@ class PlayerConnection(context: Context) : Player.Listener {
             artworkUri = resolvedArtworkUri,
             shuffle = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
-            error = NetEasePlaybackHost.error.value ?: ExternalPlaybackHost.error.value,
+            error = NetEasePlaybackHost.error.value ?: ExternalPlaybackHost.error.value ?: localPlaybackError,
         )
     }
 }

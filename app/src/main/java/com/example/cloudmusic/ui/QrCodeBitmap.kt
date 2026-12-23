@@ -63,7 +63,7 @@ internal object QrCodeBitmap {
         10 to 0x0A4D3,
     )
 
-    fun encode(text: String, quietZone: Int = 4): Bitmap? {
+    fun encode(text: String, quietZone: Int = 4, targetPx: Int = 0): Bitmap? {
         val payload = text.toByteArray(Charsets.UTF_8)
         val spec = SPECS_M.firstOrNull { payload.size <= it.dataCapacityBytes - (if (it.version <= 9) 2 else 3) }
             ?: return null
@@ -71,14 +71,23 @@ internal object QrCodeBitmap {
         val finalBytes = interleaveWithEcc(dataCodewords, spec)
         val matrix = buildMatrix(spec, finalBytes)
         val dim = spec.size + quietZone * 2
-        val pixels = IntArray(dim * dim) { AndroidColor.WHITE }
+        val cell = if (targetPx > dim) (targetPx / dim).coerceAtLeast(1) else 1
+        val outDim = dim * cell
+        val pixels = IntArray(outDim * outDim) { AndroidColor.WHITE }
         for (y in 0 until spec.size) {
-            val rowOffset = (y + quietZone) * dim + quietZone
+            val baseY = (y + quietZone) * cell
             for (x in 0 until spec.size) {
-                if (matrix[y][x]) pixels[rowOffset + x] = AndroidColor.BLACK
+                if (!matrix[y][x]) continue
+                val baseX = (x + quietZone) * cell
+                for (dy in 0 until cell) {
+                    val rowStart = (baseY + dy) * outDim + baseX
+                    for (dx in 0 until cell) {
+                        pixels[rowStart + dx] = AndroidColor.BLACK
+                    }
+                }
             }
         }
-        return Bitmap.createBitmap(pixels, dim, dim, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(pixels, outDim, outDim, Bitmap.Config.ARGB_8888)
     }
 
     private fun buildDataCodewords(payload: ByteArray, spec: VersionSpec): IntArray {

@@ -81,15 +81,23 @@ data class EarbudControllerState(
     val huaweiAutoPause: Boolean? = null,
     val gameModeEnabled: Boolean = false,
     val acousticFinderChannel: FinderChannel? = null,
+    val appAutoWearPause: Boolean = true,
+    val lowBatteryAlert: Boolean = true,
     val recentLogs: List<String> = emptyList(),
 )
 
 internal class EarbudControllerManager(context: Context) {
 
     private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("earbud_controller_prefs", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _state = MutableStateFlow(EarbudControllerState())
+    private val _state = MutableStateFlow(
+        EarbudControllerState(
+            appAutoWearPause = prefs.getBoolean("app_auto_wear_pause", true),
+            lowBatteryAlert = prefs.getBoolean("low_battery_alert", true),
+        ),
+    )
     val state: StateFlow<EarbudControllerState> = _state.asStateFlow()
 
     @Volatile private var rfcommSocket: BluetoothSocket? = null
@@ -102,6 +110,60 @@ internal class EarbudControllerManager(context: Context) {
     private var sonyTxSeq = 0
     private var genericTxSeq = 1
     @Volatile private var pendingAfterConnect: (() -> Unit)? = null
+    @Volatile private var lastObservedInEar: Boolean? = null
+    @Volatile private var lowBatteryNotifiedForSession: Boolean = false
+
+    fun setAppAutoWearPause(enabled: Boolean) {
+        prefs.edit().putBoolean("app_auto_wear_pause", enabled).apply()
+        _state.update { it.copy(appAutoWearPause = enabled) }
+    }
+
+    fun setLowBatteryAlert(enabled: Boolean) {
+        prefs.edit().putBoolean("low_battery_alert", enabled).apply()
+        _state.update { it.copy(lowBatteryAlert = enabled) }
+    }
+
+    private fun handleWearAndBatteryTelemetry(battery: EarbudBatteryInfo) {
+        val curState = _state.value
+        // 1. In-ear wear detection auto-pause / resume (works independently on Watch without Galaxy Wearable)
+        if (battery.leftInEar != null || battery.rightInEar != null) {
+            val anyInEar = (battery.leftInEar == true) || (battery.rightInEar == true)
+            val prev = lastObservedInEar
+            lastObservedInEar = anyInEar
+            if (curState.appAutoWearPause && prev != null && prev != anyInEar) {
+                PlaybackExtrasHost.handleEarbudWearChange(anyInEar)
+                appendLog(if (anyInEar) "检测到重新佩戴耳机 → 自动尝试续播" else "检测到摘下双耳 → 自动暂停播放")
+            }
+        }
+        // 2. Low battery alert (<=15%, not charging, once per connection session)
+        if (curState.lowBatteryAlert && !lowBatteryNotifiedForSession) {
+            val lowL = battery.left != null && battery.left in 1..15 && !battery.leftCharging
+            val lowR = battery.right != null && battery.right in 1..15 && !battery.rightCharging
+            val lowS = battery.single != null && battery.single in 1..15
+            if (lowL || lowR || lowS) {
+                lowBatteryNotifiedForSession = true
+                val detail = when {
+                    lowL && lowR -> "左 ${battery.left}% · 右 ${battery.right}%"
+                    lowL -> "左耳仅剩 ${battery.left}%"
+                    lowR -> "右耳仅剩 ${battery.right}%"
+                    else -> "耳机仅剩 ${battery.single}%"
+                }
+                appendLog("低电量提醒：$detail")
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching {
+                        val vib = appContext.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vib?.vibrate(android.os.VibrationEffect.createOneShot(120L, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vib?.vibrate(120L)
+                        }
+                    }
+                    android.widget.Toast.makeText(appContext, "耳机低电量提醒：$detail", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     private fun bluetoothAdapter(): BluetoothAdapter? {
         val mgr = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -351,6 +413,9 @@ internal class EarbudControllerManager(context: Context) {
             connectedUuid = matchedUuid
             sonyTxSeq = 0
             genericTxSeq = 1
+            lastObservedInEar = null
+            lowBatteryNotifiedForSession = false
+            runCatching { PlaybackExtrasHost.onBluetoothDeviceChanged(device.name) }
             _state.update {
                 it.copy(
                     connecting = false,
@@ -632,9 +697,23 @@ internal class EarbudControllerManager(context: Context) {
                                 appendLog("三星固件: $fw")
                             }
                             SamsungBudsCodec.parseStatusSnapshot(f, fam)?.let { snap ->
+                                val hasChargingByte = (f.msgId == SamsungBudsCodec.MSG_STATUS_UPDATED && f.payload.size > 7) ||
+                                    (f.msgId == SamsungBudsCodec.MSG_EXTENDED_STATUS_UPDATED && f.payload.size > 42)
                                 _state.update { cur ->
+                                    val nextBat = snap.battery?.let { nb ->
+                                        cur.battery.copy(
+                                            left = nb.left ?: cur.battery.left,
+                                            right = nb.right ?: cur.battery.right,
+                                            caseLevel = nb.caseLevel ?: cur.battery.caseLevel,
+                                            leftCharging = if (hasChargingByte) nb.leftCharging else cur.battery.leftCharging,
+                                            rightCharging = if (hasChargingByte) nb.rightCharging else cur.battery.rightCharging,
+                                            caseCharging = if (hasChargingByte) nb.caseCharging else cur.battery.caseCharging,
+                                            leftInEar = nb.leftInEar ?: cur.battery.leftInEar,
+                                            rightInEar = nb.rightInEar ?: cur.battery.rightInEar,
+                                        )
+                                    } ?: cur.battery
                                     cur.copy(
-                                        battery = snap.battery ?: cur.battery,
+                                        battery = nextBat,
                                         ancMode = snap.ancMode ?: cur.ancMode,
                                         samsungEq = snap.eqPreset ?: cur.samsungEq,
                                         samsungWearPause = snap.wearPause ?: cur.samsungWearPause,
@@ -644,7 +723,9 @@ internal class EarbudControllerManager(context: Context) {
                                     )
                                 }
                                 snap.battery?.let { bat ->
-                                    appendLog("三星电量 L:${bat.left ?: "-"} R:${bat.right ?: "-"} 盒:${bat.caseLevel ?: "-"}")
+                                    val wearStr = "佩戴 L:${if (bat.leftInEar == true) "入耳" else "未戴"} R:${if (bat.rightInEar == true) "入耳" else "未戴"}"
+                                    appendLog("三星状态 L:${bat.left ?: "-"}% R:${bat.right ?: "-"}% 盒:${bat.caseLevel ?: "-"}% · $wearStr")
+                                    handleWearAndBatteryTelemetry(_state.value.battery)
                                 }
                                 snap.ancMode?.let { mode ->
                                     appendLog("三星降噪同步: ${mode.label}")
@@ -738,14 +819,18 @@ internal class EarbudControllerManager(context: Context) {
                     }
                 }
             }
-            _state.update {
-                it.copy(
-                    protocolConnected = false,
-                    statusText = "耳机控制通道已断开",
-                )
+            if (rfcommSocket == null || rfcommOut == null) {
+                _state.update {
+                    it.copy(
+                        protocolConnected = false,
+                        statusText = "耳机控制通道已断开",
+                    )
+                }
             }
         }
     }
+
+    private var bleScanTimeoutJob: Job? = null
 
     @SuppressLint("MissingPermission")
     private fun startAppleBleScan() {
@@ -780,7 +865,7 @@ internal class EarbudControllerManager(context: Context) {
             .setManufacturerData(AppleAirPodsBleCodec.COMPANY_ID_APPLE, byteArrayOf(0x07))
             .build()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
             .build()
         runCatching {
             scanner.startScan(listOf(filter), settings, cb)
@@ -788,10 +873,18 @@ internal class EarbudControllerManager(context: Context) {
                 it.copy(
                     connecting = false,
                     protocolConnected = true,
-                    statusText = "正在监听 AirPods / Beats 实况广播（打开充电盒即刷新）",
+                    statusText = "正在监听 AirPods / Beats 实况广播（25秒后自动节能暂停）",
                 )
             }
-            appendLog("启动 Apple BLE Continuity 广播监听")
+            appendLog("启动 Apple BLE Continuity 广播监听（节能定时 25s）")
+            bleScanTimeoutJob?.cancel()
+            bleScanTimeoutJob = scope.launch {
+                delay(25_000L)
+                if (bleScanCallback === cb) {
+                    stopAppleBleScan()
+                    appendLog("BLE 扫描定时完成，已停止以节省电量")
+                }
+            }
         }.onFailure { err ->
             _state.update { it.copy(statusText = "BLE 广播扫描启动失败: ${err.message}") }
         }
@@ -799,6 +892,8 @@ internal class EarbudControllerManager(context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun stopAppleBleScan() {
+        bleScanTimeoutJob?.cancel()
+        bleScanTimeoutJob = null
         val cb = bleScanCallback ?: return
         bleScanCallback = null
         runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(cb) }
@@ -1084,7 +1179,7 @@ internal class EarbudControllerManager(context: Context) {
             } finally {
                 runCatching { track.stop() }
                 runCatching { track.release() }
-                _state.update { it.copy(acousticFinderChannel = null) }
+                _state.update { cur -> if (cur.acousticFinderChannel == channel) cur.copy(acousticFinderChannel = null) else cur }
             }
         }
     }
@@ -1095,17 +1190,21 @@ internal class EarbudControllerManager(context: Context) {
         _state.update { it.copy(acousticFinderChannel = null) }
     }
 
+    private val txLock = Any()
+
     private fun sendRaw(bytes: ByteArray, logMsg: String?): Boolean {
         val out = rfcommOut ?: return false
-        return runCatching {
-            out.write(bytes)
-            out.flush()
-            if (logMsg != null) appendLog(logMsg)
-            true
-        }.onFailure { err ->
-            appendLog("发送失败: ${err.message}")
-            _state.update { it.copy(protocolConnected = false, statusText = "指令发送失败，通道已断开") }
-        }.getOrDefault(false)
+        return synchronized(txLock) {
+            runCatching {
+                out.write(bytes)
+                out.flush()
+                if (logMsg != null) appendLog(logMsg)
+                true
+            }.onFailure { err ->
+                appendLog("发送失败: ${err.message}")
+                _state.update { it.copy(protocolConnected = false, statusText = "指令发送失败，通道已断开") }
+            }.getOrDefault(false)
+        }
     }
 
     private fun appendLog(entry: String) {

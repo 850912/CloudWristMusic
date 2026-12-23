@@ -151,13 +151,23 @@ internal object ArtworkRepository {
 
     fun invalidate(trackUri: String?, albumUri: String?) {
         val base = baseKey(trackUri, albumUri) ?: return
-        val keys = listOf(base, "t:$base", "hd:$base")
+        val prefixes = listOf(base, "t:$base", "hd:$base")
         synchronized(publicationLock) {
-            for (k in keys) {
+            if (revisions.size > 512) revisions.clear()
+            val snapshotKeys = cache.snapshot().keys
+            for (k in snapshotKeys) {
+                if (prefixes.any { p -> k == p || k.startsWith("$p|s:") }) {
+                    revisions[k] = (revisions[k] ?: 0L) + 1L
+                    cache.remove(k)
+                }
+            }
+            for (k in prefixes) {
                 revisions[k] = (revisions[k] ?: 0L) + 1L
                 cache.remove(k)
             }
-            synchronized(misses) { keys.forEach { misses.remove(it) } }
+            synchronized(misses) {
+                prefixes.forEach { misses.remove(it) }
+            }
         }
     }
 

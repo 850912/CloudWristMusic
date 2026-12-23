@@ -86,8 +86,49 @@ internal fun ExternalMusicSearchPage(
         }
     }
 
+    var selfHostedMode by rememberSaveable { mutableStateOf(false) }
+
     WatchList(compact = !isPhone) { spec ->
-        item { WatchPageHeader("全网聚合搜歌", SurfaceTransformation(spec)) }
+        item { WatchPageHeader(if (selfHostedMode) "自建曲库" else "全网聚合搜歌", SurfaceTransformation(spec)) }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(false to "全网聚合搜歌", true to "自建 NAS / WebDAV").forEach { (isSelf, label) ->
+                    val active = selfHostedMode == isSelf
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(if (isPhone) 38.dp else 32.dp)
+                            .clip(CircleShape)
+                            .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.08f))
+                            .clickable { selfHostedMode = isSelf },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            fontSize = if (isPhone) 12.sp else 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (selfHostedMode) {
+            item {
+                SelfHostedLibraryPanel(
+                    onPlayTrack = onPlayTrack,
+                    externalRepository = repository,
+                    downloadRepository = downloadRepository,
+                    lyricsRepository = lyricsRepository,
+                    onDownloaded = onDownloaded,
+                )
+            }
+            return@WatchList
+        }
         item {
             Text(
                 "聚合酷我 / 咪咕 / Apple 官方曲库，多词强相关性过滤翻唱与试听片段（不计入网易云时长）",

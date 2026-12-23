@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -345,12 +346,18 @@ internal fun WatchAodPlaybackOverlay(
         }
     }
 
+    androidx.activity.compose.BackHandler(enabled = true) { onExit() }
+    val latestToggle by rememberUpdatedState(onTogglePlay)
+    val latestPrev by rememberUpdatedState(onPrev)
+    val latestNext by rememberUpdatedState(onNext)
+    val latestExit by rememberUpdatedState(onExit)
+
     val gestureModifier = Modifier
         .fillMaxSize()
         .pointerInput(blindGestures) {
             detectTapGestures(
-                onTap = { if (blindGestures) onTogglePlay() },
-                onDoubleTap = { onExit() },
+                onTap = { if (blindGestures) latestToggle() },
+                onDoubleTap = { latestExit() },
             )
         }
         .pointerInput(blindGestures) {
@@ -360,8 +367,8 @@ internal fun WatchAodPlaybackOverlay(
                 onDragStart = { dragSum = 0f },
                 onHorizontalDrag = { _, dragAmount -> dragSum += dragAmount },
                 onDragEnd = {
-                    if (dragSum > 60f) onPrev()
-                    else if (dragSum < -60f) onNext()
+                    if (dragSum > 60f) latestPrev()
+                    else if (dragSum < -60f) latestNext()
                 },
             )
         }

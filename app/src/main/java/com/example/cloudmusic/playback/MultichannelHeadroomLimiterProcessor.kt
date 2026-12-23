@@ -34,7 +34,9 @@ import kotlin.math.sin
 @UnstableApi
 internal class MultichannelHeadroomLimiterProcessor(
     private val isSpatializerActive: () -> Boolean = { false },
+    private val preferFloatOutput: Boolean = false,
 ) : BaseAudioProcessor() {
+    constructor(isSpatializerActive: () -> Boolean) : this(isSpatializerActive, false)
 
     private class Biquad {
         var b0 = 1f; var b1 = 0f; var b2 = 0f
@@ -96,8 +98,18 @@ internal class MultichannelHeadroomLimiterProcessor(
 
     private var spatializerPassthrough: Boolean = false
     private var inputEncoding: Int = C.ENCODING_PCM_16BIT
+    private var outputEncoding: Int = C.ENCODING_PCM_16BIT
+    private var outputBytesPerSample: Int = 2
     private var inputChannels: Int = 0
     private var bytesPerSample: Int = 2
+
+    // Active HRIR kernels (dynamically resampled when input sampleRate != 48 kHz)
+    private var activeCenterHrir: FloatArray = SadieHrirTable.CENTER_0
+    private var activeFrontIpsiHrir: FloatArray = SadieHrirTable.FRONT_30_IPSI
+    private var activeFrontContraHrir: FloatArray = SadieHrirTable.FRONT_30_CONTRA
+    private var activeSurrIpsiHrir: FloatArray = SadieHrirTable.SURROUND_110_IPSI
+    private var activeSurrContraHrir: FloatArray = SadieHrirTable.SURROUND_110_CONTRA
+    private var activeTaps: Int = SadieHrirTable.TAPS
 
     // Linked soft-knee peak limiter state
     private var envelopeGain: Float = 1.0f
@@ -122,7 +134,7 @@ internal class MultichannelHeadroomLimiterProcessor(
     private val diffR1 = AllPassDiffuser()
     private val diffR2 = AllPassDiffuser()
 
-    // Circular delay buffers (shared for 128-tap KU100 HRIR convolution + studio early reflections)
+    // Circular delay buffers (shared for KU100 HRIR convolution + studio early reflections)
     private var flDelayBuf: FloatArray = FloatArray(1)
     private var frDelayBuf: FloatArray = FloatArray(1)
     private var fcDelayBuf: FloatArray = FloatArray(1)
@@ -144,6 +156,23 @@ internal class MultichannelHeadroomLimiterProcessor(
     // Reusable per-frame scratch buffer (zero GC in audio thread)
     private var frameScratch: FloatArray = FloatArray(8)
 
+    private fun resampleHrir(src: FloatArray, targetSampleRate: Double): FloatArray {
+        val ratio = targetSampleRate / 48_000.0
+        if (abs(ratio - 1.0) < 0.005) return src
+        val outLen = (src.size * ratio).roundToInt().coerceIn(64, 256)
+        val out = FloatArray(outLen)
+        val scale = (src.size - 1).toDouble() / (outLen - 1).coerceAtLeast(1).toDouble()
+        val gainNorm = (1.0 / ratio).coerceIn(0.45, 2.0).toFloat()
+        for (i in 0 until outLen) {
+            val pos = i * scale
+            val i0 = pos.toInt().coerceIn(0, src.lastIndex)
+            val i1 = (i0 + 1).coerceAtMost(src.lastIndex)
+            val frac = (pos - i0).toFloat()
+            out[i] = (src[i0] + (src[i1] - src[i0]) * frac) * gainNorm
+        }
+        return out
+    }
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.channelCount <= 2) {
             return AudioFormat.NOT_SET
@@ -158,6 +187,8 @@ internal class MultichannelHeadroomLimiterProcessor(
         inputEncoding = inputAudioFormat.encoding
         inputChannels = inputAudioFormat.channelCount
         bytesPerSample = bps
+        outputEncoding = if (preferFloatOutput) C.ENCODING_PCM_FLOAT else C.ENCODING_PCM_16BIT
+        outputBytesPerSample = if (outputEncoding == C.ENCODING_PCM_FLOAT) 4 else 2
         if (frameScratch.size < inputChannels) {
             frameScratch = FloatArray(inputChannels)
         }
@@ -186,7 +217,18 @@ internal class MultichannelHeadroomLimiterProcessor(
         roomTap3L = (sr * 0.0270).roundToInt().coerceAtLeast(32)
         roomTap3R = (sr * 0.0295).roundToInt().coerceAtLeast(36)
 
-        val minBufSize = maxOf(roomTap3R + 16, SadieHrirTable.TAPS + 16)
+        if (!spatializerPassthrough) {
+            activeCenterHrir = resampleHrir(SadieHrirTable.CENTER_0, sr)
+            activeFrontIpsiHrir = resampleHrir(SadieHrirTable.FRONT_30_IPSI, sr)
+            activeFrontContraHrir = resampleHrir(SadieHrirTable.FRONT_30_CONTRA, sr)
+            activeSurrIpsiHrir = resampleHrir(SadieHrirTable.SURROUND_110_IPSI, sr)
+            activeSurrContraHrir = resampleHrir(SadieHrirTable.SURROUND_110_CONTRA, sr)
+            activeTaps = activeCenterHrir.size
+        } else {
+            activeTaps = SadieHrirTable.TAPS
+        }
+
+        val minBufSize = maxOf(roomTap3R + 16, activeTaps + 16)
         var ringSize = 256
         while (ringSize < minBufSize) ringSize = ringSize shl 1
         delayMask = ringSize - 1
@@ -204,7 +246,7 @@ internal class MultichannelHeadroomLimiterProcessor(
         resetDspState()
 
         val outChannels = if (spatializerPassthrough) inputChannels else 2
-        return AudioFormat(inputAudioFormat.sampleRate, outChannels, C.ENCODING_PCM_16BIT)
+        return AudioFormat(inputAudioFormat.sampleRate, outChannels, outputEncoding)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -217,7 +259,7 @@ internal class MultichannelHeadroomLimiterProcessor(
         if (frameCount <= 0) return
 
         val outChannels = if (spatializerPassthrough) channels else 2
-        val outputBuffer = replaceOutputBuffer(frameCount * outChannels * 2)
+        val outputBuffer = replaceOutputBuffer(frameCount * outChannels * outputBytesPerSample)
         val pos = inputBuffer.position()
 
         if (spatializerPassthrough) {
@@ -273,7 +315,7 @@ internal class MultichannelHeadroomLimiterProcessor(
             }
             val totalGain = HEADROOM_SPATIAL_ON * gain
             for (c in 0 until channels) {
-                outputBuffer.putShort(floatToPcm16(scratch[c] * totalGain))
+                writeOutputSample(outputBuffer, scratch[c] * totalGain)
             }
             pos += inBytesPerFrame
         }
@@ -302,12 +344,12 @@ internal class MultichannelHeadroomLimiterProcessor(
         val slBuf = slDelayBuf
         val srBuf = srDelayBuf
 
-        val hCenter = SadieHrirTable.CENTER_0
-        val hFrontIpsi = SadieHrirTable.FRONT_30_IPSI
-        val hFrontContra = SadieHrirTable.FRONT_30_CONTRA
-        val hSurrIpsi = SadieHrirTable.SURROUND_110_IPSI
-        val hSurrContra = SadieHrirTable.SURROUND_110_CONTRA
-        val taps = SadieHrirTable.TAPS
+        val hCenter = activeCenterHrir
+        val hFrontIpsi = activeFrontIpsiHrir
+        val hFrontContra = activeFrontContraHrir
+        val hSurrIpsi = activeSurrIpsiHrir
+        val hSurrContra = activeSurrContraHrir
+        val taps = activeTaps
 
         var lp1 = lfeLp1
         var lp2 = lfeLp2
@@ -354,7 +396,7 @@ internal class MultichannelHeadroomLimiterProcessor(
             lp1 += (lfeRaw - lp1) * lfeA
             lp2 += (lp1 - lp2) * lfeA
 
-            // Real measured Neumann KU100 DFC 128-tap HRIR convolution across all 5 directional speakers
+            // Real measured Neumann KU100 DFC HRIR convolution (sample-rate matched) across all 5 directional speakers
             var cConv = 0f
             var flL = 0f; var flR = 0f
             var frL = 0f; var frR = 0f
@@ -418,8 +460,8 @@ internal class MultichannelHeadroomLimiterProcessor(
                 (targetGain - gain) * releaseCoeff
             }
             val totalGain = BINAURAL_OUTPUT_GAIN * gain
-            outputBuffer.putShort(floatToPcm16(outL * totalGain))
-            outputBuffer.putShort(floatToPcm16(outR * totalGain))
+            writeOutputSample(outputBuffer, outL * totalGain)
+            writeOutputSample(outputBuffer, outR * totalGain)
 
             wIdx = (wIdx + 1) and mask
             pos += inBytesPerFrame
@@ -433,6 +475,14 @@ internal class MultichannelHeadroomLimiterProcessor(
         roomDampR = rDampR
     }
 
+    private fun writeOutputSample(outputBuffer: ByteBuffer, sample: Float) {
+        if (outputEncoding == C.ENCODING_PCM_FLOAT) {
+            outputBuffer.putFloat(if (sample.isFinite()) sample.coerceIn(-1.0f, 1.0f) else 0f)
+        } else {
+            outputBuffer.putShort(floatToPcm16(sample))
+        }
+    }
+
     private fun readNormalizedSample(buffer: ByteBuffer, byteOffset: Int): Float = when (inputEncoding) {
         C.ENCODING_PCM_16BIT -> buffer.getShort(byteOffset).toFloat() * INV_PCM16
         C.ENCODING_PCM_24BIT -> {
@@ -443,22 +493,44 @@ internal class MultichannelHeadroomLimiterProcessor(
             sample24.toFloat() * INV_PCM24
         }
         C.ENCODING_PCM_32BIT -> buffer.getInt(byteOffset).toFloat() * INV_PCM32
-        C.ENCODING_PCM_FLOAT -> buffer.getFloat(byteOffset).coerceIn(-4f, 4f)
+        C.ENCODING_PCM_FLOAT -> {
+            val raw = buffer.getFloat(byteOffset)
+            if (raw.isFinite()) raw.coerceIn(-4f, 4f) else 0f
+        }
         else -> 0f
     }
 
-    private fun computeSoftKneeGain(peak: Float, kneeStart: Float, ceiling: Float): Float {
-        if (peak <= kneeStart) return 1.0f
-        if (peak <= ceiling) {
-            val excess = (peak - kneeStart) / (ceiling - kneeStart).coerceAtLeast(1e-4f)
-            val compressedPeak = kneeStart + (ceiling - kneeStart) * (excess - 0.35f * excess * excess)
-            return (compressedPeak / peak).coerceIn(0.1f, 1.0f)
-        }
-        return (ceiling / peak).coerceIn(0.05f, 1.0f)
+    /**
+     * C1-continuous asymptotic soft-knee limiter gain curve:
+     * - Below kneeStart: unity gain (1.0f).
+     * - Above kneeStart: smoothly compresses toward [ceiling] via tanh with continuous slope 1.0
+     *   at kneeStart and zero gain-jump discontinuity at ceiling.
+     */
+    internal fun computeSoftKneeGain(peak: Float, kneeStart: Float, ceiling: Float): Float {
+        if (!peak.isFinite() || peak <= kneeStart) return 1.0f
+        val span = (ceiling - kneeStart).coerceAtLeast(1e-4f)
+        val compressedPeak = kneeStart + span * kotlin.math.tanh((peak - kneeStart) / span)
+        return (compressedPeak / peak).coerceIn(0.05f, 1.0f)
     }
 
-    private fun floatToPcm16(sample: Float): Short =
-        (sample * 32767f).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+    private var ditherState: Int = 0x517CC1B7
+
+    private fun nextTpdfDither(): Float {
+        var x = ditherState
+        x = x xor (x shl 13); x = x xor (x ushr 17); x = x xor (x shl 5)
+        val r1 = (x ushr 8) * (1f / 16777216f)
+        x = x xor (x shl 13); x = x xor (x ushr 17); x = x xor (x shl 5)
+        ditherState = x
+        val r2 = (x ushr 8) * (1f / 16777216f)
+        return r1 - r2
+    }
+
+    private fun floatToPcm16(sample: Float): Short {
+        val safe = if (sample.isFinite()) sample else 0f
+        return (safe * 32767f + nextTpdfDither()).roundToInt()
+            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            .toShort()
+    }
 
     private fun onePoleCoeff(cutoffHz: Double, sampleRate: Double): Float =
         (1.0 - exp(-2.0 * PI * cutoffHz / sampleRate)).toFloat().coerceIn(0.001f, 0.99f)

@@ -21,6 +21,7 @@ import com.cloudwrist.music.data.LocalMusicRepository
 import com.cloudwrist.music.playback.PlayerConnection
 import com.cloudwrist.music.remote.CloudSessionBridge
 import com.cloudwrist.music.ui.CloudMusicApp
+import com.cloudwrist.music.util.CrashLogManager
 import com.cloudwrist.music.util.XiaomiWatchCompat
 
 class MainActivity : ComponentActivity() {
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
     private val pendingRouteState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashLogManager.install(this)
         val isXiaomiWatch = XiaomiWatchCompat.isXiaomiWatch(this)
         if (!isXiaomiWatch) {
             enableEdgeToEdge(
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         pendingRouteState.value = intent?.getStringExtra(EXTRA_OPEN_ROUTE)?.takeIf { it.isNotBlank() }
         playerConnection = PlayerConnection(this)
+        handleExternalAudioIntent(intent)
         if (isXiaomiWatch) {
             runCatching { CloudSessionBridge.refresh(this) }
         } else {
@@ -80,6 +83,22 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(EXTRA_OPEN_ROUTE)?.takeIf { it.isNotBlank() }?.let {
             pendingRouteState.value = it
         }
+        handleExternalAudioIntent(intent)
+    }
+
+    private fun handleExternalAudioIntent(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        val displayName = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+            ?.substringBeforeLast('.')
+            ?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+            ?: "外部音频"
+        playerConnection.playExternalUri(uri, displayName)
     }
 
     companion object {

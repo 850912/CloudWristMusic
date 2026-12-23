@@ -217,6 +217,7 @@ private data class VersionChangelogEntry(
 )
 
 private val ChangelogFromBeta9 = listOf(
+    VersionChangelogEntry("1.2.0.0", "正式版里程碑更新：内置 13 款主流耳机 AutoEQ 频响校正库与蓝牙自动匹配；三星 Buds3 Pro 佩戴感知精准修复与自动暂停/续播、低电提醒；新增 USB DAC 24-bit 独占直出与 Live 专辑 0ms 无缝衔接、相似歌曲自动续播；升级多线程并发与 HTTP Range 断点续传下载、持久化失败队列一键重试；新增 Wear OS 表盘复杂功能、网易云盘完整分页、NAS/WebDAV 专辑歌单与子目录浏览及离线缓存、本地自建歌单与 .m3u8/.lrc 导出、崩溃诊断日志。"),
     VersionChangelogEntry("beta77", "修复网易云红心收藏丢失：收藏时同步写入「我喜欢的音乐」歌单并持久化本地缓存（5 分钟防回滚）；修复累计听歌不增长：切回 clientlog.music.163.com EAPI（os=osx）为主上报通道。"),
     VersionChangelogEntry("beta76", "升级智能查重算法，支持跨命名/去音质标签/时长聚类识别同一首歌；增强歌词页过滤，剔除首行歌名、歌词提供、歌曲家等无关信息。"),
     VersionChangelogEntry("beta75", "修复逐字歌词末字收尾抽亮；手表切歌按钮完整播放动效；教程实景打开音效倍速、耳机控制与歌词海报，并适配表圈自定义设置。"),

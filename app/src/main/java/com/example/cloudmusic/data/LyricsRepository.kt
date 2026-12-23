@@ -598,6 +598,7 @@ class LyricsRepository(context: Context) {
             translatedText = json.optString("translatedText"),
             wordSyncedText = json.optString("wordSyncedText"),
             ttmlText = json.optString("ttmlText"),
+            romanizationText = json.optString("romanizationText"),
         )
         SavedRecord(
             result = result,
@@ -997,8 +998,14 @@ class LyricsRepository(context: Context) {
             secondaryTransCount > 0 -> secondary.translatedText
             else -> primary.translatedText.ifBlank { secondary.translatedText }
         }
+        val bestRomanization = primary.romanizationText.ifBlank { secondary.romanizationText }
         val bestText = primary.text.ifBlank { secondary.text }
-        val bestSource = if (bestTtml.isNotBlank()) LyricsSource.AMLL else primary.source
+        val bestSource = when {
+            primary.source == LyricsSource.APPLE_MUSIC -> LyricsSource.APPLE_MUSIC
+            bestTtml.isNotBlank() && secondary.source == LyricsSource.APPLE_MUSIC && primary.ttmlText.isBlank() -> LyricsSource.APPLE_MUSIC
+            bestTtml.isNotBlank() -> LyricsSource.AMLL
+            else -> primary.source
+        }
         return primary.copy(
             text = bestText,
             synced = primary.synced || secondary.synced,
@@ -1006,8 +1013,11 @@ class LyricsRepository(context: Context) {
             translatedText = bestTranslation,
             wordSyncedText = bestWords,
             ttmlText = bestTtml,
+            romanizationText = bestRomanization,
         )
     }
+
+    private val savePruneCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun saveAllKeys(
         keys: List<String>,
@@ -1016,10 +1026,13 @@ class LyricsRepository(context: Context) {
         wordLookupDone: Boolean = false,
     ) {
         val primary = keys.firstOrNull() ?: return
-        save(primary, result, manualOverride = manualOverride, wordLookupDone = wordLookupDone)
+        save(primary, result, manualOverride = manualOverride, wordLookupDone = wordLookupDone, allowPrune = false)
         // Also persist under recording/title-artist alias so local <-> cloudId lookups always hit disk cache instantly
         for (i in 1 until keys.size) {
-            save(keys[i], result, manualOverride = manualOverride, wordLookupDone = wordLookupDone)
+            save(keys[i], result, manualOverride = manualOverride, wordLookupDone = wordLookupDone, allowPrune = false)
+        }
+        if (savePruneCounter.incrementAndGet() % 16 == 0) {
+            pruneLyricsDiskCache()
         }
     }
 
@@ -1028,6 +1041,7 @@ class LyricsRepository(context: Context) {
         result: LyricsResult,
         manualOverride: Boolean = false,
         wordLookupDone: Boolean = false,
+        allowPrune: Boolean = true,
     ) {
         cache[key] = SavedRecord(result, CACHE_SCHEMA_VERSION, manualOverride, wordLookupDone)
         runCatching {
@@ -1042,6 +1056,7 @@ class LyricsRepository(context: Context) {
                 .put("translatedText", result.translatedText)
                 .put("wordSyncedText", result.wordSyncedText)
                 .put("ttmlText", result.ttmlText)
+                .put("romanizationText", result.romanizationText)
                 .toString()
             val atomic = AtomicFile(lyricFile(key))
             val out = atomic.startWrite()
@@ -1052,7 +1067,9 @@ class LyricsRepository(context: Context) {
                 atomic.failWrite(out)
                 throw error
             }
-            pruneLyricsDiskCache()
+            if (allowPrune && savePruneCounter.incrementAndGet() % 16 == 0) {
+                pruneLyricsDiskCache()
+            }
         }
     }
 

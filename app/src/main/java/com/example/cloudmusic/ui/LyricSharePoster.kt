@@ -459,13 +459,22 @@ internal object LyricSharePosterRenderer {
         val topGap = 96f * scale
         val coverSize = 148f * scale
         val coverRect = RectF(padH, topGap, padH + coverSize, topGap + coverSize)
-        if (artwork != null) {
-            val saveCount = canvas.save()
-            val clipPath = Path().apply { addRoundRect(coverRect, 28f * scale, 28f * scale, Path.Direction.CW) }
-            canvas.clipPath(clipPath)
-            val srcRect = centerCropRect(artwork.width, artwork.height)
-            canvas.drawBitmap(artwork, srcRect, coverRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-            canvas.restoreToCount(saveCount)
+        if (artwork != null && !artwork.isRecycled) {
+            val safeArtwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && artwork.config == Bitmap.Config.HARDWARE) {
+                artwork.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                artwork
+            }
+            try {
+                val saveCount = canvas.save()
+                val clipPath = Path().apply { addRoundRect(coverRect, 28f * scale, 28f * scale, Path.Direction.CW) }
+                canvas.clipPath(clipPath)
+                val srcRect = centerCropRect(safeArtwork.width, safeArtwork.height)
+                canvas.drawBitmap(safeArtwork, srcRect, coverRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                canvas.restoreToCount(saveCount)
+            } finally {
+                if (safeArtwork !== artwork && !safeArtwork.isRecycled) safeArtwork.recycle()
+            }
         } else {
             val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (isLight) AndroidColor.argb(26, 0, 0, 0) else AndroidColor.argb(38, 255, 255, 255)
@@ -532,13 +541,24 @@ internal object LyricSharePosterRenderer {
             typeface = harmonyBase
         }
         canvas.drawText("云腕音乐", padH, footerCenterY - 8f * scale, brandPaint)
-        val footerSub = if (includeQrCode && qrFooterFeedbackHint) "扫码进入反馈页 · 酷安 / 抖音" else "CloudWrist Music • Lyrics Card"
+        val footerSub = if (includeQrCode && qrFooterFeedbackHint) {
+            "扫码进入反馈页 · 酷安 / 抖音"
+        } else {
+            "CloudWrist Music • Lyrics Card"
+        }
         canvas.drawText(footerSub, padH, footerCenterY + 30f * scale, subBrandPaint)
 
         if (includeQrCode) {
-            val qrBmp = feedbackQrBitmap(context)
+            val qrOuterSize = 114f * scale
+            val qrPad = 6f * scale
+            val qrInnerPx = (qrOuterSize - qrPad * 2f).toInt().coerceAtLeast(256)
+            val generatedSongQr = if (!qrFooterFeedbackHint) {
+                songShareUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    runCatching { QrCodeBitmap.encode(url, quietZone = 2, targetPx = qrInnerPx * 2) }.getOrNull()
+                }
+            } else null
+            val qrBmp = generatedSongQr ?: feedbackQrBitmap(context)
             if (qrBmp != null) {
-                val qrOuterSize = 114f * scale
                 val qrRight = width - padH
                 val qrLeft = qrRight - qrOuterSize
                 val qrTop = footerTop + (innerFooterHeight - qrOuterSize) / 2f
@@ -547,15 +567,25 @@ internal object LyricSharePosterRenderer {
                     color = AndroidColor.WHITE
                 }
                 canvas.drawRoundRect(qrCardRect, 14f * scale, 14f * scale, qrBgPaint)
-                val qrPad = 6f * scale
                 val qrDst = RectF(
                     qrLeft + qrPad,
                     qrTop + qrPad,
                     qrRight - qrPad,
                     qrTop + qrOuterSize - qrPad,
                 )
-                val qrPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                val qrPaint = if (generatedSongQr != null) {
+                    Paint().apply {
+                        isAntiAlias = false
+                        isFilterBitmap = false
+                        isDither = false
+                    }
+                } else {
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                }
                 canvas.drawBitmap(qrBmp, null, qrDst, qrPaint)
+                if (generatedSongQr != null && !generatedSongQr.isRecycled) {
+                    generatedSongQr.recycle()
+                }
             }
         }
     }
@@ -630,20 +660,30 @@ internal object LyricSharePosterRenderer {
     }
 
     internal fun extractDominantGradientColors(artwork: Bitmap?): Pair<Int, Int> {
-        if (artwork == null) return AndroidColor.rgb(66, 46, 86) to AndroidColor.rgb(18, 18, 28)
-        val small = Bitmap.createScaledBitmap(artwork, 16, 16, true)
+        if (artwork == null || artwork.isRecycled) return AndroidColor.rgb(66, 46, 86) to AndroidColor.rgb(18, 18, 28)
+        val softwareSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && artwork.config == Bitmap.Config.HARDWARE) {
+            artwork.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            artwork
+        }
+        val small = Bitmap.createScaledBitmap(softwareSource, 16, 16, true)
         var rSum = 0L
         var gSum = 0L
         var bSum = 0L
         var count = 0L
-        for (y in 0 until small.height) {
-            for (x in 0 until small.width) {
-                val px = small.getPixel(x, y)
-                rSum += AndroidColor.red(px)
-                gSum += AndroidColor.green(px)
-                bSum += AndroidColor.blue(px)
-                count++
+        try {
+            for (y in 0 until small.height) {
+                for (x in 0 until small.width) {
+                    val px = small.getPixel(x, y)
+                    rSum += AndroidColor.red(px)
+                    gSum += AndroidColor.green(px)
+                    bSum += AndroidColor.blue(px)
+                    count++
+                }
             }
+        } finally {
+            if (small !== softwareSource && !small.isRecycled) small.recycle()
+            if (softwareSource !== artwork && !softwareSource.isRecycled) softwareSource.recycle()
         }
         val avgR = (rSum / count.coerceAtLeast(1L)).toInt()
         val avgG = (gSum / count.coerceAtLeast(1L)).toInt()
@@ -672,11 +712,18 @@ internal object LyricSharePosterRenderer {
     }
 
     private fun fastBlur(source: Bitmap, radius: Int): Bitmap {
-        val small = Bitmap.createScaledBitmap(source, 192, 192, true)
+        val softwareSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && source.config == Bitmap.Config.HARDWARE) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            source
+        }
+        val small = Bitmap.createScaledBitmap(softwareSource, 192, 192, true)
         val w = small.width
         val h = small.height
         val pix = IntArray(w * h)
         small.getPixels(pix, 0, w, 0, 0, w, h)
+        if (small !== softwareSource && !small.isRecycled) small.recycle()
+        if (softwareSource !== source && !softwareSource.isRecycled) softwareSource.recycle()
         val temp = IntArray(w * h)
         val r = radius.coerceIn(1, 24)
         // 2-pass separable box blur closely approximates Gaussian blur
@@ -974,11 +1021,13 @@ internal fun LyricSharePosterPage(
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = previewBitmap
-                if (bmp != null) {
+                val imageBmp = remember(bmp) { bmp?.asImageBitmap() }
+                if (bmp != null && imageBmp != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = imageBmp,
                         contentDescription = "歌词海报预览",
                         contentScale = ContentScale.Fit,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                         modifier = Modifier
                             .fillMaxWidth(if (isPhone) 0.78f else 0.86f)
                             .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f))
@@ -1003,8 +1052,8 @@ internal fun LyricSharePosterPage(
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(17.dp))
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(
                                     if (active) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceContainer,
@@ -1014,7 +1063,7 @@ internal fun LyricSharePosterPage(
                         ) {
                             Text(
                                 mode.label,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
                                 maxLines = 1,
@@ -1072,7 +1121,7 @@ internal fun LyricSharePosterPage(
                                 progressLabel = "正在渲染 2K 超清歌词海报…"
                                 progressFraction = 0.5f
                                 val hdBmp = withContext(Dispatchers.Default) {
-                                    runCatching {
+                                    fun renderAt(w: Int): Bitmap? = runCatching {
                                         LyricSharePosterRenderer.render(
                                             context = context,
                                             title = title,
@@ -1086,11 +1135,12 @@ internal fun LyricSharePosterPage(
                                             includeQrCode = includeQr,
                                             cardShadow = cardShadow,
                                             songShareUrl = songShareUrl,
-                                            targetWidth = 2160,
+                                            targetWidth = w,
                                             posterQuote = activeQuote,
                                             qrFooterFeedbackHint = qrFooterFeedbackHint,
                                         )
                                     }.getOrNull()
+                                    renderAt(2160) ?: renderAt(1440)
                                 } ?: previewBitmap
                                 if (hdBmp != null) {
                                     try {

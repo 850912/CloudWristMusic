@@ -130,12 +130,24 @@ import kotlin.math.sqrt
 
 @Immutable
 internal class LyricBlurCache(
-    val d1: RenderEffect?,
-    val d2: RenderEffect?,
-    val d3: RenderEffect?,
-    val d4: RenderEffect?,
-    val d5: RenderEffect?,
-)
+    val enabled: Boolean,
+    private val tierLevels: FloatArray,
+    private val quantizedEffects: Array<RenderEffect?>,
+) {
+    fun targetLevel(absDistance: Int): Float {
+        if (!enabled) return 0f
+        return tierLevels[absDistance.coerceIn(0, tierLevels.lastIndex)]
+    }
+
+    fun resolve(level: Float): RenderEffect? {
+        if (!enabled || quantizedEffects.size <= 1) return null
+        val clamped = level.coerceIn(0f, 1f)
+        if (clamped < 0.015f) return null
+        val maxIdx = quantizedEffects.lastIndex
+        val idx = (clamped * maxIdx + 0.5f).toInt().coerceIn(1, maxIdx)
+        return quantizedEffects[idx]
+    }
+}
 
 /**
  * Low-latency phase-locked monotonic lyric clock:
@@ -194,33 +206,42 @@ internal fun rememberLyricBlurCache(enabled: Boolean, radius: Int, strength: Int
     val isXiaomiWatch = LocalIsXiaomiWatch.current
     return remember(enabled, radius, strength, density, powerSaver, isPhone, isXiaomiWatch) {
         if (!enabled || powerSaver || isXiaomiWatch || radius <= 0 || strength <= 0) {
-            LyricBlurCache(null, null, null, null, null)
+            LyricBlurCache(
+                enabled = false,
+                tierLevels = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f),
+                quantizedEffects = arrayOf(null),
+            )
         } else {
             with(density) {
-                // Strictly monotonic density-independent dp curve (never clamped in raw px),
-                // so depth-of-field blur deepens smoothly from line +1 -> +2 -> +3 -> +4 -> +5+ on high-DPI phones.
+                // Strictly monotonic density-independent dp curve quantized into 40 quadratic steps:
+                // quadratic spacing gives sub-pixel precision near 0px so entering/leaving the active line
+                // fades seamlessly without snapping even at 100% blur strength.
                 val factor = ((radius / 6f) * (strength / 60f)).coerceIn(0.30f, 2.60f)
-                fun makeBlur(dpVal: Float): RenderEffect {
-                    val px = (dpVal * factor).dp.toPx().coerceAtLeast(1.4f)
-                    return BlurEffect(px, px, TileMode.Decal)
-                }
-                if (isPhone) {
-                    LyricBlurCache(
-                        d1 = makeBlur(2.6f),
-                        d2 = makeBlur(5.0f),
-                        d3 = makeBlur(7.8f),
-                        d4 = makeBlur(10.8f),
-                        d5 = makeBlur(14.0f),
-                    )
+                val tierDp = if (isPhone) {
+                    floatArrayOf(0f, 2.6f, 5.0f, 7.8f, 10.8f, 14.0f)
                 } else {
-                    LyricBlurCache(
-                        d1 = makeBlur(0.9f),
-                        d2 = makeBlur(1.8f),
-                        d3 = makeBlur(2.8f),
-                        d4 = makeBlur(3.7f),
-                        d5 = makeBlur(4.5f),
-                    )
+                    floatArrayOf(0f, 0.9f, 1.8f, 2.8f, 3.7f, 4.5f)
                 }
+                val maxDp = tierDp.last()
+                val maxPx = (maxDp * factor).dp.toPx().coerceAtLeast(1.6f)
+                val tierLevels = FloatArray(tierDp.size) { i ->
+                    if (i == 0) 0f else sqrt((tierDp[i] / maxDp).coerceIn(0f, 1f))
+                }
+                val stepCount = 40
+                val effects = Array<RenderEffect?>(stepCount + 1) { i ->
+                    if (i == 0) {
+                        null
+                    } else {
+                        val u = i.toFloat() / stepCount.toFloat()
+                        val px = (maxPx * u * u).coerceAtLeast(0.5f)
+                        BlurEffect(px, px, TileMode.Decal)
+                    }
+                }
+                LyricBlurCache(
+                    enabled = true,
+                    tierLevels = tierLevels,
+                    quantizedEffects = effects,
+                )
             }
         }
     }
@@ -536,6 +557,7 @@ internal fun AppleLyricsPage(
             customization.showRomanization && cur.romanization.isNotBlank() -> cur.romanization
             else -> ""
         }
+        DesktopLyricsOverlay.updateLine(mainText, subText)
     }
 
     // Monitor A-B / single-line repeat bounds and loop smoothly without extra timers
@@ -632,7 +654,8 @@ internal fun AppleLyricsPage(
 
                     val animStyle = customization.lyricAnimationStyle
                     val softScale = if (customization.animationMode == AnimationMode.SOFT) 0.85f else 1.0f
-                    val scrollStiff = (animStyle.scrollStiffness * pace * softScale).coerceIn(45f, 240f)
+                    val speedScale = (customization.lyricSpringSpeed / 100f).coerceIn(0.5f, 2.2f)
+                    val scrollStiff = (animStyle.scrollStiffness * pace * softScale * speedScale * speedScale).coerceIn(35f, 540f)
                     val scrollDamp = animStyle.scrollDamping.coerceAtLeast(0.88f)
                     val animation: FiniteAnimationSpec<Float> = if (animationsOff) {
                         snap()
@@ -643,20 +666,24 @@ internal fun AppleLyricsPage(
                         )
                     }
                     targetVirtualScrollPx.floatValue = virtualScrollPx.floatValue + delta
-                    state.scroll {
-                        var prev = 0f
-                        androidx.compose.animation.core.animate(
-                            initialValue = 0f,
-                            targetValue = delta,
-                            animationSpec = animation,
-                        ) { value, _ ->
-                            val step = value - prev
-                            prev = value
-                            if (abs(step) > 0.001f) {
-                                val consumed = scrollBy(step)
-                                virtualScrollPx.floatValue += consumed
+                    try {
+                        state.scroll {
+                            var prev = 0f
+                            androidx.compose.animation.core.animate(
+                                initialValue = 0f,
+                                targetValue = delta,
+                                animationSpec = animation,
+                            ) { value, _ ->
+                                val step = value - prev
+                                prev = value
+                                if (abs(step) > 0.001f) {
+                                    val consumed = scrollBy(step)
+                                    virtualScrollPx.floatValue += consumed
+                                }
                             }
                         }
+                    } finally {
+                        targetVirtualScrollPx.floatValue = virtualScrollPx.floatValue
                     }
                 }
             }
@@ -1756,36 +1783,43 @@ internal fun AppleLyricRow(
     }
 
     val animStyle = customization.lyricAnimationStyle
+    val speedScale = (customization.lyricSpringSpeed / 100f).coerceIn(0.5f, 2.2f)
+    val staggerScale = (customization.lyricStaggerScale / 100f).coerceIn(0f, 2.0f)
+    val fadeSpeedScale = speedScale.coerceIn(0.70f, 1.80f)
     val transition = updateTransition(bucket, label = "apple-lyric-focus")
     val smoothFadeOutEasing = CubicBezierEasing(0.22f, 0.0f, 0.25f, 1.0f)
-    val enterEffectSpec = tween<Float>(if (reduced) 0 else 280, easing = FastOutSlowInEasing)
-    // Slow AM-style post-sing fade-out so finished lines stay softly luminous while drifting upward
-    val exitEffectSpec = tween<Float>(if (reduced) 0 else animStyle.exitFadeMs, easing = smoothFadeOutEasing)
-    val sungExitSpec = tween<Float>(if (reduced) 0 else animStyle.sungFadeMs, easing = smoothFadeOutEasing)
+    val enterEffectSpec = tween<Float>(if (reduced) 0 else (260f / fadeSpeedScale).toInt().coerceIn(120, 420), easing = FastOutSlowInEasing)
+    // Slow AM-style post-sing fade-out scaled with user spring speed so blur/alpha stay in rhythm
+    val exitEffectSpec = tween<Float>(if (reduced) 0 else (animStyle.exitFadeMs / fadeSpeedScale).toInt().coerceIn(180, 900), easing = smoothFadeOutEasing)
+    val sungExitSpec = tween<Float>(if (reduced) 0 else (animStyle.sungFadeMs / fadeSpeedScale).toInt().coerceIn(160, 820), easing = smoothFadeOutEasing)
 
-    // True C2-continuous AMLL / Apple Music velocity-preserving 2nd-order spring cascade:
-    // - Non-canceling queued target (ported from AMLL Spring.ts): rapid lyric switches NEVER cancel
-    //   in-flight momentum or starve delay timers!
-    // - Pace-adaptive stiffness & stagger: lush and unhurried on normal lyrics, crisp on rapid passages.
+    // True C2-continuous AMLL / Apple Music velocity-preserving spring cascade:
+    // - Tracks live virtualScrollPx (never overshoots at list boundaries or fights LazyColumn on frame 1).
+    // - Rank-0 active/sung rows glide 1:1 with LazyColumn scroll (zero double-spring twitch).
+    // - Rank 1..N upcoming rows hold briefly for staggerMs, then spring smoothly into live scroll.
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val softScale = if (customization.animationMode == AnimationMode.SOFT) 0.85f else 1.0f
     val rowVirtualPos = remember { mutableFloatStateOf(virtualScrollPx.value) }
     val springState = remember {
         object {
             var pos: Float = virtualScrollPx.value
             var vel: Float = 0f
-            var activeTarget: Float = virtualScrollPx.value
-            var queuedTarget: Float = virtualScrollPx.value
-            var queuedFireNanos: Long = 0L
+            var holdPos: Float = virtualScrollPx.value
+            var holdUntilNanos: Long = 0L
+            var isRankZero: Boolean = true
         }
     }
     val wakeChannel = remember { kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED) }
     val latestDelta = rememberUpdatedState(signedDelta)
     val latestBrowsing = rememberUpdatedState(browsing)
+    val latestSoftScale = rememberUpdatedState(softScale)
+    val latestSpeedScale = rememberUpdatedState(speedScale)
+    val latestStaggerScale = rememberUpdatedState(staggerScale)
     val waveFocusX by animateFloatAsState(
         targetValue = if (!reduced && !browsing && animStyle == LyricAnimationStyle.BETTER_WAVE && current && !centered) {
             with(density) { (if (isDuet) -5f else 5f).dp.toPx() }
         } else 0f,
-        animationSpec = spring(dampingRatio = 1.02f, stiffness = 86f),
+        animationSpec = spring(dampingRatio = 1.02f, stiffness = (86f * speedScale * speedScale).coerceIn(45f, 360f)),
         label = "better-wave-x",
     )
     LaunchedEffect(browsing, reduced, animStyle) {
@@ -1793,59 +1827,68 @@ internal fun AppleLyricRow(
             val v = virtualScrollPx.value
             springState.pos = v
             springState.vel = 0f
-            springState.activeTarget = v
-            springState.queuedTarget = v
-            springState.queuedFireNanos = 0L
+            springState.holdPos = v
+            springState.holdUntilNanos = 0L
+            springState.isRankZero = true
             rowVirtualPos.floatValue = v
         }
     }
-    // Enqueue new scroll targets WITHOUT canceling in-flight spring velocity or starving stagger timers
+    // Enqueue stagger cascade when a new auto-scroll begins without resetting in-flight velocity
     LaunchedEffect(targetVirtualScrollPx.value, animStyle, reduced) {
         val target = targetVirtualScrollPx.value
+        val live = virtualScrollPx.value
         if (reduced || latestBrowsing.value || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
-            val v = virtualScrollPx.value
-            springState.pos = v
+            springState.pos = live
             springState.vel = 0f
-            springState.activeTarget = v
-            springState.queuedTarget = v
-            springState.queuedFireNanos = 0L
-            rowVirtualPos.floatValue = v
+            springState.holdPos = live
+            springState.holdUntilNanos = 0L
+            springState.isRankZero = true
+            rowVirtualPos.floatValue = live
+            return@LaunchedEffect
+        }
+        // Post-scroll reconciliation (target == live): wake loop to finish settling without adding stagger
+        if (abs(target - live) < 0.5f) {
+            wakeChannel.trySend(Unit)
             return@LaunchedEffect
         }
         val delta = latestDelta.value
         if (delta !in -3..6) {
-            springState.pos = target
+            springState.pos = live
             springState.vel = 0f
-            springState.activeTarget = target
-            springState.queuedTarget = target
-            springState.queuedFireNanos = 0L
-            rowVirtualPos.floatValue = target
+            springState.holdPos = live
+            springState.holdUntilNanos = 0L
+            springState.isRankZero = true
+            rowVirtualPos.floatValue = live
             return@LaunchedEffect
         }
-        val dir = if (target >= springState.pos) 1f else -1f
+        val dir = if (target >= live) 1f else -1f
         val rank = if (dir > 0f) {
             delta.coerceIn(0, 6)
         } else {
             (3 - delta).coerceIn(0, 6)
         }
         val pace = paceFactor.value.coerceIn(1f, 2f)
-        val effectiveDelayMs = ((rank * animStyle.staggerMs) / pace).toLong().coerceAtMost(320L)
+        val spd = latestSpeedScale.value.coerceAtLeast(0.65f)
+        val stg = latestStaggerScale.value
+        val effectiveDelayMs = ((rank * animStyle.staggerMs * stg) / (pace * spd)).toLong().coerceIn(0L, 320L)
         if (effectiveDelayMs <= 0L) {
-            springState.activeTarget = target
-            springState.queuedTarget = target
-            springState.queuedFireNanos = 0L
+            springState.isRankZero = true
+            springState.holdUntilNanos = 0L
         } else {
+            springState.isRankZero = false
             val nowNs = System.nanoTime()
             val candidateFireNs = nowNs + effectiveDelayMs * 1_000_000L
-            springState.queuedTarget = target
-            // Keep the EARLIER pending fire time on rapid consecutive switches so rows never freeze!
-            if (springState.queuedFireNanos == 0L || candidateFireNs < springState.queuedFireNanos) {
-                springState.queuedFireNanos = candidateFireNs
+            // Keep the EARLIER pending fire time on rapid consecutive switches so rows never freeze
+            if (springState.holdUntilNanos == 0L || nowNs >= springState.holdUntilNanos) {
+                springState.holdPos = springState.pos
+                springState.holdUntilNanos = candidateFireNs
+            } else if (candidateFireNs < springState.holdUntilNanos) {
+                springState.holdUntilNanos = candidateFireNs
             }
         }
         wakeChannel.trySend(Unit)
     }
-    // Frame-driven analytical 2nd-order spring integrator (sleeps at 0% CPU when settled)
+    // Frame-driven analytical 2nd-order spring integrator chasing live virtualScrollPx (sleeps at 0% CPU when settled)
     LaunchedEffect(animStyle, reduced, browsing) {
         if (reduced || browsing || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) return@LaunchedEffect
         while (true) {
@@ -1854,33 +1897,53 @@ internal fun AppleLyricRow(
             while (true) {
                 var settled = false
                 withFrameNanos { frameNs ->
-                    val dt = if (lastFrameNs == 0L) 0.016f else ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
-                    lastFrameNs = frameNs
+                    val live = virtualScrollPx.value
                     val nowNs = System.nanoTime()
-                    if (springState.queuedFireNanos > 0L && nowNs >= springState.queuedFireNanos) {
-                        springState.activeTarget = springState.queuedTarget
-                        springState.queuedFireNanos = 0L
+                    val holding = springState.holdUntilNanos > 0L && nowNs < springState.holdUntilNanos
+                    if (!holding) {
+                        springState.holdUntilNanos = 0L
                     }
-                    val pace = paceFactor.value.coerceIn(1f, 2f)
-                    val k = (animStyle.stiffness * pace).coerceIn(40f, 260f)
-                    val c = 2f * animStyle.damping * kotlin.math.sqrt(k)
-                    val subDt = dt * 0.5f
-                    var p = springState.pos
-                    var v = springState.vel
-                    val tgt = springState.activeTarget
-                    repeat(2) {
-                        val acc = k * (tgt - p) - c * v
-                        v += acc * subDt
-                        p += v * subDt
+                    if (lastFrameNs == 0L) {
+                        lastFrameNs = frameNs
+                        if (springState.isRankZero && !holding && abs(live - springState.pos) < 1.0f && abs(springState.vel) < 4.0f) {
+                            springState.pos = live
+                            springState.vel = 0f
+                            rowVirtualPos.floatValue = live
+                        }
+                        return@withFrameNanos
                     }
-                    springState.pos = p
-                    springState.vel = v
-                    rowVirtualPos.floatValue = p
-                    settled = springState.queuedFireNanos == 0L && abs(tgt - p) < 0.25f && abs(v) < 1.2f
-                    if (settled) {
-                        springState.pos = tgt
+                    val dt = ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                    lastFrameNs = frameNs
+                    if (springState.isRankZero && !holding && abs(live - springState.pos) < 1.0f && abs(springState.vel) < 4.0f) {
+                        springState.pos = live
                         springState.vel = 0f
-                        rowVirtualPos.floatValue = tgt
+                        rowVirtualPos.floatValue = live
+                    } else {
+                        val tgt = if (holding) springState.holdPos else live
+                        val pace = paceFactor.value.coerceIn(1f, 2f)
+                        val spd = latestSpeedScale.value
+                        val baseK = animStyle.stiffness * pace * latestSoftScale.value * spd * spd
+                        val k = (if (springState.isRankZero) baseK * 1.4f else baseK).coerceIn(35f, 640f)
+                        val damp = if (springState.isRankZero) maxOf(animStyle.damping, 1.0f) else animStyle.damping
+                        val c = 2f * damp * sqrt(k)
+                        val subDt = dt * 0.5f
+                        var p = springState.pos
+                        var v = springState.vel
+                        repeat(2) {
+                            val acc = k * (tgt - p) - c * v
+                            v += acc * subDt
+                            p += v * subDt
+                        }
+                        springState.pos = p
+                        springState.vel = v
+                        rowVirtualPos.floatValue = p
+                    }
+                    val scrollDone = abs(targetVirtualScrollPx.value - live) < 0.5f
+                    settled = scrollDone && !holding && abs(live - springState.pos) < 0.25f && abs(springState.vel) < 1.2f
+                    if (settled) {
+                        springState.pos = live
+                        springState.vel = 0f
+                        rowVirtualPos.floatValue = live
                     }
                 }
                 if (settled) break
@@ -1935,20 +1998,20 @@ internal fun AppleLyricRow(
         }
         raw * bgDim
     }
+    // Smoothly animated depth-of-field blur level synchronized with baseAlpha enter/exit curves;
+    // resolved in the graphicsLayer draw phase via O(1) quantized RenderEffect lookup (zero GC / zero snap).
+    val blurLevel = transition.animateFloat(
+        transitionSpec = {
+            if (targetState == 0) enterEffectSpec else exitEffectSpec
+        },
+        label = "blur-level",
+    ) { state ->
+        blurCache.targetLevel(if (state == -99) 0 else abs(state))
+    }
     // Strictly uniform 1.00f scale across all states (active, next, next-next, browsing):
     // eliminates any sudden mid-scroll scale twitch/pop; focus is driven cleanly by luminance,
-    // word-by-word highlight, and depth-of-field blur clearing.
+    // word-by-word highlight, and smooth depth-of-field blur clearing.
     val scale = remember { mutableFloatStateOf(1.00f) }
-
-    // Strictly monotonic 5-tier depth-of-field blur across the entire phone/watch viewport
-    val staticBlur = when (if (bucket == -99) 0 else abs(bucket)) {
-        0 -> null
-        1 -> blurCache.d1
-        2 -> blurCache.d2
-        3 -> blurCache.d3
-        4 -> blurCache.d4
-        else -> blurCache.d5
-    }
 
     val isPhoneBlur = LocalIsPhone.current
     val rowFontSize = if (isBg) (fontSize - 3).coerceAtLeast(11) else fontSize
@@ -1983,8 +2046,8 @@ internal fun AppleLyricRow(
                 } else Modifier
             )
             .padding(
-                horizontal = if (isBg) 6.dp else if (isPhoneBlur && !centered) 2.dp else 4.dp,
-                vertical = if (isBg) 2.dp else 6.dp,
+                horizontal = if (isBg) 2.dp else 0.dp,
+                vertical = 0.dp,
             ),
     ) {
         Column(
@@ -2003,9 +2066,12 @@ internal fun AppleLyricRow(
                     scaleY = scale.value
                     transformOrigin = TransformOrigin(pivotX, 0.5f)
                     clip = false
-                    renderEffect = staticBlur
+                    renderEffect = blurCache.resolve(blurLevel.value)
                 }
-                .padding(vertical = 3.dp, horizontal = if (isPhoneBlur && !centered) 2.dp else 4.dp),
+                .padding(
+                    vertical = if (isBg) 5.dp else 9.dp,
+                    horizontal = if (isBg) 8.dp else if (isPhoneBlur && !centered) 4.dp else 8.dp,
+                ),
         ) {
             AppleLyricText(
                 line = line,
