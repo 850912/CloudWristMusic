@@ -1,6 +1,7 @@
 package com.cloudwrist.music.playback
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import java.io.File
 import java.io.FileOutputStream
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -45,19 +47,20 @@ enum class EqPreset(
     val bassStrength: Short = 0,
     val makeupGainMb: Int = 0,
 ) {
-    OFF("原声直出", "保持原始母带输出，不做染色", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
-    BUDS3_PRO_BALANCED("Buds3 Pro 均衡（推荐）", "针对实测频响收敛低频轰头与 6-8kHz 齿音，人声更通透", floatArrayOf(-2.5f, -1.0f, 1.5f, 0.5f, -1.5f), floatArrayOf(-3.0f, -2.5f, -1.5f, 0.5f, 1.5f, 1.5f, -1.0f, 1.0f, -2.0f, -1.0f)),
-    BUDS3_PRO_VOCAL("Buds3 Pro 清晰人声", "强化人声密度与中频结像，流行/民谣耐听不刺耳", floatArrayOf(-3.0f, -0.5f, 2.0f, 1.0f, -1.0f), floatArrayOf(-3.5f, -2.0f, -1.0f, 0.5f, 2.0f, 2.5f, 1.5f, 0.5f, -1.5f, -0.5f)),
-    AIRPODS_PRO_2("AirPods Pro 2 哈曼", "贴合哈曼 2019 目标曲线，低频弹性与空气感兼顾", floatArrayOf(1.0f, -0.5f, 0.8f, 1.0f, 0.8f), floatArrayOf(1.0f, 0.5f, -0.5f, -0.5f, 0.5f, 1.0f, 0.5f, 1.5f, 0.5f, 1.0f)),
-    SONY_XM5("索尼 XM5 还原", "减轻中低频闷糊感，提升乐器分离度与高频明亮度", floatArrayOf(-2.0f, -0.5f, 1.5f, 1.8f, 0.8f), floatArrayOf(-2.5f, -2.0f, -1.0f, 0.0f, 1.0f, 1.5f, 2.0f, 1.5f, 1.0f, 0.5f)),
+    OFF("均衡器关闭", "不叠加额外 EQ 频段，保持自然醇厚耐听原声", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    NETEASE_IMMERSIVE("云村醇厚人声", "深沉弹性下潜 + 250Hz 净浊去闷 + 贴耳清澈人声", floatArrayOf(1.8f, -0.6f, 1.0f, 0.8f, 1.0f), floatArrayOf(2.0f, 1.8f, 0.6f, -1.0f, 0.4f, 1.0f, 0.8f, -0.3f, -0.5f, 1.2f)),
+    BUDS3_PRO_BALANCED("Buds3 Pro 醇厚均衡", "保留极低频弹性，净除 250Hz 闷浊并收敛 8kHz 齿音", floatArrayOf(0.8f, -0.8f, 1.0f, 0.5f, -0.8f), floatArrayOf(1.0f, 0.6f, -0.6f, -1.2f, 0.5f, 1.0f, 0.5f, -0.6f, -2.0f, 1.0f)),
+    BUDS3_PRO_VOCAL("Buds3 Pro 清澈人声", "下潜扎实不轰头，强化人声密度与中频结像", floatArrayOf(0.5f, -0.6f, 1.8f, 1.2f, -0.5f), floatArrayOf(0.6f, 0.4f, -0.6f, -1.0f, 1.2f, 2.0f, 1.5f, 0.6f, -1.5f, 0.8f)),
+    AIRPODS_PRO_2("AirPods Pro 2 哈曼", "贴合哈曼目标曲线，低频弹性与空气感兼顾", floatArrayOf(1.4f, -0.5f, 0.8f, 1.0f, 1.0f), floatArrayOf(1.6f, 1.0f, -0.4f, -0.8f, 0.5f, 1.0f, 0.8f, 1.2f, -0.4f, 1.4f)),
+    SONY_XM5("索尼 XM5 净澈还原", "保留深沉下潜，消除中低频闷糊并拉开器乐分离度", floatArrayOf(0.4f, -1.2f, 1.4f, 1.8f, 1.2f), floatArrayOf(0.5f, -0.2f, -1.5f, -1.2f, 0.5f, 1.4f, 2.0f, 1.6f, 0.8f, 1.6f)),
     HARMAN_BALANCED("哈曼均衡", "参考 Harman Target，低频紧实、人声自然、久听不累", floatArrayOf(2.0f, 0.5f, 0.0f, 1.5f, 1.0f), floatArrayOf(2.5f, 2.0f, 0.5f, 0.0f, 0.0f, 0.5f, 1.5f, 1.5f, 1.0f, 1.0f)),
     POP("流行清亮", "突出节奏层次与人声清晰度，高频顺滑不刺耳", floatArrayOf(1.0f, 0.5f, 1.5f, 2.0f, 1.5f), floatArrayOf(1.0f, 1.5f, 0.5f, 0.5f, 1.0f, 1.5f, 2.0f, 2.0f, 1.5f, 1.0f)),
-    VOCAL("纯净人声", "轻收低频淤积，提升中频人声质感与通透度", floatArrayOf(-1.0f, 0.5f, 2.5f, 2.0f, 0.5f), floatArrayOf(-1.5f, -1.0f, 0.0f, 1.0f, 2.0f, 2.5f, 2.5f, 1.5f, 0.5f, 0.0f)),
-    BASS("澎湃低音", "下潜饱满有弹性，不轰头不遮盖人声", floatArrayOf(3.5f, 2.0f, -0.5f, 0.5f, 1.0f), floatArrayOf(4.5f, 4.0f, 2.5f, 1.0f, -0.5f, -0.5f, 0.5f, 0.5f, 1.0f, 1.0f)),
-    ACOUSTIC("原声民谣 / 现场", "温暖木吉他与弦乐质感，自然空气感", floatArrayOf(1.0f, 1.5f, 1.0f, 1.5f, 2.0f), floatArrayOf(1.0f, 1.0f, 1.5f, 1.5f, 1.0f, 1.0f, 1.5f, 1.5f, 2.0f, 2.0f)),
-    ROCK("摇滚现场", "强化鼓点冲击与电吉他高频张力", floatArrayOf(2.5f, 1.0f, -0.5f, 2.0f, 2.5f), floatArrayOf(3.0f, 2.5f, 1.5f, 0.5f, -0.5f, 0.0f, 1.5f, 2.5f, 2.5f, 2.0f)),
-    CLASSICAL("古典厅堂", "宽广声场与细腻高频延伸", floatArrayOf(1.5f, 0.5f, 0.0f, 1.0f, 2.5f), floatArrayOf(2.0f, 1.5f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 1.5f, 2.5f, 2.5f)),
-    NIGHT_SOFT("深夜舒缓", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(1.0f, 1.0f, 0.0f, -1.5f, -2.5f), floatArrayOf(1.5f, 1.0f, 1.0f, 0.5f, 0.0f, -0.5f, -1.0f, -1.5f, -2.5f, -3.0f)),
+    VOCAL("纯净人声", "轻收 250Hz 淤积，提升中频人声质感与通透度", floatArrayOf(0.0f, -0.5f, 2.2f, 1.8f, 0.8f), floatArrayOf(0.0f, 0.0f, -0.4f, -0.8f, 1.5f, 2.2f, 2.2f, 1.4f, 0.4f, 0.8f)),
+    BASS("澎湃低音", "下潜饱满有弹性，250Hz 收紧不轰头不遮盖人声", floatArrayOf(3.8f, 1.5f, 0.2f, 0.8f, 1.0f), floatArrayOf(4.5f, 4.0f, 2.2f, -0.6f, 0.0f, 0.4f, 0.8f, 0.8f, 0.8f, 1.2f)),
+    ACOUSTIC("原声民谣 / 现场", "温暖木吉他与弦乐质感，自然空气感", floatArrayOf(1.0f, 1.2f, 1.0f, 1.5f, 2.0f), floatArrayOf(1.2f, 1.2f, 1.0f, 0.4f, 1.0f, 1.0f, 1.5f, 1.5f, 1.8f, 2.0f)),
+    ROCK("摇滚现场", "强化鼓点冲击与电吉他高频张力", floatArrayOf(2.5f, 1.0f, -0.5f, 2.0f, 2.5f), floatArrayOf(3.0f, 2.5f, 1.5f, -0.4f, -0.4f, 0.4f, 1.5f, 2.5f, 2.0f, 2.0f)),
+    CLASSICAL("古典厅堂", "宽广声场与细腻高频延伸", floatArrayOf(1.5f, 0.5f, 0.0f, 1.0f, 2.5f), floatArrayOf(2.0f, 1.5f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 1.5f, 2.2f, 2.5f)),
+    NIGHT_SOFT("深夜舒缓", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(1.0f, 1.0f, 0.0f, -1.5f, -2.5f), floatArrayOf(1.5f, 1.2f, 0.8f, 0.2f, 0.0f, -0.5f, -1.0f, -1.5f, -2.5f, -3.0f)),
     CUSTOM("自定义 10 段", "31Hz – 16kHz 十段专业均衡精细调节", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
 }
 
@@ -123,7 +126,7 @@ internal object PlaybackExtrasHost {
     private val _skipSilence = MutableStateFlow(false)
     val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
 
-    private val _audioPathInfo = MutableStateFlow("64-bit DSP · TPDF 无损处理")
+    private val _audioPathInfo = MutableStateFlow("64-bit 双精度母带直驱")
     val audioPathInfo: StateFlow<String> = _audioPathInfo.asStateFlow()
 
     fun clampCrossfadeSeconds(seconds: Int): Int = seconds.coerceIn(0, 5)
@@ -248,7 +251,7 @@ internal object PlaybackExtrasHost {
         service?.applySkipSilence(enabled)
     }
 
-    private val _autoEqAutoMatch = MutableStateFlow(true)
+    private val _autoEqAutoMatch = MutableStateFlow(false)
     val autoEqAutoMatch: StateFlow<Boolean> = _autoEqAutoMatch.asStateFlow()
 
     private val _autoEqProfileId = MutableStateFlow<String?>(null)
@@ -328,7 +331,7 @@ internal object PlaybackExtrasHost {
         monoDownmix: Boolean = false,
         lrBalance: Float = 0f,
         skipSilence: Boolean = false,
-        autoEqAutoMatch: Boolean = true,
+        autoEqAutoMatch: Boolean = false,
         autoEqProfileId: String? = null,
         bitPerfectHiRes: Boolean = false,
         autoplaySimilar: Boolean = true,
@@ -357,12 +360,15 @@ internal object PlaybackExtrasHost {
 
 @Suppress("DEPRECATION")
 internal class AudioEffectsManager(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("audio_effects", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("audio_effects", Context.MODE_PRIVATE)
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var virtualizer: Virtualizer? = null
     private var boundSessionId: Int = 0
+    private var broadcastedSystemSessionId: Int = 0
+    private var trackReplayGainDb: Float = 0f
 
     private fun getSafeFloat(key: String, default: Float): Float {
         val raw = runCatching { prefs.all[key] }.getOrNull() ?: return default
@@ -442,7 +448,8 @@ internal class AudioEffectsManager(context: Context) {
     var skipSilence: Boolean = getSafeBoolean("skip_silence", false)
         private set
 
-    var autoEqAutoMatch: Boolean = getSafeBoolean("autoeq_auto_match", true)
+    // Opt-in by default (v2) so connecting Bluetooth earbuds never silently alters bass without user consent
+    var autoEqAutoMatch: Boolean = getSafeBoolean("autoeq_auto_match_v2", false)
         private set
 
     var manualAutoEqId: String? = prefs.getString("autoeq_profile_id", null)?.takeIf { it.isNotBlank() }
@@ -466,7 +473,7 @@ internal class AudioEffectsManager(context: Context) {
 
     fun setAutoEqAutoMatch(enabled: Boolean) {
         autoEqAutoMatch = enabled
-        prefs.edit().putBoolean("autoeq_auto_match", enabled).apply()
+        prefs.edit().putBoolean("autoeq_auto_match_v2", enabled).apply()
         syncDspProcessor()
     }
 
@@ -486,6 +493,8 @@ internal class AudioEffectsManager(context: Context) {
     fun setBitPerfectHiRes(enabled: Boolean) {
         bitPerfectHiRes = enabled
         prefs.edit().putBoolean("bit_perfect_hires", enabled).apply()
+        syncDspProcessor()
+        syncSystemAudioEffectBroadcast(lastKnownSessionId)
     }
 
     fun setAutoplaySimilar(enabled: Boolean) {
@@ -503,6 +512,17 @@ internal class AudioEffectsManager(context: Context) {
         prefs.edit().putBoolean("loudness_norm", enabled).apply()
         syncDspProcessor()
     }
+
+    fun setTrackReplayGainDb(gainDb: Float) {
+        trackReplayGainDb = gainDb.coerceIn(-12f, 12f)
+        syncDspProcessor()
+    }
+
+    fun effectiveReplayGainDb(): Float = Companion.resolveEffectiveReplayGainDb(
+        trackReplayGainDb = trackReplayGainDb,
+        loudnessNorm = loudnessNorm,
+        bypassDsp = dolbyBypassActive || bitPerfectHiRes,
+    )
 
     fun setSmoothFade(enabled: Boolean) {
         smoothFade = enabled
@@ -570,6 +590,7 @@ internal class AudioEffectsManager(context: Context) {
     }
 
     private fun syncDspProcessor() {
+        val bypassDsp = dolbyBypassActive || bitPerfectHiRes
         val autoEq = activeAutoEqProfile()
         val baseGains = when {
             currentPreset == EqPreset.CUSTOM -> custom10Bands.toFloatArray()
@@ -581,18 +602,64 @@ internal class AudioEffectsManager(context: Context) {
             val b = autoEq?.gains10Db?.getOrElse(i) { 0f } ?: 0f
             (a + b).coerceIn(-12f, 12f)
         }
-        val eqShouldEnable = !dolbyBypassActive && (currentPreset != EqPreset.OFF || autoEq != null)
-        MasterAudioDspProcessor.setDolbyBypass(dolbyBypassActive)
+        val eqShouldEnable = !bypassDsp && (currentPreset != EqPreset.OFF || autoEq != null)
+        MasterAudioDspProcessor.setDolbyBypass(bypassDsp)
+        MasterAudioDspProcessor.setNaturalVoicing(!bypassDsp)
         MasterAudioDspProcessor.setEq10Bands(
             enabled = eqShouldEnable,
             gainsDb = combinedGains,
         )
-        MasterAudioDspProcessor.setLoudnessNormalization(!dolbyBypassActive && loudnessNorm)
-        MasterAudioDspProcessor.setSpatialSoundstage(!dolbyBypassActive && spatialAudio)
-        MasterAudioDspProcessor.setCrossfeedLevel(if (dolbyBypassActive) 0f else crossfeedLevel)
-        MasterAudioDspProcessor.setTubeWarmth(if (dolbyBypassActive) 0f else tubeWarmth)
-        MasterAudioDspProcessor.setMonoDownmix(!dolbyBypassActive && monoDownmix)
-        MasterAudioDspProcessor.setLrBalance(if (dolbyBypassActive) 0f else lrBalance)
+        MasterAudioDspProcessor.setLoudnessNormalization(!bypassDsp && loudnessNorm)
+        MasterAudioDspProcessor.setReplayGainDb(effectiveReplayGainDb())
+        MasterAudioDspProcessor.setSpatialSoundstage(!bypassDsp && spatialAudio)
+        MasterAudioDspProcessor.setCrossfeedLevel(if (bypassDsp) 0f else crossfeedLevel)
+        MasterAudioDspProcessor.setTubeWarmth(if (bypassDsp) 0f else tubeWarmth)
+        MasterAudioDspProcessor.setMonoDownmix(!bypassDsp && monoDownmix)
+        MasterAudioDspProcessor.setLrBalance(if (bypassDsp) 0f else lrBalance)
+    }
+
+    private fun syncSystemAudioEffectBroadcast(sessionId: Int) {
+        val wantOpen = sessionId > 0 && !bitPerfectHiRes
+        if (!wantOpen) {
+            if (broadcastedSystemSessionId > 0) {
+                val closingId = broadcastedSystemSessionId
+                broadcastedSystemSessionId = 0
+                runCatching {
+                    appContext.sendBroadcast(
+                        Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                            putExtra(AudioEffect.EXTRA_AUDIO_SESSION, closingId)
+                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appContext.packageName)
+                            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                        },
+                    )
+                }
+            }
+            return
+        }
+        if (broadcastedSystemSessionId == sessionId) return
+        if (broadcastedSystemSessionId > 0) {
+            val prevId = broadcastedSystemSessionId
+            broadcastedSystemSessionId = 0
+            runCatching {
+                appContext.sendBroadcast(
+                    Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, prevId)
+                        putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appContext.packageName)
+                        putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                    },
+                )
+            }
+        }
+        broadcastedSystemSessionId = sessionId
+        runCatching {
+            appContext.sendBroadcast(
+                Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appContext.packageName)
+                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                },
+            )
+        }
     }
 
     private fun loadPreset(): EqPreset = runCatching {
@@ -606,22 +673,20 @@ internal class AudioEffectsManager(context: Context) {
         if (dolbyBypassActive == bypass) return
         dolbyBypassActive = bypass
         syncDspProcessor()
-        // Keep all legacy AudioFlinger stereo effects released so both Hi-Res Float and Dolby paths stay pristine
         val savedSession = boundSessionId.takeIf { it > 0 } ?: lastKnownSessionId
-        releaseEffects()
+        releaseLegacyJavaEffects()
         lastKnownSessionId = savedSession
     }
 
     fun bindSession(audioSessionId: Int) {
         if (audioSessionId <= 0) return
         lastKnownSessionId = audioSessionId
-        // All DSP (10-band EQ, Loudness Norm, Soundstage, Crossfeed, Warmth, Limiter) runs inside
-        // 64-bit-state MasterAudioDspProcessor on 32-bit Float PCM; never attach legacy 16-bit
-        // AudioFlinger Equalizer/BassBoost/LoudnessEnhancer/Virtualizer which cause resampling & clipping.
-        releaseEffects()
+        // In-app DSP runs in 64-bit MasterAudioDspProcessor (never attach legacy 16-bit Java Equalizer/BassBoost),
+        // while standard ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION lets system Dolby Atmos / SoundAlive / Adapt Sound attach cleanly.
+        releaseLegacyJavaEffects()
         boundSessionId = audioSessionId
-        lastKnownSessionId = audioSessionId
         syncDspProcessor()
+        syncSystemAudioEffectBroadcast(audioSessionId)
     }
 
     fun setPreset(preset: EqPreset) {
@@ -672,7 +737,7 @@ internal class AudioEffectsManager(context: Context) {
         prefs.edit().putFloat("playback_speed", currentSpeed).apply()
     }
 
-    fun releaseEffects() {
+    private fun releaseLegacyJavaEffects() {
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
         runCatching { loudnessEnhancer?.release() }
@@ -681,7 +746,25 @@ internal class AudioEffectsManager(context: Context) {
         bassBoost = null
         loudnessEnhancer = null
         virtualizer = null
+    }
+
+    fun releaseEffects() {
+        releaseLegacyJavaEffects()
+        syncSystemAudioEffectBroadcast(0)
         boundSessionId = 0
+        lastKnownSessionId = 0
+    }
+
+    companion object {
+        /**
+         * Only apply embedded negative ReplayGain / R128 track tags when Loudness Normalization is enabled;
+         * otherwise preserve full 0 dBFS dynamic master loudness matching official NetEase Cloud Music.
+         */
+        internal fun resolveEffectiveReplayGainDb(
+            trackReplayGainDb: Float,
+            loudnessNorm: Boolean,
+            bypassDsp: Boolean,
+        ): Float = if (!bypassDsp && loudnessNorm) trackReplayGainDb.coerceIn(-12f, 12f) else 0f
     }
 }
 

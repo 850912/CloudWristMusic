@@ -43,21 +43,23 @@ internal class MasterAudioDspProcessor(
 
     internal data class DspParams(
         val dolbyBypass: Boolean = false,
+        val naturalVoicing: Boolean = false, // Built-in 64-bit M/S natural warmth, anti-mud vocal clarity & anti-fatigue voicing
         val vocalAttenuation: Float = 0f,
         val eqEnabled: Boolean = false,
         val eqGainsDb: FloatArray = FloatArray(10),
         val loudnessNorm: Boolean = false,
         val spatialSoundstage: Boolean = false,
         val crossfeedLevel: Float = 0f, // 0f..1f (BS2B natural headphone crossfeed)
-        val tubeWarmth: Float = 0f,     // 0f..1f (subtle 2nd-order harmonic warmth)
+        val tubeWarmth: Float = 0f,     // 0f..1f (low-mid biased analog triode harmonic warmth)
         val monoDownmix: Boolean = false,
         val lrBalance: Float = 0f,      // -1f (full left) .. +1f (full right)
-        val replayGainDb: Float = 0f,   // -12f .. +12f static track loudness gain
+        val replayGainDb: Float = 0f,   // -12f .. +12f static track loudness gain (only when loudnessNorm active)
         val generation: Int = 0,
     ) {
         val isNeutral: Boolean
             get() = dolbyBypass || (
-                vocalAttenuation <= 0.005f &&
+                !naturalVoicing &&
+                    vocalAttenuation <= 0.005f &&
                     !eqEnabled &&
                     !loudnessNorm &&
                     !spatialSoundstage &&
@@ -90,6 +92,10 @@ internal class MasterAudioDspProcessor(
         }
 
         fun setDolbyBypass(bypass: Boolean) = updateParams { it.copy(dolbyBypass = bypass) }
+
+        fun setNaturalVoicing(enabled: Boolean) = updateParams {
+            it.copy(naturalVoicing = enabled)
+        }
 
         fun setVocalAttenuation(amount: Float) = updateParams {
             it.copy(vocalAttenuation = amount.coerceIn(0f, 1f))
@@ -135,6 +141,7 @@ internal class MasterAudioDspProcessor(
             }
         }
 
+        fun isNaturalVoicingActive(): Boolean = paramsSnapshot.naturalVoicing && !paramsSnapshot.dolbyBypass
         fun currentVocalAttenuation(): Float = paramsSnapshot.vocalAttenuation
         fun isEq10Active(): Boolean = paramsSnapshot.eqEnabled && !paramsSnapshot.dolbyBypass
         fun currentSnapshot(): DspParams = paramsSnapshot
@@ -153,7 +160,7 @@ internal class MasterAudioDspProcessor(
 
         fun setPeaking(sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 1.414) {
             val clampedFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
-            if (abs(gainDb) < 0.05) {
+            if (abs(gainDb) < 0.04) {
                 b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
                 active = false
                 return
@@ -187,7 +194,7 @@ internal class MasterAudioDspProcessor(
 
         fun setHighShelf(sampleRate: Double, freqHz: Double, gainDb: Double, slope: Double = 0.8) {
             val clampedFreq = freqHz.coerceIn(200.0, sampleRate * 0.45)
-            if (abs(gainDb) < 0.05) {
+            if (abs(gainDb) < 0.04) {
                 b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
                 active = false
                 return
@@ -232,12 +239,34 @@ internal class MasterAudioDspProcessor(
     private var agcGainSmoothCoeff = 0.001f
     private var crossfeedLpCoeff = 0.09f
     private var dcBlockCoeff = 0.9992f
+    private var tubeWarmLpCoeff = 0.18f
 
     // 10-band stereo peaking filters (64-bit state)
     private val eqL = Array(10) { Biquad64() }
     private val eqR = Array(10) { Biquad64() }
     private var targetEqPreamp = 1.0f
     private var smoothEqPreamp = 1.0f
+
+    // Default 64-bit M/S Natural Mastering Voicing (zero synthetic delay/reverb, non-fatiguing long-session comfort)
+    private val voicingSubLp90 = Biquad64()
+    private val voicingHarmLp165 = Biquad64()
+    private val voicingMidWarmBody = Biquad64()
+    private val voicingMidAntiMud = Biquad64()
+    private val voicingMidVocalIntimacy = Biquad64()
+    private val voicingMidEarComfort = Biquad64()
+    private val voicingMidDeHarsh = Biquad64()
+    private val voicingMidSilkAir = Biquad64()
+    private val voicingSideLp115 = Biquad64()
+    private val voicingSideWarmBody = Biquad64()
+    private val voicingSideAirShelf = Biquad64()
+    private var voicingBassAttackCoeff = 0.0012f
+    private var voicingBassReleaseCoeff = 0.00012f
+    private var voicingDynSmoothCoeff = 0.008f
+    private var voicingBassRmsSq = 0.01f
+    private var voicingDynBassGain = 0.16f
+    private var voicingFrameCounter = 0
+    private var voicingHarmDcIn = 0f
+    private var voicingHarmDcOut = 0f
 
     // 360° Binaural Spatializer: side air shelf, mono-bass anchor, and asymmetric studio early-reflection delay lines
     private val sideAirShelf = Biquad64()
@@ -259,14 +288,16 @@ internal class MasterAudioDspProcessor(
     private var xfeedLpL = 0f
     private var xfeedLpR = 0f
 
-    // DC blocker states for analog even-harmonic warmth
+    // Low-mid biased analog triode warmth states + DC blocker
+    private var tubeLowL = 0f
+    private var tubeLowR = 0f
     private var dcPrevInL = 0f
     private var dcPrevOutL = 0f
     private var dcPrevInR = 0f
     private var dcPrevOutR = 0f
 
     // Adaptive RMS loudness normalizer state (updated at control rate every 32 frames)
-    private var rmsEnergySq = 0.0316f // ~ -15 dBFS squared
+    private var rmsEnergySq = 0.050f // ~ -13 dBFS squared
     private var agcGain = 1.0f
     private var agcFrameCounter = 0
 
@@ -305,11 +336,21 @@ internal class MasterAudioDspProcessor(
         agcAttackCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 1.2))).toFloat()
         agcReleaseCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 2.2))).toFloat()
         agcGainSmoothCoeff = (1.0 - exp(-32.0 / (sampleRateHz * 0.45))).toFloat().coerceIn(0.001f, 0.2f)
-        crossfeedLpCoeff = (1.0 - exp(-2.0 * PI * 700.0 / sampleRateHz)).toFloat().coerceIn(0.01f, 0.5f)
+        crossfeedLpCoeff = (1.0 - exp(-2.0 * PI * 680.0 / sampleRateHz)).toFloat().coerceIn(0.01f, 0.5f)
         dcBlockCoeff = exp(-2.0 * PI * 18.0 / sampleRateHz).toFloat().coerceIn(0.99f, 0.9999f)
         roomLpCoeff = (1.0 - exp(-2.0 * PI * 3800.0 / sampleRateHz)).toFloat().coerceIn(0.05f, 0.75f)
+        tubeWarmLpCoeff = (1.0 - exp(-2.0 * PI * 1650.0 / sampleRateHz)).toFloat().coerceIn(0.03f, 0.65f)
 
-        // Asymmetric Haas early reflections (~7.4 ms left, ~11.6 ms right) for out-of-head 360° spatialization
+        // Slow program-adaptive sub-bass envelope constants (20 ms attack / 220 ms release / 80 ms smooth — zero pumping)
+        voicingBassAttackCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 0.020))).toFloat().coerceIn(0.0002f, 0.1f)
+        voicingBassReleaseCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 0.220))).toFloat().coerceIn(0.00002f, 0.02f)
+        voicingDynSmoothCoeff = (1.0 - exp(-16.0 / (sampleRateHz * 0.080))).toFloat().coerceIn(0.002f, 0.25f)
+
+        voicingSubLp90.setLowPass(sampleRateHz, 90.0)
+        voicingHarmLp165.setLowPass(sampleRateHz, 165.0)
+        voicingSideLp115.setLowPass(sampleRateHz, 115.0)
+
+        // Asymmetric Haas early reflections (~7.4 ms left, ~11.6 ms right) for explicit 360° spatialization
         val lenL = (sampleRateHz * 0.0074).roundToInt().coerceIn(32, 4096)
         val lenR = (sampleRateHz * 0.0116).roundToInt().coerceIn(48, 4096)
         if (spatialDelayL.size != lenL) spatialDelayL = FloatArray(lenL) else spatialDelayL.fill(0f)
@@ -331,16 +372,32 @@ internal class MasterAudioDspProcessor(
         appliedGeneration = params.generation
         val gains = params.eqGainsDb
         var maxBoostDb = 0f
+        var posSumDb = 0f
         val eqActive = params.eqEnabled && !params.dolbyBypass
         for (i in 0 until 10) {
             val g = if (eqActive) gains[i] else 0f
             if (g > maxBoostDb) maxBoostDb = g
+            if (g > 0f) posSumDb += g
             eqL[i].setPeaking(sampleRateHz, BAND_FREQS_HZ[i].toDouble(), g.toDouble())
             eqR[i].setPeaking(sampleRateHz, BAND_FREQS_HZ[i].toDouble(), g.toDouble())
         }
-        // Smooth preamp headroom so +6..+12dB EQ boosts never cause digital clipping
-        val preampDb = if (eqActive && maxBoostDb > 1.5f) -(maxBoostDb * 0.55f).coerceAtMost(7.5f) else 0f
+        // Energy-weighted preamp headroom: avoids sucking out vocal loudness on mild musical boosts (+1..+2.5 dB)
+        // while protecting against saturation on heavy (+4..+12 dB) boosts ahead of Stage 7's true-peak limiter.
+        val meanPosDb = posSumDb / 10f
+        val effectiveBoost = maxOf(maxBoostDb - 2.2f, meanPosDb * 0.85f - 0.8f).coerceAtLeast(0f)
+        val preampDb = if (eqActive && effectiveBoost > 0f) -(effectiveBoost * 0.48f).coerceAtMost(5.5f) else 0f
         targetEqPreamp = 10.0.pow(preampDb / 20.0).toFloat()
+
+        // Configure 64-bit M/S Natural Mastering Voicing (warm chest body, 265Hz mud unmasking, 3.45kHz anti-fatigue comfort)
+        val vOn = params.naturalVoicing && !params.dolbyBypass
+        voicingMidWarmBody.setPeaking(sampleRateHz, 135.0, if (vOn) 0.75 else 0.0, q = 0.90)
+        voicingMidAntiMud.setPeaking(sampleRateHz, 265.0, if (vOn) -0.95 else 0.0, q = 1.15)
+        voicingMidVocalIntimacy.setPeaking(sampleRateHz, 1750.0, if (vOn) 0.55 else 0.0, q = 0.85)
+        voicingMidEarComfort.setPeaking(sampleRateHz, 3450.0, if (vOn) -0.38 else 0.0, q = 1.55)
+        voicingMidDeHarsh.setPeaking(sampleRateHz, 7200.0, if (vOn) -0.45 else 0.0, q = 1.80)
+        voicingMidSilkAir.setHighShelf(sampleRateHz, 12200.0, if (vOn) 0.90 else 0.0, slope = 0.65)
+        voicingSideWarmBody.setPeaking(sampleRateHz, 460.0, if (vOn) 0.55 else 0.0, q = 0.80)
+        voicingSideAirShelf.setHighShelf(sampleRateHz, 6400.0, if (vOn) 1.05 else 0.0, slope = 0.70)
     }
 
     override fun onFlush() {
@@ -348,6 +405,22 @@ internal class MasterAudioDspProcessor(
             eqL[i].reset()
             eqR[i].reset()
         }
+        voicingSubLp90.reset()
+        voicingHarmLp165.reset()
+        voicingMidWarmBody.reset()
+        voicingMidAntiMud.reset()
+        voicingMidVocalIntimacy.reset()
+        voicingMidEarComfort.reset()
+        voicingMidDeHarsh.reset()
+        voicingMidSilkAir.reset()
+        voicingSideLp115.reset()
+        voicingSideWarmBody.reset()
+        voicingSideAirShelf.reset()
+        voicingBassRmsSq = 0.01f
+        voicingDynBassGain = 0.16f
+        voicingFrameCounter = 0
+        voicingHarmDcIn = 0f
+        voicingHarmDcOut = 0f
         midLowPass180.reset()
         midLowPass4500.reset()
         sideAirShelf.reset()
@@ -360,11 +433,13 @@ internal class MasterAudioDspProcessor(
         roomLpR = 0f
         xfeedLpL = 0f
         xfeedLpR = 0f
+        tubeLowL = 0f
+        tubeLowR = 0f
         dcPrevInL = 0f
         dcPrevOutL = 0f
         dcPrevInR = 0f
         dcPrevOutR = 0f
-        rmsEnergySq = 0.0316f
+        rmsEnergySq = 0.050f
         agcGain = 1.0f
         agcFrameCounter = 0
         smoothEqPreamp = targetEqPreamp
@@ -421,15 +496,17 @@ internal class MasterAudioDspProcessor(
 
         val vocalTarget = if (params.dolbyBypass) 0f else params.vocalAttenuation
         val eqOn = params.eqEnabled && !params.dolbyBypass
+        val voicingOn = params.naturalVoicing && !params.dolbyBypass
         val normOn = params.loudnessNorm && !params.dolbyBypass
         val spatialOn = params.spatialSoundstage && !params.dolbyBypass && channels == 2 && !params.monoDownmix
         val effectiveCrossfeed = when {
             params.dolbyBypass || channels != 2 || params.monoDownmix -> 0f
             params.crossfeedLevel > 0.005f -> params.crossfeedLevel
-            spatialOn -> 0.28f // Gentle BS2B natural staging when Spatial Soundstage is enabled
+            spatialOn -> 0.12f
+            voicingOn -> 0.09f // Micro (~3%) <680Hz head-shadowed ear-pressure relief without narrowing upper stage
             else -> 0f
         }
-        val tubeDrive = if (params.dolbyBypass) 0f else params.tubeWarmth * 0.14f
+        val tubeDrive = if (params.dolbyBypass) 0f else params.tubeWarmth * 0.36f
         val replayGainLinear = if (abs(params.replayGainDb) > 0.05f) {
             10.0.pow(params.replayGainDb / 20.0).toFloat()
         } else 1.0f
@@ -437,10 +514,11 @@ internal class MasterAudioDspProcessor(
         val balL = if (bal > 0f) (1f - bal).coerceIn(0f, 1f) else 1f
         val balR = if (bal < 0f) (1f + bal).coerceIn(0f, 1f) else 1f
 
-        val targetRms = 0.178f // -15 dBFS target RMS (Apple Sound Check parity)
+        val targetRms = 0.224f // -13.0 dBFS full-bodied streaming loudness target
         val xfeedA = crossfeedLpCoeff
         val dcA = dcBlockCoeff
         val pSmooth = paramSmoothCoeff
+        val tubeLpA = tubeWarmLpCoeff
 
         for (i in 0 until frameCount) {
             var l = readNormalizedSample(inputBuffer, pos)
@@ -494,9 +572,61 @@ internal class MasterAudioDspProcessor(
                 r = rd.toFloat()
             }
 
+            // Stage 2.5: Built-in 64-Bit M/S Natural Mastering Voicing ("自然醇厚 · 清澈耐听")
+            // - Zero synthetic reverb/delay lines (100% transient crispness & vocal phase purity)
+            // - Slow program-adaptive sub-bass (<90 Hz) + <165 Hz pure even-harmonic warmth (0% vocal IMD)
+            // - Broad 265 Hz anti-mud unmasking + 135 Hz chest body + 1.75 kHz vocal intimacy
+            // - 3.45 kHz ear-canal resonance comfort dip & 7.2 kHz sibilance cushion for hours of fatigue-free listening
+            if (voicingOn) {
+                val isStereoStage = channels == 2 && !params.monoDownmix
+                val midIn = if (isStereoStage) (l + r) * 0.5 else l.toDouble()
+                val sub = voicingSubLp90.process(midIn)
+                val subSq = (sub * sub).toFloat()
+                val bCoeff = if (subSq > voicingBassRmsSq) voicingBassAttackCoeff else voicingBassReleaseCoeff
+                voicingBassRmsSq += (subSq - voicingBassRmsSq) * bCoeff
+                if ((voicingFrameCounter and 15) == 0) {
+                    val bassRms = sqrt(voicingBassRmsSq.coerceAtLeast(1e-6f))
+                    val dynFactor = 0.14f / (0.14f + bassRms) // Deep foundation on thin mixes; auto-tucks on heavy 808s
+                    val desiredDyn = 0.08f + 0.19f * dynFactor
+                    voicingDynBassGain += (desiredDyn - voicingDynBassGain) * voicingDynSmoothCoeff
+                }
+                voicingFrameCounter++
+
+                val sClamped = sub.coerceIn(-1.0, 1.0)
+                val evenRaw = (sClamped * sClamped).toFloat()
+                val evenDcFree = evenRaw - voicingHarmDcIn + dcA * voicingHarmDcOut
+                voicingHarmDcIn = evenRaw
+                voicingHarmDcOut = evenDcFree
+                // Pure 2nd-harmonic warmth strictly low-passed at 165 Hz (zero odd-harmonic grit, 0% vocal IMD)
+                val cleanEvenWarmth = voicingHarmLp165.process(evenDcFree.toDouble())
+
+                var shapedMid = midIn + sub * voicingDynBassGain.toDouble() + cleanEvenWarmth * 0.095
+                shapedMid = voicingMidWarmBody.process(shapedMid)
+                shapedMid = voicingMidAntiMud.process(shapedMid)
+                shapedMid = voicingMidVocalIntimacy.process(shapedMid)
+                shapedMid = voicingMidEarComfort.process(shapedMid)
+                shapedMid = voicingMidDeHarsh.process(shapedMid)
+                shapedMid = voicingMidSilkAir.process(shapedMid)
+
+                if (isStereoStage) {
+                    val sideIn = (l - r) * 0.5
+                    val sideLow = voicingSideLp115.process(sideIn)
+                    val sideHigh = sideIn - sideLow
+                    val tightSideLow = sideLow * 0.84
+                    val openSideHigh = voicingSideAirShelf.process(voicingSideWarmBody.process(sideHigh)) * 1.15
+                    val shapedSide = tightSideLow + openSideHigh
+                    l = (shapedMid + shapedSide).toFloat()
+                    r = (shapedMid - shapedSide).toFloat()
+                } else {
+                    val monoOut = shapedMid.toFloat()
+                    l = monoOut
+                    r = monoOut
+                }
+            }
+
             // Stage 3: BS2B Natural Headphone Crossfeed & 360° Binaural Headphone Externalizer
             if (effectiveCrossfeed > 0.005f) {
-                // Low-pass contralateral signal (~700 Hz head-shadow) for natural nearfield imaging
+                // Low-pass contralateral signal (~680 Hz head-shadow) for relaxed, fatigue-free headphone imaging
                 xfeedLpL += (l - xfeedLpL) * xfeedA
                 xfeedLpR += (r - xfeedLpR) * xfeedA
                 val feed = effectiveCrossfeed * 0.34f
@@ -508,43 +638,49 @@ internal class MasterAudioDspProcessor(
             }
             if (spatialOn) {
                 // 360° Binaural Externalizer:
-                // 1) Preserve <150 Hz sub-bass centered for tight punch while widening upper-band Side (+44%) + 5.5 kHz air
+                // 1) Preserve <150 Hz sub-bass centered for tight punch while widening upper-band Side (+46%) + 5.5 kHz air
                 val mid = (l + r) * 0.5f
                 val sideRaw = (l - r) * 0.5f
                 val sideBass = sideBassCut.process(sideRaw.toDouble()).toFloat()
                 val sideUpper = sideRaw - sideBass
-                val sideWide = sideBass * 0.72f + sideAirShelf.process(sideUpper.toDouble()).toFloat() * 1.44f
+                val sideWide = sideBass * 0.72f + sideAirShelf.process(sideUpper.toDouble()).toFloat() * 1.46f
                 val wideL = mid + sideWide
                 val wideR = mid - sideWide
 
-                // 2) Asymmetric studio early reflections (~7.4 ms / ~11.6 ms cross-fed, 3.8 kHz low-passed)
-                //    creates unmistakable out-of-head 360° acoustic stage depth on Wear OS & earbuds.
+                // 2) Side-dominant asymmetric early reflections (~7.4 ms / ~11.6 ms cross-fed, 3.8 kHz low-passed):
+                //    protects center vocals from hollow comb filtering while projecting vivid 360° stage depth!
+                val reflFeedL = mid * 0.30f + sideWide
+                val reflFeedR = mid * 0.30f - sideWide
                 val tapL = spatialDelayL[spatialIdxL]
                 val tapR = spatialDelayR[spatialIdxR]
-                spatialDelayL[spatialIdxL] = wideL
-                spatialDelayR[spatialIdxR] = wideR
+                spatialDelayL[spatialIdxL] = reflFeedL
+                spatialDelayR[spatialIdxR] = reflFeedR
                 if (++spatialIdxL >= spatialDelayL.size) spatialIdxL = 0
                 if (++spatialIdxR >= spatialDelayR.size) spatialIdxR = 0
                 roomLpL += (tapR - roomLpL) * roomLpCoeff
                 roomLpR += (tapL - roomLpR) * roomLpCoeff
 
-                l = wideL * 0.88f + roomLpL * 0.22f
-                r = wideR * 0.88f + roomLpR * 0.22f
+                l = wideL * 0.94f + roomLpL * 0.23f
+                r = wideR * 0.94f + roomLpR * 0.23f
             }
 
-            // Stage 4: Optional Analog / Tube Even-Harmonic Warmth (asymmetric 2nd-order + DC blocker)
+            // Stage 4: Optional Analog / Tube Harmonic Warmth (low-mid biased <1.65 kHz triode saturation + DC blocker)
             if (tubeDrive > 0.0005f) {
-                val warmL = l + tubeDrive * (l * l)
-                val warmR = r + tubeDrive * (r * r)
+                tubeLowL += (l - tubeLowL) * tubeLpA
+                tubeLowR += (r - tubeLowR) * tubeLpA
+                val highL = l - tubeLowL
+                val highR = r - tubeLowR
+                val satL = tanh((tubeLowL * (1f + tubeDrive * 0.85f)).toDouble()).toFloat() + tubeDrive * 0.55f * (tubeLowL * tubeLowL)
+                val satR = tanh((tubeLowR * (1f + tubeDrive * 0.85f)).toDouble()).toFloat() + tubeDrive * 0.55f * (tubeLowR * tubeLowR)
                 // 18 Hz DC blocker removes the DC offset introduced by x^2 even-harmonic enrichment
-                val outL = warmL - dcPrevInL + dcA * dcPrevOutL
-                dcPrevInL = warmL
-                dcPrevOutL = outL
-                val outR = warmR - dcPrevInR + dcA * dcPrevOutR
-                dcPrevInR = warmR
-                dcPrevOutR = outR
-                l = outL
-                r = outR
+                val cleanLowL = satL - dcPrevInL + dcA * dcPrevOutL
+                dcPrevInL = satL
+                dcPrevOutL = cleanLowL
+                val cleanLowR = satR - dcPrevInR + dcA * dcPrevOutR
+                dcPrevInR = satR
+                dcPrevOutR = cleanLowR
+                l = cleanLowL + highL
+                r = cleanLowR + highR
             }
 
             // Stage 5: L/R Channel Balance
@@ -561,7 +697,7 @@ internal class MasterAudioDspProcessor(
                     rmsEnergySq += (instPower - rmsEnergySq) * coeff
                     if ((agcFrameCounter and 31) == 0) {
                         val currentRms = sqrt(rmsEnergySq.coerceAtLeast(1e-6f))
-                        val desiredGain = (targetRms / currentRms).coerceIn(0.50f, 2.51f) // -6dB .. +8dB
+                        val desiredGain = (targetRms / currentRms).coerceIn(0.56f, 2.51f) // -5dB .. +8dB
                         agcGain += (desiredGain - agcGain) * agcGainSmoothCoeff
                     }
                 }
@@ -570,10 +706,10 @@ internal class MasterAudioDspProcessor(
                 r *= agcGain
             }
 
-            // Stage 7: C1-continuous soft-knee true-peak safety limiter at -1.0 dBFS (~0.891)
+            // Stage 7: High-headroom C1-continuous soft-knee true-peak safety limiter (onset -1.3 dBFS -> ceiling -0.15 dBFS)
             val peak = maxOf(abs(l), abs(r))
-            if (peak > 0.891f) {
-                val limited = 0.891f + 0.105f * tanh((peak - 0.891f) / 0.105f)
+            if (peak > 0.861f) {
+                val limited = 0.861f + 0.122f * tanh((peak - 0.861f) / 0.122f)
                 val scale = limited / peak
                 l *= scale
                 r *= scale

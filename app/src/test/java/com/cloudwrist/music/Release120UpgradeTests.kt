@@ -1,13 +1,17 @@
 package com.cloudwrist.music
 
 import com.cloudwrist.music.data.M3uEntry
+import com.cloudwrist.music.data.NetEaseDirectRepository
+import com.cloudwrist.music.data.NetEaseQuality
 import com.cloudwrist.music.data.PlaylistAndLyricExporter
 import com.cloudwrist.music.data.SelfHostedMusicRepository
 import com.cloudwrist.music.data.SelfHostedProtocol
 import com.cloudwrist.music.data.SelfHostedServer
+import com.cloudwrist.music.playback.AudioEffectsManager
 import com.cloudwrist.music.playback.AutoEqDatabase
 import com.cloudwrist.music.util.CrashLogManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -31,6 +35,57 @@ class Release120UpgradeTests {
         assertEquals("huawei_freebuds_pro3", AutoEqDatabase.matchByDeviceName("HUAWEI FreeBuds Pro 3")?.id)
         assertNull(AutoEqDatabase.matchByDeviceName("Generic Bluetooth Speaker"))
         assertNull(AutoEqDatabase.matchByDeviceName(null))
+
+        val buds3Pro = AutoEqDatabase.findById("samsung_buds3_pro")!!
+        assertTrue("Warm-Musical Buds3 Pro 31Hz sub-bass must not be cut", buds3Pro.gains10Db[0] >= 0f)
+        assertTrue("Warm-Musical Buds3 Pro 250Hz mud pocket must be cut", buds3Pro.gains10Db[3] < 0f)
+    }
+
+    @Test
+    fun replayGainOnlyAppliesWhenLoudnessNormalizationIsEnabled() {
+        assertEquals(
+            0f,
+            AudioEffectsManager.resolveEffectiveReplayGainDb(-7.5f, loudnessNorm = false, bypassDsp = false),
+            1e-4f,
+        )
+        assertEquals(
+            -7.5f,
+            AudioEffectsManager.resolveEffectiveReplayGainDb(-7.5f, loudnessNorm = true, bypassDsp = false),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AudioEffectsManager.resolveEffectiveReplayGainDb(-7.5f, loudnessNorm = true, bypassDsp = true),
+            1e-4f,
+        )
+        assertEquals(
+            -12.0f,
+            AudioEffectsManager.resolveEffectiveReplayGainDb(-18.0f, loudnessNorm = true, bypassDsp = false),
+            1e-4f,
+        )
+    }
+
+    @Test
+    fun losslessAudioResolutionPrioritizes24BitMasterWhenSignedInAndSkipsExtraCallsForGuest() {
+        val losslessAttempts = NetEaseDirectRepository.buildAudioResolveAttempts(NetEaseQuality.LOSSLESS, hasAuth = true)
+        assertTrue(losslessAttempts.size >= 3)
+        assertEquals("jymaster", losslessAttempts[0].first)
+        assertEquals("hires", losslessAttempts[1].first)
+        assertEquals("lossless", losslessAttempts[2].first)
+
+        val guestAttempts = NetEaseDirectRepository.buildAudioResolveAttempts(NetEaseQuality.LOSSLESS, hasAuth = false)
+        assertEquals(listOf("lossless", "exhigh", "standard"), guestAttempts.map { it.first })
+
+        val dolbyAttempts = NetEaseDirectRepository.buildAudioResolveAttempts(NetEaseQuality.DOLBY, hasAuth = true)
+        val fallbackLevels = dolbyAttempts.map { it.first }
+        assertTrue(fallbackLevels.indexOf("jymaster") in 1 until fallbackLevels.indexOf("hires"))
+        assertTrue(fallbackLevels.indexOf("hires") < fallbackLevels.indexOf("lossless"))
+
+        assertTrue(NetEaseDirectRepository.isLosslessOrMasterLevel("jymaster"))
+        assertTrue(NetEaseDirectRepository.isLosslessOrMasterLevel("hires"))
+        assertTrue(NetEaseDirectRepository.isLosslessOrMasterLevel("jyeffect"))
+        assertTrue(NetEaseDirectRepository.isLosslessOrMasterLevel("lossless"))
+        assertFalse(NetEaseDirectRepository.isLosslessOrMasterLevel("exhigh"))
     }
 
     @Test

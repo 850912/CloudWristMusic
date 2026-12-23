@@ -1902,6 +1902,42 @@ class NetEaseDirectRepository(context: Context) {
                 u.contains("dolby") || u.contains("eac3")
         }
 
+        internal fun isLosslessOrMasterLevel(level: String): Boolean {
+            val l = level.trim().lowercase()
+            return l == "jymaster" || l == "hires" || l == "jyeffect" || l == "lossless"
+        }
+
+        internal fun buildAudioResolveAttempts(
+            targetQuality: NetEaseQuality,
+            hasAuth: Boolean = true,
+        ): List<Triple<String, String, String>> = buildList {
+            when (targetQuality) {
+                NetEaseQuality.DOLBY -> {
+                    if (hasAuth) {
+                        add(Triple("dolby", "mp4", "c51"))
+                        add(Triple("dolby", "aac", "c51"))
+                        add(Triple("sky", "mp4", "c51"))
+                        add(Triple("jymaster", "flac", ""))
+                        add(Triple("hires", "flac", ""))
+                    }
+                    add(Triple(NetEaseQuality.LOSSLESS.level, "flac", ""))
+                }
+                NetEaseQuality.LOSSLESS -> {
+                    // Prioritize 24-bit Master (jymaster) & 24-bit Hi-Res (hires) before 16-bit FLAC (lossless) when signed in
+                    if (hasAuth) {
+                        add(Triple("jymaster", "flac", ""))
+                        add(Triple("hires", "flac", ""))
+                    }
+                    add(Triple(NetEaseQuality.LOSSLESS.level, "flac", ""))
+                }
+                else -> {
+                    add(Triple(targetQuality.level, "aac", ""))
+                }
+            }
+            if (targetQuality != NetEaseQuality.EXHIGH) add(Triple(NetEaseQuality.EXHIGH.level, "aac", ""))
+            if (targetQuality != NetEaseQuality.STANDARD) add(Triple(NetEaseQuality.STANDARD.level, "aac", ""))
+        }
+
         private const val WATCH_USER_AGENT =
             "NeteaseMusic/2.9.105.1776866597(29105);Dalvik/2.1.0 (Linux; U; Android 13; Z9 Build/OPM1.171019.026)"
         private const val WATCH_MCONFIG =
@@ -2301,19 +2337,10 @@ class NetEaseDirectRepository(context: Context) {
             if (now < expiresAt) return@withContext cachedAudio
             resolvedUrlCache.remove(cacheKey)
         }
-        val attempts = buildList {
-            if (targetQuality == NetEaseQuality.DOLBY) {
-                add(Triple("dolby", "mp4", "c51"))
-                add(Triple("dolby", "aac", "c51"))
-                add(Triple("sky", "mp4", "c51"))
-                add(Triple(NetEaseQuality.LOSSLESS.level, "flac", ""))
-            } else {
-                add(Triple(targetQuality.level, if (targetQuality == NetEaseQuality.LOSSLESS) "flac" else "aac", ""))
-            }
-            if (targetQuality != NetEaseQuality.EXHIGH) add(Triple(NetEaseQuality.EXHIGH.level, "aac", ""))
-            if (targetQuality != NetEaseQuality.STANDARD) add(Triple(NetEaseQuality.STANDARD.level, "aac", ""))
-        }
+        val hasAuth = !musicU().isNullOrBlank()
+        val attempts = buildAudioResolveAttempts(targetQuality, hasAuth = hasAuth)
         var bestFallback: ResolvedTrackAudio? = null
+        var bestTrialFallback: ResolvedTrackAudio? = null
         for ((level, enc, immerse) in attempts) {
             val payload = JSONObject()
                 .put("ids", "[$songId]")
@@ -2323,24 +2350,26 @@ class NetEaseDirectRepository(context: Context) {
                 payload.put("immerseType", immerse)
             }
             val isSpatialAttempt = level == "dolby" || level == "sky"
-            val response = if (isSpatialAttempt) {
+            val isMasterOrHiResAttempt = level == "jymaster" || level == "hires" || level == "jyeffect"
+            val preferMobileEapi = isSpatialAttempt || isMasterOrHiResAttempt || hasAuth
+            val response = if (preferMobileEapi) {
                 postEapi(
                     apiPath = "/api/song/enhance/player/url/v1",
                     payload = payload,
-                    useAuthCookie = true,
+                    useAuthCookie = hasAuth,
                     mobileProfile = true,
-                ) ?: postWeapi("/weapi/song/enhance/player/url/v1", payload)
+                ) ?: postWeapi("/weapi/song/enhance/player/url/v1", payload, useAuthCookie = hasAuth)
             } else {
-                postWeapi("/weapi/song/enhance/player/url/v1", payload)
+                postWeapi("/weapi/song/enhance/player/url/v1", payload, useAuthCookie = hasAuth)
             } ?: continue
             val item = response.json.optJSONArray("data")?.optJSONObject(0) ?: continue
             val rawUrl = item.optString("url").takeUnless { it.isBlank() || it == "null" } ?: continue
-            if (rejectTrial) {
-                val hasTrial = item.optJSONObject("freeTrialInfo") != null
-                val returnedTimeMs = item.optLong("time", 0L)
-                val looksShortTrial = returnedTimeMs in 1L..45_000L && (expectedDurationMs <= 0L || expectedDurationMs > 60_000L)
-                if (hasTrial || looksShortTrial) continue
-            }
+            val hasTrial = item.optJSONObject("freeTrialInfo") != null
+            val returnedTimeMs = item.optLong("time", 0L)
+            val looksShortTrial = returnedTimeMs in 1L..45_000L && (expectedDurationMs <= 0L || expectedDurationMs > 60_000L)
+            val isTrialClip = hasTrial || looksShortTrial
+            if (isTrialClip && rejectTrial) continue
+
             val finalUrl = if (rawUrl.startsWith("http://")) "https://${rawUrl.removePrefix("http://")}" else rawUrl
             val actualLevel = item.optString("level").ifBlank { level }
             val actualEncode = item.optString("encodeType").ifBlank { item.optString("type") }
@@ -2351,9 +2380,24 @@ class NetEaseDirectRepository(context: Context) {
                 encodeType = actualEncode,
                 isDolbyAtmos = dolbyMatched,
             )
+            // Never stop early on a 30s SVIP/VIP trial clip if a lower quality tier offers the full-length track!
+            if (isTrialClip) {
+                if (bestTrialFallback == null) bestTrialFallback = resolved
+                continue
+            }
             // If user specifically requested Dolby but NetEase downgraded this attempt to lossless/exhigh,
             // keep it as fallback and continue trying remaining Dolby/spatial candidates first.
             if (targetQuality == NetEaseQuality.DOLBY && isSpatialAttempt && !dolbyMatched) {
+                if (bestFallback == null) bestFallback = resolved
+                continue
+            }
+            // If logged-in user requested Lossless and jymaster/hires unexpectedly dropped below lossless,
+            // keep it as fallback and try explicit lossless FLAC once before accepting lossy fallback.
+            if (hasAuth &&
+                (targetQuality == NetEaseQuality.LOSSLESS || targetQuality == NetEaseQuality.DOLBY) &&
+                isMasterOrHiResAttempt &&
+                !isLosslessOrMasterLevel(actualLevel)
+            ) {
                 if (bestFallback == null) bestFallback = resolved
                 continue
             }
@@ -2361,7 +2405,7 @@ class NetEaseDirectRepository(context: Context) {
             resolvedUrlCache[cacheKey] = resolved to (now + 10 * 60_000L)
             return@withContext resolved
         }
-        bestFallback?.let { fb ->
+        (bestFallback ?: bestTrialFallback)?.let { fb ->
             pruneResolvedUrlCache(now)
             resolvedUrlCache[cacheKey] = fb to (now + 5 * 60_000L)
             return@withContext fb

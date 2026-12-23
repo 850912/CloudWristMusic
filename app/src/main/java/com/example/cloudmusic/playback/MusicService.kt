@@ -595,17 +595,26 @@ class MusicService : MediaSessionService() {
                 }
                 val isDolbyTrack = detected == AudioQualityBadge.DOLBY_ATMOS
                 audioEffects.setDolbyBypass(isDolbyTrack)
-                MasterAudioDspProcessor.setReplayGainDb(replayGainDb ?: 0f)
+                audioEffects.setTrackReplayGainDb(replayGainDb ?: 0f)
                 NetEasePlaybackHost.updateAudioBadge(detected)
+                val neLevel = player.currentMediaItem?.mediaMetadata?.extras?.getString("netease_level").orEmpty().lowercase()
+                val tierPrefix = when (neLevel) {
+                    "jymaster" -> "超清母带 "
+                    "hires" -> "Hi-Res "
+                    "jyeffect" -> "高清臻音 "
+                    else -> ""
+                }
                 val srStr = if (sampleRate > 0) "%.1f kHz".format(sampleRate / 1000.0) else "48.0 kHz"
                 val chStr = if (channelCount >= 6) "${channelCount}ch 空间音频" else if (channelCount == 1) "单声道" else "立体声"
-                val rgStr = replayGainDb?.let { " · RG %+.1fdB".format(it) }.orEmpty()
-                val spatialStr = if (!isDolbyTrack && audioEffects.spatialAudio) " · 360°" else ""
-                PlaybackExtrasHost.updateAudioPathInfo("$codecLabel · $srStr · $chStr · 64-bit DSP$spatialStr$rgStr")
+                val effRg = audioEffects.effectiveReplayGainDb()
+                val rgStr = if (kotlin.math.abs(effRg) >= 0.05f) " · RG %+.1fdB".format(effRg) else ""
+                val modeStr = if (audioEffects.bitPerfectHiRes) "32-bit Float 直出" else "64-bit 母带直驱"
+                val spatialStr = if (!isDolbyTrack && !audioEffects.bitPerfectHiRes && audioEffects.spatialAudio) " · 360°" else ""
+                PlaybackExtrasHost.updateAudioPathInfo("$tierPrefix$codecLabel · $srStr · $chStr · $modeStr$spatialStr$rgStr")
             }
 
             override fun onMetadata(metadata: androidx.media3.common.Metadata) {
-                extractReplayGainDb(metadata)?.let { MasterAudioDspProcessor.setReplayGainDb(it) }
+                extractReplayGainDb(metadata)?.let { audioEffects.setTrackReplayGainDb(it) }
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -689,6 +698,7 @@ class MusicService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                audioEffects.setTrackReplayGainDb(0f)
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && sleepStopAtTrackEnd) {
                     sleepStopAtTrackEnd = false
                     PlaybackExtrasHost.updateSleepTimer(SleepTimerState())
@@ -1672,6 +1682,7 @@ class MusicService : MediaSessionService() {
         resolveJob = serviceScope.launch {
             netEaseDownloadRepository.reload()
             val localFile = if (bypassLocalFile) null else netEaseDownloadRepository.findDownloadedFile(track.id)
+            var resolvedLevel = ""
             val playbackUri = if (localFile != null) {
                 val extLower = localFile.extension.lowercase()
                 NetEasePlaybackHost.updateAudioBadge(
@@ -1687,6 +1698,7 @@ class MusicService : MediaSessionService() {
                 val resolvedDirect = netEaseRepository.resolveTrackAudio(
                     songId = track.id,
                     preferred = requestedQuality,
+                    expectedDurationMs = track.durationMs,
                     ignoreCellularDowngrade = explicitQuality != null,
                 )
                 val vkeysDolby = if (
@@ -1699,6 +1711,7 @@ class MusicService : MediaSessionService() {
                 } else null
 
                 if (vkeysDolby != null) {
+                    resolvedLevel = "dolby"
                     audioEffects.setDolbyBypass(true)
                     NetEasePlaybackHost.updateAudioBadge(AudioQualityBadge.DOLBY_ATMOS)
                     Uri.parse(vkeysDolby.url)
@@ -1715,10 +1728,11 @@ class MusicService : MediaSessionService() {
                             android.widget.Toast.LENGTH_SHORT,
                         ).show()
                     }
+                    resolvedLevel = resolvedDirect.level
                     NetEasePlaybackHost.updateAudioBadge(
                         when {
                             resolvedDirect.isDolbyAtmos -> AudioQualityBadge.DOLBY_ATMOS
-                            resolvedDirect.level.equals("lossless", true) || resolvedDirect.level.equals("hires", true) -> AudioQualityBadge.LOSSLESS
+                            NetEaseDirectRepository.isLosslessOrMasterLevel(resolvedDirect.level) -> AudioQualityBadge.LOSSLESS
                             resolvedDirect.level.equals("exhigh", true) -> AudioQualityBadge.EXHIGH
                             else -> AudioQualityBadge.STANDARD
                         },
@@ -1730,6 +1744,9 @@ class MusicService : MediaSessionService() {
                 putLong("cloud_id", track.id)
                 putLong("track_duration_ms", track.durationMs.coerceAtLeast(0L))
                 putBoolean("is_offline_download", localFile != null)
+                if (resolvedLevel.isNotBlank()) {
+                    putString("netease_level", resolvedLevel)
+                }
             }
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)

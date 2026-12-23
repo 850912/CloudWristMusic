@@ -266,7 +266,7 @@ internal fun AudioEffectsPage(
             ) {
                 Text("Hi-Res 音频引擎", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(audioPathInfo, fontSize = 11.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("64-bit 双精度滤波 · 32-bit 浮点直出 · 无二次混音失真", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("64-bit 双精度滤波 · 24-bit 超清母带优先 · 自然醇厚耐听直驱", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         item {
@@ -803,7 +803,7 @@ internal fun AudioEffectsPage(
                         Text("AutoEQ 耳机频响校准", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                         Text(
                             activeAutoEq?.let { "当前生效：${it.name}" }
-                                ?: if (autoEqAuto) "连上蓝牙耳机自动匹配 Harman 校准曲线" else "手动选择耳机校准曲线",
+                                ?: if (autoEqAuto) "连上蓝牙耳机自动匹配温润音乐校准曲线" else "默认关闭自动校准以保留饱满低频，可按需开启或手动选择",
                             fontSize = 11.sp,
                             color = if (activeAutoEq != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,

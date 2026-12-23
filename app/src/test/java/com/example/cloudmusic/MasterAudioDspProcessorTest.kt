@@ -15,9 +15,7 @@ class MasterAudioDspProcessorTest {
 
     @Before
     fun resetParams() {
-        MasterAudioDspProcessor.setEq10Bands(false, FloatArray(10))
-        MasterAudioDspProcessor.setVocalAttenuation(0f)
-        MasterAudioDspProcessor.setLoudnessNormalization(false)
+        MasterAudioDspProcessor.resetAllForTests()
     }
 
     private fun processStereoPcm(proc: MasterAudioDspProcessor, frames: Int, gen: (Int) -> Pair<Short, Short>): Pair<ShortArray, ShortArray> {
@@ -104,5 +102,95 @@ class MasterAudioDspProcessorTest {
         assertEquals("", parsed[1].translation)
         assertEquals("一同漫步于水面", parsed[2].translation)
         assertEquals("", parsed[3].translation)
+    }
+
+    @Test
+    fun naturalMasteringVoicingIsWarmClearAndNonFatiguingWithoutEchoTail() {
+        fun measureSteadyRmsFloat(
+            freqHz: Double,
+            amplitude: Double = 0.12,
+            stereoOutOfPhase: Boolean = false,
+            voicing: Boolean,
+        ): Pair<Double, Double> {
+            MasterAudioDspProcessor.resetAllForTests()
+            MasterAudioDspProcessor.setNaturalVoicing(voicing)
+            val proc = MasterAudioDspProcessor(preferFloatOutput = true)
+            proc.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+            proc.flush()
+            val frames = 12_000
+            val input = ByteBuffer.allocateDirect(frames * 8).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val s = (sin(2.0 * Math.PI * freqHz * i / 48_000.0) * amplitude).toFloat()
+                input.putFloat(s)
+                input.putFloat(if (stereoOutOfPhase) -s else s)
+            }
+            input.flip()
+            proc.queueInput(input)
+            val out = proc.getOutput()
+            var midEnergy = 0.0
+            var sideEnergy = 0.0
+            val tailStart = 6000
+            for (i in 0 until frames) {
+                val l = out.float.toDouble()
+                val r = out.float.toDouble()
+                assertTrue("Output sample must be finite", l.isFinite() && r.isFinite())
+                if (i >= tailStart) {
+                    val m = (l + r) * 0.5
+                    val sd = (l - r) * 0.5
+                    midEnergy += m * m
+                    sideEnergy += sd * sd
+                }
+            }
+            val n = (frames - tailStart).toDouble()
+            return kotlin.math.sqrt(midEnergy / n) to kotlin.math.sqrt(sideEnergy / n)
+        }
+
+        // 1) Program-adaptive sub-bass: richer lift on thin bass (0.05) than on already heavy 808s (0.36)
+        val (leanBassFlat, _) = measureSteadyRmsFloat(58.0, amplitude = 0.05, voicing = false)
+        val (leanBassVoiced, _) = measureSteadyRmsFloat(58.0, amplitude = 0.05, voicing = true)
+        val leanBassGain = leanBassVoiced / leanBassFlat
+        val (heavyBassFlat, _) = measureSteadyRmsFloat(58.0, amplitude = 0.36, voicing = false)
+        val (heavyBassVoiced, _) = measureSteadyRmsFloat(58.0, amplitude = 0.36, voicing = true)
+        val heavyBassGain = heavyBassVoiced / heavyBassFlat
+        assertTrue("Lean 58Hz sub-bass should be noticeably enriched (>1.15x), got $leanBassGain", leanBassGain > 1.15)
+        assertTrue("Heavy 58Hz sub-bass must auto-tuck (< lean gain) so it never booms: lean=$leanBassGain heavy=$heavyBassGain", heavyBassGain < leanBassGain)
+
+        // 2) Warm 135Hz chest body + 265Hz anti-mud unmasking + 1.75kHz vocal intimacy + 3.45kHz anti-fatigue comfort cushion
+        val (mudFlat, _) = measureSteadyRmsFloat(265.0, voicing = false)
+        val (mudVoiced, _) = measureSteadyRmsFloat(265.0, voicing = true)
+        val mudGain = mudVoiced / mudFlat
+        assertTrue("265Hz mud pocket must be gently unmasked (<0.95x), got $mudGain", mudGain < 0.95)
+
+        val (intimacyFlat, _) = measureSteadyRmsFloat(1750.0, voicing = false)
+        val (intimacyVoiced, _) = measureSteadyRmsFloat(1750.0, voicing = true)
+        val intimacyGain = intimacyVoiced / intimacyFlat
+        assertTrue("1.75kHz vocal intimacy should be gently supported (>1.03x), got $intimacyGain", intimacyGain > 1.03)
+
+        val (glareFlat, _) = measureSteadyRmsFloat(3450.0, voicing = false)
+        val (glareVoiced, _) = measureSteadyRmsFloat(3450.0, voicing = true)
+        val glareGain = glareVoiced / glareFlat
+        assertTrue("3.45kHz ear-canal fatigue zone must NOT be boosted (<0.99x) for long-session comfort, got $glareGain", glareGain < 0.99)
+
+        // 3) Natural minimum-phase stereo Side openness (>1.10x) with zero synthetic echo tail
+        val (_, sideFlat) = measureSteadyRmsFloat(1200.0, stereoOutOfPhase = true, voicing = false)
+        val (_, sideVoiced) = measureSteadyRmsFloat(1200.0, stereoOutOfPhase = true, voicing = true)
+        val sideGain = sideVoiced / sideFlat
+        assertTrue("Stereo Side stage should open naturally (>1.10x), got $sideGain", sideGain > 1.10)
+
+        // 4) Verify 16-bit PCM output remains strictly bounded on hot full-scale bass + vocal input
+        MasterAudioDspProcessor.resetAllForTests()
+        MasterAudioDspProcessor.setNaturalVoicing(true)
+        val proc16 = MasterAudioDspProcessor(preferFloatOutput = false)
+        val (hotL, hotR) = processStereoPcm(proc16, 4096) { i ->
+            val sub = sin(2.0 * Math.PI * 55.0 * i / 48_000.0) * 20000.0
+            val voc = sin(2.0 * Math.PI * 1750.0 * i / 48_000.0) * 11000.0
+            val s = (sub + voc).toInt().coerceIn(-32767, 32767).toShort()
+            s to s
+        }
+        val peak16 = maxOf(hotL.maxOf { abs(it.toInt()) }, hotR.maxOf { abs(it.toInt()) })
+        assertTrue("True-peak soft-knee limiter must keep 16-bit PCM bounded, got $peak16", peak16 in 10000..32767)
+
+        MasterAudioDspProcessor.resetAllForTests()
+        assertEquals(false, MasterAudioDspProcessor.isNaturalVoicingActive())
     }
 }
