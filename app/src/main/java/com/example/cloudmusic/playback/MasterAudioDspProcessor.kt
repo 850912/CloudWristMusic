@@ -301,6 +301,11 @@ internal class MasterAudioDspProcessor(
     private var agcGain = 1.0f
     private var agcFrameCounter = 0
 
+    // Stereo-linked envelope-following peak limiter (replaces instantaneous tanh waveshaper that distorted DJ bass)
+    private var limiterGain: Float = 1.0f
+    private var limiterAttackCoeff: Float = 0.06f
+    private var limiterReleaseCoeff: Float = 0.00025f
+
     // Fast XorShift32 PRNG for TPDF dithering (zero allocation)
     private var ditherState: Int = 0x6D2B79F5
 
@@ -340,6 +345,8 @@ internal class MasterAudioDspProcessor(
         dcBlockCoeff = exp(-2.0 * PI * 18.0 / sampleRateHz).toFloat().coerceIn(0.99f, 0.9999f)
         roomLpCoeff = (1.0 - exp(-2.0 * PI * 3800.0 / sampleRateHz)).toFloat().coerceIn(0.05f, 0.75f)
         tubeWarmLpCoeff = (1.0 - exp(-2.0 * PI * 1650.0 / sampleRateHz)).toFloat().coerceIn(0.03f, 0.65f)
+        limiterAttackCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 0.0003))).toFloat().coerceIn(0.02f, 0.95f)
+        limiterReleaseCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 0.090))).toFloat().coerceIn(0.00005f, 0.05f)
 
         // Slow program-adaptive sub-bass envelope constants (20 ms attack / 220 ms release / 80 ms smooth — zero pumping)
         voicingBassAttackCoeff = (1.0 - exp(-1.0 / (sampleRateHz * 0.020))).toFloat().coerceIn(0.0002f, 0.1f)
@@ -381,11 +388,9 @@ internal class MasterAudioDspProcessor(
             eqL[i].setPeaking(sampleRateHz, BAND_FREQS_HZ[i].toDouble(), g.toDouble())
             eqR[i].setPeaking(sampleRateHz, BAND_FREQS_HZ[i].toDouble(), g.toDouble())
         }
-        // Energy-weighted preamp headroom: avoids sucking out vocal loudness on mild musical boosts (+1..+2.5 dB)
-        // while protecting against saturation on heavy (+4..+12 dB) boosts ahead of Stage 7's true-peak limiter.
-        val meanPosDb = posSumDb / 10f
-        val effectiveBoost = maxOf(maxBoostDb - 2.2f, meanPosDb * 0.85f - 0.8f).coerceAtLeast(0f)
-        val preampDb = if (eqActive && effectiveBoost > 0f) -(effectiveBoost * 0.48f).coerceAtMost(5.5f) else 0f
+        // Full auto-preamp headroom (-maxBoostDb, matching EqualizerAPO/Wavelet/Pegel):
+        // guarantees boosted bass/DJ tracks never clip or distort ahead of the envelope limiter.
+        val preampDb = if (eqActive && maxBoostDb > 0f) -maxBoostDb.coerceAtMost(12f) else 0f
         targetEqPreamp = 10.0.pow(preampDb / 20.0).toFloat()
 
         // Configure 64-bit M/S Natural Mastering Voicing (warm chest body, 265Hz mud unmasking, 3.45kHz anti-fatigue comfort)
@@ -442,6 +447,7 @@ internal class MasterAudioDspProcessor(
         rmsEnergySq = 0.050f
         agcGain = 1.0f
         agcFrameCounter = 0
+        limiterGain = 1.0f
         smoothEqPreamp = targetEqPreamp
         wasBypassed = true
     }
@@ -706,13 +712,23 @@ internal class MasterAudioDspProcessor(
                 r *= agcGain
             }
 
-            // Stage 7: High-headroom C1-continuous soft-knee true-peak safety limiter (onset -1.3 dBFS -> ceiling -0.15 dBFS)
+            // Stage 7: Transparent stereo-linked envelope-following peak limiter (-0.5 dBFS ceiling)
+            // Uses smooth gain reduction instead of instantaneous waveshaping -> zero fuzz/爆音 on loud DJ bass!
             val peak = maxOf(abs(l), abs(r))
-            if (peak > 0.861f) {
-                val limited = 0.861f + 0.122f * tanh((peak - 0.861f) / 0.122f)
-                val scale = limited / peak
-                l *= scale
-                r *= scale
+            val ceiling = 0.944f // -0.5 dBFS
+            val desiredLimGain = if (peak > ceiling) ceiling / peak else 1.0f
+            val limCoeff = if (desiredLimGain < limiterGain) limiterAttackCoeff else limiterReleaseCoeff
+            limiterGain += (desiredLimGain - limiterGain) * limCoeff
+            if (limiterGain < 0.9999f) {
+                l *= limiterGain
+                r *= limiterGain
+            }
+            // Hard digital full-scale safety guard (only catches 1-sample overshoots)
+            val postPeak = maxOf(abs(l), abs(r))
+            if (postPeak > 0.995f) {
+                val guard = 0.995f / postPeak
+                l *= guard
+                r *= guard
             }
 
             if (channels == 2) {

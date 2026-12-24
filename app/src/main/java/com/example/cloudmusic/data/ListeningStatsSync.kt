@@ -157,6 +157,7 @@ object ListeningStatsSync {
         audioAndOffsetsProvider: () -> String? = { null },
         onAudioAndOffsetsReceived: ((String) -> Unit)? = null,
         onLyricAssetReceived: ((Long, String, String, String, Long, String) -> Unit)? = null,
+        onMetadataBatchReceived: ((JSONArray) -> Int)? = null,
     ): Pair<ServerSocket?, Job?> {
         val server = runCatching {
             ServerSocket().apply {
@@ -208,6 +209,16 @@ object ListeningStatsSync {
                                     downloadRepository?.tracks?.value?.forEach { idsArr.put(it.id) }
                                     val resp = JSONObject().put("ids", idsArr).toString().toByteArray(Charsets.UTF_8)
                                     writeHttpResponse(out, 200, resp)
+                                } else if (path.startsWith("/upload-metadata")) {
+                                    val clampedLen = contentLength.coerceAtMost(12 * 1024 * 1024)
+                                    val bodyBytes = if (clampedLen > 0) readExact(input, clampedLen) else ByteArray(0)
+                                    val importedCount = runCatching {
+                                        val obj = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                                        val items = obj.optJSONArray("items") ?: JSONArray()
+                                        onMetadataBatchReceived?.invoke(items) ?: 0
+                                    }.getOrDefault(0)
+                                    val respBody = JSONObject().put("ok", true).put("imported", importedCount).toString().toByteArray(Charsets.UTF_8)
+                                    writeHttpResponse(out, 200, respBody)
                                 } else if (path.startsWith("/upload-track-assets")) {
                                     val clampedLen = contentLength.coerceAtMost(8 * 1024 * 1024)
                                     val bodyBytes = if (clampedLen > 0) readExact(input, clampedLen) else ByteArray(0)
@@ -420,6 +431,47 @@ object ListeningStatsSync {
                 set
             }
         }.getOrNull()
+    }
+
+    internal suspend fun sendMetadataBatchToHost(
+        hostPort: String,
+        items: List<JSONObject>,
+        socketFactory: javax.net.SocketFactory? = null,
+    ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext true to 0
+        val (host, port) = parseHostPort(hostPort) ?: return@withContext false to 0
+        val payload = JSONObject().put("items", JSONArray(items)).toString().toByteArray(Charsets.UTF_8)
+        runCatching {
+            val sock = socketFactory?.createSocket() ?: Socket()
+            sock.use { s ->
+                s.connect(InetSocketAddress(host, port), 5_000)
+                s.soTimeout = 15_000
+                val out = BufferedOutputStream(s.getOutputStream())
+                val reqHeader = "POST /upload-metadata HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${payload.size}\r\n" +
+                    tokenHeaderLine() +
+                    "Connection: close\r\n\r\n"
+                out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                out.write(payload)
+                out.flush()
+                val input = BufferedInputStream(s.getInputStream())
+                val statusLine = readAsciiLine(input).orEmpty()
+                if (!statusLine.contains(" 200")) return@withContext false to 0
+                var contentLen = 0
+                while (true) {
+                    val line = readAsciiLine(input) ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("content-length:", ignoreCase = true)) {
+                        contentLen = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                    }
+                }
+                val body = if (contentLen > 0) String(readExact(input, contentLen.coerceAtMost(65_536)), Charsets.UTF_8) else ""
+                val imported = runCatching { JSONObject(body).optInt("imported", 0) }.getOrDefault(0)
+                true to imported
+            }
+        }.getOrDefault(false to 0)
     }
 
     internal suspend fun sendTrackAssetsToHost(

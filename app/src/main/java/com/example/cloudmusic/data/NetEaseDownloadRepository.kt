@@ -807,7 +807,7 @@ class NetEaseDownloadRepository(context: Context) {
     }
 
     /**
-     * Multi-threaded HTTP Range downloader (3 parallel range chunks for files >= 1.5 MB when server supports
+     * Default multi-threaded HTTP Range downloader (3 parallel range chunks for files >= 512 KB when server supports
      * `Accept-Ranges: bytes`), with per-chunk retry and automatic single-stream fallback.
      */
     private suspend fun streamToFileMultiThread(
@@ -819,7 +819,7 @@ class NetEaseDownloadRepository(context: Context) {
         val probe = probeRangeSupport(urlString)
         val totalLen = probe?.first ?: -1L
         val supportsRange = probe?.second == true
-        if (!supportsRange || totalLen < 1_500_000L || chunkCount <= 1) {
+        if (!supportsRange || totalLen < 512_000L || chunkCount <= 1) {
             return@coroutineScope streamToFileWithRetry(urlString, target, onProgress)
         }
         val chunks = chunkCount.coerceIn(2, 4)

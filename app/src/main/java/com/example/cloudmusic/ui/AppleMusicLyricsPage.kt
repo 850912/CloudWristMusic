@@ -154,44 +154,65 @@ internal class LyricBlurCache(
  * - Tighter snap threshold and smooth PLL convergence eliminate seek/resume lag.
  * - Strictly monotonic during continuous playback so Media3/Bluetooth buffer jitter never bounces backward.
  */
-private class LyricClockAnchor(initialMs: Long) {
-    private var baseClockMs: Double = initialMs.coerceAtLeast(0L).toDouble()
-    private var baseRealtimeMs: Long = SystemClock.elapsedRealtime()
+internal class LyricClockAnchor(
+    initialMs: Long,
+    private val wallClockNs: () -> Long = { SystemClock.elapsedRealtimeNanos() },
+) {
+    private var clockMs: Double = initialMs.coerceAtLeast(0L).toDouble()
+    private var lastWallNs: Long = wallClockNs()
     private var lastSampledMs: Long = initialMs.coerceAtLeast(0L)
+    private var residualDriftMs: Double = 0.0
 
     fun reset(ms: Long) {
         val safe = ms.coerceAtLeast(0L)
-        baseClockMs = safe.toDouble()
-        baseRealtimeMs = SystemClock.elapsedRealtime()
+        clockMs = safe.toDouble()
+        lastWallNs = wallClockNs()
         lastSampledMs = safe
+        residualDriftMs = 0.0
     }
 
-    fun sync(reportedMs: Long, playing: Boolean) {
+    /**
+     * Smooth PLL phase sync: absorbs routine Media3/Bluetooth position jitter via gentle playback
+     * rate slewing (±7%) instead of jumping [clockMs], preventing word-sweep stutter.
+     * Returns true if a large seek/jump occurred that warrants an immediate UI clock push.
+     */
+    fun sync(reportedMs: Long, playing: Boolean): Boolean {
         val safeReported = reportedMs.coerceAtLeast(0L)
-        val nowRealtime = SystemClock.elapsedRealtime()
-        val predicted = if (playing) baseClockMs + (nowRealtime - baseRealtimeMs) else baseClockMs
-        val drift = safeReported - predicted
-        baseClockMs = when {
-            !playing -> {
-                lastSampledMs = safeReported
-                safeReported.toDouble()
-            }
-            drift > 700.0 || drift < -850.0 -> {
-                lastSampledMs = safeReported
-                safeReported.toDouble()
-            }
-            drift < 0.0 -> predicted + drift * 0.18
-            else -> predicted + drift * 0.45
+        val nowNs = wallClockNs()
+        advanceLocked(playing, nowNs)
+        val drift = safeReported.toDouble() - clockMs
+        if (!playing || drift > 850.0 || drift < -950.0) {
+            clockMs = safeReported.toDouble()
+            lastSampledMs = safeReported
+            residualDriftMs = 0.0
+            return true
         }
-        baseRealtimeMs = nowRealtime
+        // Store residual drift for smooth rate slewing in sample() without snapping clockMs
+        residualDriftMs = drift
+        return false
+    }
+
+    private fun advanceLocked(playing: Boolean, nowNs: Long) {
+        val dtMs = ((nowNs - lastWallNs) / 1_000_000.0).coerceIn(0.0, 250.0)
+        lastWallNs = nowNs
+        if (!playing || dtMs <= 0.0) return
+        // Gentle ±7% slew rate smoothly converges Media3 poll drift over ~350-500ms
+        val rate = (1.0 + residualDriftMs * 0.0022).coerceIn(0.93, 1.07)
+        val step = dtMs * rate
+        clockMs += step
+        val correction = step - dtMs
+        residualDriftMs = if ((residualDriftMs > 0.0 && correction >= residualDriftMs) ||
+            (residualDriftMs < 0.0 && correction <= residualDriftMs)
+        ) {
+            0.0
+        } else {
+            residualDriftMs - correction
+        }
     }
 
     fun sample(playing: Boolean): Long {
-        val raw = if (!playing) {
-            baseClockMs.toLong()
-        } else {
-            (baseClockMs + (SystemClock.elapsedRealtime() - baseRealtimeMs)).toLong()
-        }.coerceAtLeast(0L)
+        advanceLocked(playing, wallClockNs())
+        val raw = clockMs.toLong().coerceAtLeast(0L)
         val result = if (playing) maxOf(raw, lastSampledMs) else raw
         lastSampledMs = result
         return result
@@ -344,7 +365,8 @@ internal fun AppleLyricsPage(
     }
     val customization = LocalUiCustomization.current
     val preferWordSynced = customization.preferWordSyncedLyrics
-    val trackKey = remember(title, artist, result) { "$title|$artist|${result?.hashCode() ?: 0}" }
+    val songKey = remember(title, artist) { "$title|$artist" }
+    val trackKey = songKey
 
     val lines = remember(result, simplifyTraditional, preferWordSynced, title, artist) {
         val raw = result?.let {
@@ -380,29 +402,44 @@ internal fun AppleLyricsPage(
     }
     val clockProvider = remember(drawClockState) { { drawClockState.longValue } }
 
-    LaunchedEffect(trackKey, visible, playing, lyricOffset) {
+    LaunchedEffect(trackKey, lyricOffset) {
+        val effective = LyricTimeline.effectiveLyricPosition(position.value, lyricOffset, playing)
+        anchor.reset(effective)
+        drawClockState.longValue = effective
+        lyricClockState.longValue = effective
+    }
+
+    LaunchedEffect(visible, playing) {
         val effective = LyricTimeline.effectiveLyricPosition(position.value, lyricOffset, playing)
         if (visible) {
-            anchor.reset(effective)
-            drawClockState.longValue = effective
-            lyricClockState.longValue = effective
+            if (!playing) {
+                anchor.reset(effective)
+                drawClockState.longValue = effective
+                lyricClockState.longValue = effective
+            } else if (anchor.sync(effective, true)) {
+                val sampled = anchor.sample(true)
+                drawClockState.longValue = sampled
+                lyricClockState.longValue = sampled
+            }
         }
     }
 
     LaunchedEffect(position, trackKey, lyricOffset, playing) {
         snapshotFlow { position.value }.collect { reported ->
             val effective = LyricTimeline.effectiveLyricPosition(reported, lyricOffset, playing)
-            anchor.sync(effective, playing)
-            val sampled = anchor.sample(playing)
-            drawClockState.longValue = sampled
-            lyricClockState.longValue = sampled
+            val jumped = anchor.sync(effective, playing)
+            if (!playing || jumped) {
+                val sampled = anchor.sample(playing)
+                drawClockState.longValue = sampled
+                lyricClockState.longValue = sampled
+            }
         }
     }
 
     // Single atomic derivedStateOf keyed on (lines, synced, lyricClockState, playing) so there is NEVER
     // a stale delegate capture when `playing` flips false -> true, with monotonic 550ms hysteresis on
     // both primary active index and scrollAnchor so ExoPlayer sync jitter never bounces lines backward.
-    val stableActiveRef = remember(trackKey, lines) { intArrayOf(-1, -1) }
+    val stableActiveRef = remember(trackKey) { intArrayOf(-1, -1) }
     val activePair by remember(lines, synced, lyricClockState, playing) {
         derivedStateOf {
             if (!synced) {
@@ -502,7 +539,8 @@ internal fun AppleLyricsPage(
     }
 
     val isWatchPolling = !LocalIsPhone.current
-    val needsHighRefreshState = rememberUpdatedState(activeHasWords || showIntroDots || showActiveInterlude)
+    val continuousWordSync = hasRealWordTimings && customization.wordHighlight && !reduced
+    val needsHighRefreshState = rememberUpdatedState(continuousWordSync || activeHasWords || showIntroDots || showActiveInterlude)
     KeepScreenOn(enabled = visible && playing && lines.isNotEmpty() && customization.keepLyricsScreenOn && !reduced)
 
     // VSync-locked frame pacing via withFrameNanos eliminates 35fps judder on 60/120Hz displays!
@@ -513,12 +551,12 @@ internal fun AppleLyricsPage(
                     withFrameNanos {
                         val sampled = anchor.sample(true)
                         drawClockState.longValue = sampled
-                        if (abs(sampled - lyricClockState.longValue) >= 40L) {
+                        if (abs(sampled - lyricClockState.longValue) >= 24L) {
                             lyricClockState.longValue = sampled
                         }
                     }
                 } else {
-                    delay(if (reduced) 240 else if (isWatchPolling) 160 else 90)
+                    delay(if (reduced) 240 else if (isWatchPolling) 80 else 60)
                     val sampled = anchor.sample(true)
                     drawClockState.longValue = sampled
                     lyricClockState.longValue = sampled
@@ -656,7 +694,7 @@ internal fun AppleLyricsPage(
                     val softScale = if (customization.animationMode == AnimationMode.SOFT) 0.85f else 1.0f
                     val speedScale = (customization.lyricSpringSpeed / 100f).coerceIn(0.5f, 2.2f)
                     val scrollStiff = (animStyle.scrollStiffness * pace * softScale * speedScale * speedScale).coerceIn(35f, 540f)
-                    val scrollDamp = animStyle.scrollDamping.coerceAtLeast(0.88f)
+                    val scrollDamp = if (isPhone) animStyle.scrollDamping.coerceAtLeast(0.88f) else maxOf(animStyle.scrollDamping, 1.0f)
                     val animation: FiniteAnimationSpec<Float> = if (animationsOff) {
                         snap()
                     } else {
@@ -669,15 +707,17 @@ internal fun AppleLyricsPage(
                     try {
                         state.scroll {
                             var prev = 0f
+                            var carry = 0f
                             androidx.compose.animation.core.animate(
                                 initialValue = 0f,
                                 targetValue = delta,
                                 animationSpec = animation,
                             ) { value, _ ->
-                                val step = value - prev
+                                val step = (value - prev) + carry
                                 prev = value
-                                if (abs(step) > 0.001f) {
+                                if (abs(step) > 0.01f) {
                                     val consumed = scrollBy(step)
+                                    carry = step - consumed
                                     virtualScrollPx.floatValue += consumed
                                 }
                             }
@@ -1889,8 +1929,9 @@ internal fun AppleLyricRow(
         wakeChannel.trySend(Unit)
     }
     // Frame-driven analytical 2nd-order spring integrator chasing live virtualScrollPx (sleeps at 0% CPU when settled)
-    LaunchedEffect(animStyle, reduced, browsing) {
-        if (reduced || browsing || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) return@LaunchedEffect
+    val isPhoneSpring = LocalIsPhone.current
+    LaunchedEffect(animStyle, reduced, browsing, isPhoneSpring) {
+        if (!isPhoneSpring || reduced || browsing || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) return@LaunchedEffect
         while (true) {
             wakeChannel.receive()
             var lastFrameNs = 0L
@@ -2056,7 +2097,7 @@ internal fun AppleLyricRow(
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.Auto
                     val maxLagPx = (animStyle.dragDp.coerceAtLeast(32f) * 3.0f).dp.toPx()
-                    translationY = if (browsing || reduced || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
+                    translationY = if (!isPhoneBlur || browsing || reduced || animStyle == LyricAnimationStyle.MINIMAL_GLIDE) {
                         0f
                     } else {
                         (virtualScrollPx.value - rowVirtualPos.value).coerceIn(-maxLagPx, maxLagPx)

@@ -64,7 +64,7 @@ class MasterAudioDspProcessorTest {
 
     @Test
     fun buds3ProAutoEqAndLoudnessLimiterStayBounded() {
-        MasterAudioDspProcessor.setEq10Bands(true, EqPreset.BUDS3_PRO_BALANCED.bandGains10Db.copyOf())
+        MasterAudioDspProcessor.setEq10Bands(true, EqPreset.DJ_EDM.bandGains10Db.copyOf())
         MasterAudioDspProcessor.setLoudnessNormalization(true)
         val proc = MasterAudioDspProcessor()
         val (outL, outR) = processStereoPcm(proc, 4096) { i ->
@@ -192,5 +192,18 @@ class MasterAudioDspProcessorTest {
 
         MasterAudioDspProcessor.resetAllForTests()
         assertEquals(false, MasterAudioDspProcessor.isNaturalVoicingActive())
+    }
+
+    @Test
+    fun loudDjBassWithHeavyEqNeverClipsOrDistorts() {
+        MasterAudioDspProcessor.resetAllForTests()
+        MasterAudioDspProcessor.setEq10Bands(true, floatArrayOf(6f, 6f, 3f, 0f, 0f, 0f, 0f, 0f, 2f, 2f))
+        val proc = MasterAudioDspProcessor()
+        val (outL, outR) = processStereoPcm(proc, 8192) { i ->
+            val s = (sin(2.0 * Math.PI * 62.0 * i / 48_000.0) * 32000.0).toInt().toShort()
+            s to s
+        }
+        val maxSample = maxOf(outL.maxOf { abs(it.toInt()) }, outR.maxOf { abs(it.toInt()) })
+        assertTrue("Auto-preamp + envelope limiter must keep DJ bass below clipping, got $maxSample", maxSample in 4000..32650)
     }
 }

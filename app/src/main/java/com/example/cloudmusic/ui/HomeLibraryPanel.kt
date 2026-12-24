@@ -822,9 +822,9 @@ internal fun HomeLibraryPanel(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(
-                        start = if (isPhone) 16.dp else 14.dp,
-                        end = if (isPhone) 16.dp else 14.dp,
-                        bottom = if (isPhone) 96.dp else 14.dp,
+                        start = if (isPhone) 16.dp else 20.dp,
+                        end = if (isPhone) 16.dp else 20.dp,
+                        bottom = if (isPhone) 96.dp else 18.dp,
                     )
                     .widthIn(max = 440.dp)
                     .fillMaxWidth(),
@@ -891,89 +891,196 @@ internal fun HomeLibraryPanel(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
-                        .padding(horizontal = if (isPhone) 8.dp else 6.dp, vertical = if (isPhone) 8.dp else 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+                if (isPhone) {
+                    Row(
                         modifier = Modifier
-                            .weight(0.95f)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .clickable {
-                                selectedSongIds = if (selectedSongIds.size == filtered.size) emptySet()
-                                else filtered.mapTo(HashSet()) { it.id }
-                            }
-                            .padding(vertical = if (isPhone) 8.dp else 6.dp),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            if (selectedSongIds.size == filtered.size) "全不选" else "全选",
-                            fontSize = if (isPhone) 12.sp else 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable {
+                                    selectedSongIds = if (selectedSongIds.size == filtered.size) emptySet()
+                                    else filtered.mapTo(HashSet()) { it.id }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (selectedSongIds.size == filtered.size) "全不选" else "全选",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f))
+                                .clickable(enabled = selectedSongIds.isNotEmpty()) {
+                                    showAddToPlaylistPicker = !showAddToPlaylistPicker
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "入歌单",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .clip(CircleShape)
+                                .background(if (selectedSongIds.isNotEmpty()) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.08f))
+                                .clickable(enabled = selectedSongIds.isNotEmpty()) {
+                                    val targets = songs.filter { it.id in selectedSongIds }
+                                    selectionMode = false
+                                    showAddToPlaylistPicker = false
+                                    selectedSongIds = emptySet()
+                                    onDeleteSongs(targets)
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "删除(${selectedSongIds.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable {
+                                    selectionMode = false
+                                    showAddToPlaylistPicker = false
+                                    selectedSongIds = emptySet()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("取消", fontSize = 12.sp, color = Color.White)
+                        }
                     }
-                    Box(
+                } else {
+                    // Watch circular screen: spacious 2x2 grid so buttons never cramp on a single line
+                    Column(
                         modifier = Modifier
-                            .weight(1.1f)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f))
-                            .clickable(enabled = selectedSongIds.isNotEmpty()) {
-                                showAddToPlaylistPicker = !showAddToPlaylistPicker
-                            }
-                            .padding(vertical = if (isPhone) 8.dp else 6.dp),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            "入歌单",
-                            fontSize = if (isPhone) 12.sp else 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .clip(CircleShape)
-                            .background(if (selectedSongIds.isNotEmpty()) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.08f))
-                            .clickable(enabled = selectedSongIds.isNotEmpty()) {
-                                val targets = songs.filter { it.id in selectedSongIds }
-                                selectionMode = false
-                                showAddToPlaylistPicker = false
-                                selectedSongIds = emptySet()
-                                onDeleteSongs(targets)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .clickable {
+                                        selectedSongIds = if (selectedSongIds.size == filtered.size) emptySet()
+                                        else filtered.mapTo(HashSet()) { it.id }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (selectedSongIds.size == filtered.size) "全不选" else "全选",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
                             }
-                            .padding(vertical = if (isPhone) 8.dp else 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "删除(${selectedSongIds.size})",
-                            fontSize = if (isPhone) 12.sp else 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(0.85f)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .clickable {
-                                selectionMode = false
-                                showAddToPlaylistPicker = false
-                                selectedSongIds = emptySet()
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f))
+                                    .clickable(enabled = selectedSongIds.isNotEmpty()) {
+                                        showAddToPlaylistPicker = !showAddToPlaylistPicker
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "加入歌单",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                )
                             }
-                            .padding(vertical = if (isPhone) 8.dp else 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("取消", fontSize = if (isPhone) 12.sp else 10.sp, color = Color.White)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selectedSongIds.isNotEmpty()) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.08f))
+                                    .clickable(enabled = selectedSongIds.isNotEmpty()) {
+                                        val targets = songs.filter { it.id in selectedSongIds }
+                                        selectionMode = false
+                                        showAddToPlaylistPicker = false
+                                        selectedSongIds = emptySet()
+                                        onDeleteSongs(targets)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "删除 (${selectedSongIds.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .clickable {
+                                        selectionMode = false
+                                        showAddToPlaylistPicker = false
+                                        selectedSongIds = emptySet()
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "取消",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
             }

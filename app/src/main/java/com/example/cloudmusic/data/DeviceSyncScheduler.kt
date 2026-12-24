@@ -17,6 +17,7 @@ import com.cloudwrist.music.remote.HandoffPeer
 import com.cloudwrist.music.remote.PlaybackHandoffManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ internal data class DeviceSyncState(
     val syncStats: Boolean = true,
     val syncFavorites: Boolean = true,
     val syncDownloads: Boolean = false,
+    val syncSongInfo: Boolean = true,
     val syncSettings: Boolean = false,
     val syncAudioAndOffsets: Boolean = true,
     val uiPrefsRevision: Int = 0,
@@ -103,6 +105,8 @@ internal object DeviceSyncScheduler {
     private var peerObserverJob: Job? = null
     private var startupSyncTriggered = false
     private var lyricsRepo: LyricsRepository? = null
+    private var songInfoRepo: SongInfoRepository? = null
+    private var localSongsProvider: () -> List<Song> = { emptyList() }
     @Volatile private var activeWifiNetwork: Network? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var passiveWifiCallback: ConnectivityManager.NetworkCallback? = null
@@ -203,6 +207,7 @@ internal object DeviceSyncScheduler {
         val savedSyncStats = prefs.getBoolean("sync_stats", true)
         val savedSyncFavs = prefs.getBoolean("sync_favorites", true)
         val savedSyncDl = prefs.getBoolean("sync_downloads", false)
+        val savedSyncSongInfo = prefs.getBoolean("sync_song_info", true)
         val savedSyncSettings = prefs.getBoolean("sync_settings", false)
         val savedSyncAudioOffsets = prefs.getBoolean("sync_audio_offsets", true)
         val savedIp = prefs.getString("last_peer_ip", "").orEmpty()
@@ -217,6 +222,7 @@ internal object DeviceSyncScheduler {
                 syncStats = savedSyncStats,
                 syncFavorites = savedSyncFavs,
                 syncDownloads = savedSyncDl,
+                syncSongInfo = savedSyncSongInfo,
                 syncSettings = savedSyncSettings,
                 syncAudioAndOffsets = savedSyncAudioOffsets,
                 savedPeerIp = savedIp,
@@ -309,6 +315,12 @@ internal object DeviceSyncScheduler {
         appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ?.edit()?.putBoolean("sync_downloads", enabled)?.apply()
         _state.update { it.copy(syncDownloads = enabled) }
+    }
+
+    fun setSyncSongInfo(enabled: Boolean) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("sync_song_info", enabled)?.apply()
+        _state.update { it.copy(syncSongInfo = enabled) }
     }
 
     fun setSyncSettings(enabled: Boolean) {
@@ -466,6 +478,55 @@ internal object DeviceSyncScheduler {
         }
     }
 
+    fun attachMetadataSync(
+        songInfoRepository: SongInfoRepository,
+        songsProvider: () -> List<Song>,
+    ) {
+        songInfoRepo = songInfoRepository
+        localSongsProvider = songsProvider
+    }
+
+    /**
+     * Pushes Phone-scraped SongInfo + HD cover + cached word-synced lyrics to Watch over LAN.
+     */
+    suspend fun syncMetadataToWatch(
+        songs: List<Song>,
+        songInfoRepository: SongInfoRepository,
+        lyricsRepository: LyricsRepository? = null,
+        manualIp: String? = null,
+        onProgress: ((sent: Int, total: Int) -> Unit)? = null,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        var targetIp = manualIp?.trim().takeIf { !it.isNullOrBlank() }
+            ?: _state.value.discoveredPeerIp
+            ?: _state.value.savedPeerIp.takeIf { it.isNotBlank() }
+        if (targetIp.isNullOrBlank()) {
+            PlaybackHandoffManager.burstDiscoverNow()
+            delay(1_500)
+            targetIp = _state.value.discoveredPeerIp ?: _state.value.savedPeerIp.takeIf { it.isNotBlank() }
+        }
+        val finalIp = targetIp ?: return@withContext false to "未发现手表，请确认同一 Wi-Fi 且手表已打开云腕音乐"
+        val packets = ArrayList<JSONObject>()
+        for (song in songs) {
+            songInfoRepository.exportMetadataPacket(song, lyricsRepository, includeCover = true)?.let { packets.add(it) }
+        }
+        if (packets.isEmpty()) return@withContext false to "暂无已获取的歌曲信息或歌词可同步"
+        var totalImported = 0
+        var sent = 0
+        val sf = activeWifiSocketFactory()
+        // Send in compact batches of 5 tracks so Wear OS memory stays low and progress updates smoothly
+        for (chunk in packets.chunked(5)) {
+            val (ok, imported) = ListeningStatsSync.sendMetadataBatchToHost(finalIp, chunk, sf)
+            if (!ok) {
+                return@withContext (sent > 0) to if (sent > 0) "已同步 $sent 首后连接中断" else "同步失败，请检查局域网连接"
+            }
+            sent += chunk.size
+            totalImported += imported
+            onProgress?.invoke(sent, packets.size)
+        }
+        _state.update { it.copy(statusText = "已向手表同步 $sent 首歌曲信息与歌词") }
+        true to "已同步 $sent 首歌曲信息与歌词到手表"
+    }
+
     suspend fun sendTrackToWatch(
         track: DownloadedNetEaseTrack,
         manualIp: String? = null,
@@ -543,6 +604,22 @@ internal object DeviceSyncScheduler {
                     id = id.takeIf { it > 0L },
                     rawJson = lyricJson,
                 )
+            },
+            onMetadataBatchReceived = { items ->
+                val sInfo = songInfoRepo ?: return@startHost 0
+                val lSongs = localSongsProvider()
+                val lRepo = lyricsRepo
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    var count = 0
+                    for (i in 0 until items.length()) {
+                        val obj = items.optJSONObject(i) ?: continue
+                        if (sInfo.importMetadataPacket(obj, lSongs, lRepo)) count++
+                    }
+                    if (count > 0) {
+                        _state.update { it.copy(statusText = "已从手机同步 $count 首歌曲信息与歌词") }
+                    }
+                    count
+                }
             },
         )
         hostSocket = sock
@@ -634,7 +711,7 @@ internal object DeviceSyncScheduler {
             return false
         }
 
-        if (!cur.syncStats && !cur.syncFavorites && !cur.syncDownloads && !cur.syncSettings && !cur.syncAudioAndOffsets) {
+        if (!cur.syncStats && !cur.syncFavorites && !cur.syncDownloads && !cur.syncSongInfo && !cur.syncSettings && !cur.syncAudioAndOffsets) {
             _state.update { it.copy(statusText = "请至少开启一项同步内容") }
             return false
         }
@@ -667,7 +744,7 @@ internal object DeviceSyncScheduler {
                 val peerIds = ListeningStatsSync.fetchPeerDownloadedIds(targetIp, activeWifiSocketFactory()).orEmpty()
                 val missing = allLocal.filterNot { it.id in peerIds }
                 skippedExisting = allLocal.size - missing.size
-                val toSend = missing.take(20)
+                val toSend = missing
                 for ((idx, tr) in toSend.withIndex()) {
                     _state.update {
                         it.copy(statusText = "增量同步歌曲 (${idx + 1}/${toSend.size})：${tr.title}")
@@ -706,7 +783,37 @@ internal object DeviceSyncScheduler {
             }
         }
 
-        val overallSuccess = res.success && (transferredTracks > 0 || trackErrors == 0)
+        var syncedMetaCount = 0
+        var metaErrors = 0
+        if (res.success && cur.syncSongInfo) {
+            val sInfo = songInfoRepo
+            val allSongs = localSongsProvider()
+            if (sInfo != null && allSongs.isNotEmpty()) {
+                val packets = ArrayList<JSONObject>()
+                for (song in allSongs) {
+                    sInfo.exportMetadataPacket(song, lyricsRepo, includeCover = true)?.let { packets.add(it) }
+                }
+                if (packets.isNotEmpty()) {
+                    var sentMeta = 0
+                    val sf = activeWifiSocketFactory()
+                    for (chunk in packets.chunked(5)) {
+                        _state.update {
+                            it.copy(statusText = "正在同步歌曲信息 (${minOf(sentMeta + chunk.size, packets.size)}/${packets.size})…")
+                        }
+                        val (ok, imported) = ListeningStatsSync.sendMetadataBatchToHost(targetIp, chunk, sf)
+                        if (ok) {
+                            sentMeta += chunk.size
+                            syncedMetaCount += if (imported > 0) imported else chunk.size
+                        } else {
+                            metaErrors++
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        val overallSuccess = res.success && (transferredTracks > 0 || trackErrors == 0) && (syncedMetaCount > 0 || metaErrors == 0)
         if (overallSuccess) {
             val now = System.currentTimeMillis()
             appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
@@ -722,14 +829,24 @@ internal object DeviceSyncScheduler {
                 skippedExisting > 0 -> " · 离线歌曲已是最新（跳过 $skippedExisting 首）"
                 else -> " · 暂无本地已下载歌曲"
             }
-            val baseMsg = if (needJsonSync) res.message else "已下载歌曲同步完成"
+            val metaSuffix = when {
+                !cur.syncSongInfo -> ""
+                syncedMetaCount > 0 && metaErrors == 0 -> " · 已同步 $syncedMetaCount 首歌曲信息/歌词"
+                syncedMetaCount > 0 -> " · 已同步 $syncedMetaCount 首信息（部分中断）"
+                else -> ""
+            }
+            val baseMsg = when {
+                needJsonSync -> res.message
+                cur.syncDownloads -> "已下载歌曲同步完成"
+                else -> "歌曲信息同步完成"
+            }
             _state.update {
                 it.copy(
                     syncing = false,
                     savedPeerIp = targetIp,
                     lastSyncTimeMs = now,
                     retryCount = 0,
-                    statusText = "$baseMsg$dlSuffix",
+                    statusText = "$baseMsg$dlSuffix$metaSuffix",
                 )
             }
             return true
@@ -737,7 +854,11 @@ internal object DeviceSyncScheduler {
             _state.update {
                 it.copy(
                     syncing = false,
-                    statusText = if (!res.success) res.message else "已下载歌曲传输失败（共 $trackErrors 首）",
+                    statusText = when {
+                        !res.success -> res.message
+                        trackErrors > 0 -> "已下载歌曲传输失败（共 $trackErrors 首）"
+                        else -> "歌曲信息同步失败，请检查局域网连接"
+                    },
                 )
             }
             return false

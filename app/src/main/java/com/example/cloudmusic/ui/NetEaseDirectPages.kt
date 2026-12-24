@@ -1554,7 +1554,7 @@ internal fun NetEaseTrackListPage(
                     ) {
                         NetEaseQuickPill(
                             icon = Icons.Rounded.DownloadForOffline,
-                            label = if (batchRunning) batchProgressText.ifBlank { "多线程下载中…" } else "多线程下载全部",
+                            label = if (batchRunning) batchProgressText.ifBlank { "下载中…" } else if (isPhone) "下载全部" else "全部下载",
                             active = batchRunning,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -1589,9 +1589,9 @@ internal fun NetEaseTrackListPage(
                         if (playlistId != null && playlistId > 0L) {
                             NetEaseQuickPill(
                                 icon = if (playlistSubscribed) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                                label = if (playlistSubscribed) "已收藏" else "收藏歌单",
+                                label = if (playlistSubscribed) "已收藏" else if (isPhone) "收藏歌单" else "收藏",
                                 active = playlistSubscribed,
-                                modifier = Modifier.weight(0.85f),
+                                modifier = Modifier.weight(if (isPhone) 0.85f else 0.78f),
                                 onClick = {
                                     haptics.tap()
                                     val next = !playlistSubscribed
@@ -1611,7 +1611,7 @@ internal fun NetEaseTrackListPage(
                     if (failedTasks.isNotEmpty()) {
                         NetEaseQuickPill(
                             icon = Icons.Rounded.Refresh,
-                            label = if (retryRunning) "正在多线程重试…" else "一键重试失败下载 (${failedTasks.size} 首)",
+                            label = if (retryRunning) "重试中…" else if (isPhone) "重试失败下载 (${failedTasks.size} 首)" else "重试失败 (${failedTasks.size})",
                             active = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -2218,7 +2218,7 @@ internal fun NetEaseDownloadsPage(
                     ) {
                         NetEaseQuickPill(
                             icon = Icons.Rounded.Refresh,
-                            label = if (retryingFailed) retryProgressText.ifBlank { "重试中…" } else "一键多线程重试",
+                            label = if (retryingFailed) retryProgressText.ifBlank { "重试中…" } else if (isPhone) "重试失败任务" else "重试失败",
                             active = true,
                             modifier = Modifier.weight(1f),
                             onClick = {

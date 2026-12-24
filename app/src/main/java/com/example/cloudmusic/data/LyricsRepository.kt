@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -700,70 +701,93 @@ class LyricsRepository(context: Context) {
             failedUntil.remove(key)
         }
 
-        // Fast parallel multi-source fetch (finishes in ~0.5-2.5s instead of 15s serial waterfall!)
+        val (effTitle, effArtist) = TitleArtistParser.split(title, artist)
+        val searchTitle = effTitle.ifBlank { title }
+        val searchArtist = effArtist.ifBlank { artist }
+
+        // Fast parallel multi-source race: starts ALL domestic & global word-synced sources immediately
+        // and returns early once a valid word-synced result arrives (instead of blocking on slow mirrors).
         val fetched = coroutineScope {
-            val cloudIdJob = async {
-                cloudSongId?.takeIf { it > 0L } ?: withTimeoutOrNull(5_500L) {
-                    matchCloudSong(title, artist, album, durationMs)
+            val ch = kotlinx.coroutines.channels.Channel<Pair<Int, LyricsResult?>>(capacity = 8)
+            var pending = 0
+            val jobs = ArrayList<kotlinx.coroutines.Job>()
+            fun launchSource(priority: Int, timeoutMs: Long, block: suspend () -> LyricsResult?) {
+                pending++
+                jobs += launch {
+                    val res = withTimeoutOrNull(timeoutMs) { runCatching { block() }.getOrNull() }
+                    ch.send(priority to res)
                 }
             }
-            // Start Apple Music (LyricsPlus TTML) and Kugou KRC/LRC immediately in parallel with NetEase ID resolution!
-            val appleJob = async {
-                withTimeoutOrNull(4_500L) {
-                    appleMusicLyricsPlus(title, artist, album, durationMs)
-                }
-            }
-            val kugouJob = async {
-                withTimeoutOrNull(5_500L) {
-                    kugouLyrics(title, artist, album, durationMs, preferWordSynced)
-                }
-            }
-            val resolvedCloudId = cloudIdJob.await()
 
-            val amllJob = async {
-                if (preferWordSynced && resolvedCloudId != null && resolvedCloudId > 0L) {
-                    withTimeoutOrNull(2_400L) { amllTtmlLyricsParallel(resolvedCloudId) }
+            // Priority 0=Apple, 1=AMLL, 2=QQ(vkeys YRC), 3=NetEase(YRC), 4=Kugou(KRC), 5=vkeys WY
+            launchSource(0, 3_600L) { appleMusicLyricsPlus(searchTitle, searchArtist, album, durationMs) }
+            launchSource(2, 3_800L) { vkeysQqLyrics(searchTitle, searchArtist) }
+            launchSource(4, 3_800L) { kugouLyrics(searchTitle, searchArtist, album, durationMs, preferWordSynced) }
+            launchSource(3, 4_200L) {
+                val cid = cloudSongId?.takeIf { it > 0L } ?: withTimeoutOrNull(2_400L) {
+                    matchCloudSong(searchTitle, searchArtist, album, durationMs)
+                }
+                if (cid != null && cid > 0L) {
+                    if (preferWordSynced) {
+                        val amll = withTimeoutOrNull(1_800L) { amllTtmlLyricsParallel(cid) }
+                        if (amll != null && LyricTimeline.hasWordSyncedContent(amll)) {
+                            ch.send(1 to amll)
+                        }
+                    }
+                    cloudLyrics(cid, preferWordSynced)
                 } else null
             }
-            val cloudJob = async {
-                if (resolvedCloudId != null && resolvedCloudId > 0L) {
-                    withTimeoutOrNull(5_500L) { cloudLyrics(resolvedCloudId, preferWordSynced) }
-                } else null
+
+            val collected = ArrayList<Pair<Int, LyricsResult>>()
+            var bestWordPriority = Int.MAX_VALUE
+            var bestWord: LyricsResult? = null
+            var received = 0
+            var earlyDeadlineMs = Long.MAX_VALUE
+
+            while (received < pending) {
+                val remainingMs = if (bestWord != null) (earlyDeadlineMs - System.currentTimeMillis()).coerceAtLeast(1L) else 4_500L
+                val pair = withTimeoutOrNull(remainingMs) { ch.receive() } ?: break
+                received++
+                val (prio, res) = pair
+                if (res != null) {
+                    collected.add(prio to res)
+                    if (preferWordSynced && LyricTimeline.hasWordSyncedContent(res) && prio < bestWordPriority) {
+                        bestWordPriority = prio
+                        bestWord = res
+                        // Give higher-priority fast sources a short 380ms window, then finish!
+                        earlyDeadlineMs = minOf(earlyDeadlineMs, System.currentTimeMillis() + 380L)
+                    }
+                }
             }
-            val vkeysQqJob = async {
-                withTimeoutOrNull(5_500L) { vkeysQqLyrics(title, artist) }
+            // Also drain any already-sent items (e.g. extra AMLL emission) without blocking
+            while (true) {
+                val pair = ch.tryReceive().getOrNull() ?: break
+                val (prio, res) = pair
+                if (res != null) {
+                    collected.add(prio to res)
+                    if (preferWordSynced && LyricTimeline.hasWordSyncedContent(res) && prio < bestWordPriority) {
+                        bestWordPriority = prio
+                        bestWord = res
+                    }
+                }
             }
+            jobs.forEach { it.cancel() }
+            ch.close()
 
-            val appleRes = appleJob.await()
-            val amllRes = amllJob.await()
-            val cloudRes = cloudJob.await()
-            val kugouRes = kugouJob.await()
-            val vkeysQqRes = vkeysQqJob.await()
-
-            val bestWordSynced: LyricsResult? = if (preferWordSynced) {
-                listOfNotNull(appleRes, amllRes, vkeysQqRes, cloudRes, kugouRes)
-                    .firstOrNull { LyricTimeline.hasWordSyncedContent(it) }
-            } else null
-
+            val ordered = collected.sortedBy { it.first }.map { it.second }
             val syncedLocal = localLyrics?.takeIf { localHasTimeline && !bypassLocalForWordUpgrade }
-            val syncedPrimary = listOfNotNull(appleRes, vkeysQqRes, cloudRes, kugouRes).firstOrNull { LyricTimeline.hasSyncedTimeline(it) }
+            val syncedPrimary = ordered.firstOrNull { LyricTimeline.hasSyncedTimeline(it) }
             var winner: LyricsResult? = when {
-                bestWordSynced != null -> {
-                    if (bestWordSynced.translatedText.isBlank()) {
-                        val transDonor = listOfNotNull(cloudRes, appleRes, amllRes, kugouRes)
-                            .firstOrNull { it.translatedText.isNotBlank() }
-                            ?: withTimeoutOrNull(2_400L) { qqMusicLyrics(title, artist, album, durationMs) }
-                                ?.takeIf { it.translatedText.isNotBlank() }
-                        if (transDonor != null) mergeLyrics(bestWordSynced, transDonor) else bestWordSynced
-                    } else bestWordSynced
+                bestWord != null -> {
+                    if (bestWord.translatedText.isBlank()) {
+                        val transDonor = ordered.firstOrNull { it.translatedText.isNotBlank() }
+                        if (transDonor != null) mergeLyrics(bestWord, transDonor) else bestWord
+                    } else bestWord
                 }
                 syncedLocal != null -> syncedLocal
                 syncedPrimary != null -> {
                     if (syncedPrimary.translatedText.isBlank()) {
-                        val transDonor = listOfNotNull(cloudRes, appleRes, amllRes, kugouRes)
-                            .firstOrNull { it.translatedText.isNotBlank() }
-                            ?: withTimeoutOrNull(2_400L) { qqMusicLyrics(title, artist, album, durationMs) }
-                                ?.takeIf { it.translatedText.isNotBlank() }
+                        val transDonor = ordered.firstOrNull { it.translatedText.isNotBlank() }
                         if (transDonor != null) mergeLyrics(syncedPrimary, transDonor) else syncedPrimary
                     } else syncedPrimary
                 }
@@ -773,30 +797,29 @@ class LyricsRepository(context: Context) {
             // Supplement missing translations from QQ Music for non-Chinese songs when primary sources lacked tlyric
             if (winner != null && winner.translatedText.isBlank()) {
                 val sample = winner.text.ifBlank { winner.wordSyncedText }
-                val hasForeign = sample.any { ch ->
-                    ch in 'A'..'Z' || ch in 'a'..'z' || ch in '぀'..'ヿ' || ch in '가'..'힯'
+                val hasForeign = sample.any { ch2 ->
+                    ch2 in 'A'..'Z' || ch2 in 'a'..'z' || ch2 in '぀'..'ヿ' || ch2 in '가'..'힯'
                 }
                 if (hasForeign) {
-                    val qqTrans = withTimeoutOrNull(2_600L) { qqMusicLyrics(title, artist, album, durationMs) }
+                    val qqTrans = withTimeoutOrNull(2_400L) { qqMusicLyrics(searchTitle, searchArtist, album, durationMs) }
                     if (qqTrans != null && qqTrans.translatedText.isNotBlank()) {
                         winner = mergeLyrics(winner, qqTrans)
                     }
                 }
             }
 
-            // Fast parallel fallback to QQ Music / GD Studio (JOOX+NetEase) / LrcApi / LRCLIB
-            // ALWAYS runs if primary sources did not yield a valid synced timeline!
+            // Fast parallel fallback to QQ Music / VKeys NetEase / GD Studio / LrcApi / LRCLIB
             if (winner == null || !LyricTimeline.hasSyncedTimeline(winner)) {
-                val qqJob = async { withTimeoutOrNull(5_500L) { qqMusicLyrics(title, artist, album, durationMs) } }
-                val vkeysWyJob = async { withTimeoutOrNull(5_500L) { vkeysNetEaseLyrics(title, artist, resolvedCloudId) } }
-                val gdJob = async { withTimeoutOrNull(5_500L) { gdStudioLyrics(title, artist) } }
-                val lrcApiJob = async { withTimeoutOrNull(5_000L) { lrcApiLyrics(title, artist, album) } }
-                val lrclibJob = async { withTimeoutOrNull(5_000L) { otherLyrics(title, artist, album, durationMs) } }
+                val qqJob = async { withTimeoutOrNull(3_800L) { qqMusicLyrics(searchTitle, searchArtist, album, durationMs) } }
+                val vkeysWyJob = async { withTimeoutOrNull(3_800L) { vkeysNetEaseLyrics(searchTitle, searchArtist, cloudSongId) } }
+                val gdJob = async { withTimeoutOrNull(3_800L) { gdStudioLyrics(searchTitle, searchArtist) } }
+                val lrcApiJob = async { withTimeoutOrNull(3_500L) { lrcApiLyrics(searchTitle, searchArtist, album) } }
+                val lrclibJob = async { withTimeoutOrNull(3_500L) { otherLyrics(searchTitle, searchArtist, album, durationMs) } }
                 val cands = listOfNotNull(qqJob.await(), vkeysWyJob.await(), gdJob.await(), lrcApiJob.await(), lrclibJob.await())
                 winner = cands.firstOrNull { LyricTimeline.hasSyncedTimeline(it) }
                     ?: winner
                     ?: cands.firstOrNull()
-                    ?: appleRes ?: cloudRes ?: kugouRes
+                    ?: ordered.firstOrNull()
             }
             winner
         }
@@ -880,25 +903,40 @@ class LyricsRepository(context: Context) {
             "https://lyricsplus.prjktla.workers.dev",
             "https://lyricsplus-seven.vercel.app",
         )
-        for (base in mirrors) {
-            coroutineContext.ensureActive()
-            val raw = getText("$base$query", connectMs = 2_400, readMs = 3_200) ?: continue
-            val ttml = when {
-                raw.trimStart().startsWith("<") -> raw
-                raw.trimStart().startsWith("{") -> runCatching {
-                    val obj = JSONObject(raw)
-                    obj.optString("ttml").ifBlank { obj.optString("lyrics") }
-                }.getOrNull().orEmpty()
-                else -> ""
-            }
-            if (ttml.isNotBlank() && ttml.contains("<p", ignoreCase = true)) {
-                val parsed = TtmlParser.toLyricsResult(ttml)
-                if (parsed != null) {
-                    return parsed.copy(source = LyricsSource.APPLE_MUSIC)
+        return coroutineScope {
+            val ch = kotlinx.coroutines.channels.Channel<LyricsResult?>(capacity = mirrors.size)
+            val jobs = mirrors.map { base ->
+                launch {
+                    val res = runCatching {
+                        val raw = getText("$base$query", connectMs = 1_800, readMs = 2_400) ?: return@runCatching null
+                        val ttml = when {
+                            raw.trimStart().startsWith("<") -> raw
+                            raw.trimStart().startsWith("{") -> {
+                                val obj = JSONObject(raw)
+                                obj.optString("ttml").ifBlank { obj.optString("lyrics") }
+                            }
+                            else -> ""
+                        }
+                        if (ttml.isNotBlank() && ttml.contains("<p", ignoreCase = true)) {
+                            TtmlParser.toLyricsResult(ttml)?.copy(source = LyricsSource.APPLE_MUSIC)
+                        } else null
+                    }.getOrNull()
+                    ch.send(res)
                 }
             }
+            var winner: LyricsResult? = null
+            repeat(mirrors.size) {
+                val res = ch.receive()
+                if (res != null && winner == null) {
+                    winner = res
+                    jobs.forEach { it.cancel() }
+                    ch.close()
+                    return@coroutineScope winner
+                }
+            }
+            ch.close()
+            winner
         }
-        return null
     }
 
     private suspend fun getText(urlStr: String, connectMs: Int = 3_000, readMs: Int = 4_000): String? {
@@ -1289,6 +1327,15 @@ class LyricsRepository(context: Context) {
         val cArtist = LyricsMatcher.cleanArtist(artist)
         if (cTitle.isBlank()) return null
         val keywords = linkedSetOf<String>().apply {
+            for ((vt, va) in TitleArtistParser.queryVariants(title, artist)) {
+                val ct = LyricsMatcher.cleanTitle(vt)
+                val ca = LyricsMatcher.cleanArtist(va)
+                if (ca.isNotBlank()) {
+                    add("$ca - $ct")
+                    add("$ct $ca")
+                }
+                if (ct.isNotBlank()) add(ct)
+            }
             if (cArtist.isNotBlank()) {
                 add("$cArtist - $cTitle")
                 add("$cTitle $cArtist")
@@ -1380,19 +1427,25 @@ class LyricsRepository(context: Context) {
      */
     private suspend fun amllTtmlLyricsParallel(ncmSongId: Long): LyricsResult? = coroutineScope {
         val fastMirrors = AMLL_TTML_MIRRORS.take(3)
+        val ch = kotlinx.coroutines.channels.Channel<LyricsResult?>(capacity = fastMirrors.size)
         val jobs = fastMirrors.map { template ->
-            async {
-                val raw = getText(template.format(ncmSongId), timeoutMs = 2_000) ?: return@async null
-                TtmlParser.toLyricsResult(raw)
+            launch {
+                val res = runCatching {
+                    val raw = getText(template.format(ncmSongId), timeoutMs = 1_800) ?: return@runCatching null
+                    TtmlParser.toLyricsResult(raw)
+                }.getOrNull()
+                ch.send(res)
             }
         }
-        for (job in jobs) {
-            val res = job.await()
+        repeat(fastMirrors.size) {
+            val res = ch.receive()
             if (res != null) {
                 jobs.forEach { it.cancel() }
+                ch.close()
                 return@coroutineScope res
             }
         }
+        ch.close()
         null
     }
 

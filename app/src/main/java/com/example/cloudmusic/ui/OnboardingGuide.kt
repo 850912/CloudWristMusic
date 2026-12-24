@@ -217,7 +217,7 @@ private data class VersionChangelogEntry(
 )
 
 private val ChangelogFromBeta9 = listOf(
-    VersionChangelogEntry("1.2.0.0", "正式版里程碑更新：内置 13 款主流耳机 AutoEQ 频响校正库与蓝牙自动匹配；三星 Buds3 Pro 佩戴感知精准修复与自动暂停/续播、低电提醒；新增 USB DAC 24-bit 独占直出与 Live 专辑 0ms 无缝衔接、相似歌曲自动续播；升级多线程并发与 HTTP Range 断点续传下载、持久化失败队列一键重试；新增 Wear OS 表盘复杂功能、网易云盘完整分页、NAS/WebDAV 专辑歌单与子目录浏览及离线缓存、本地自建歌单与 .m3u8/.lrc 导出、崩溃诊断日志。"),
+    VersionChangelogEntry("1.2.0.0", "正式版里程碑更新：统一「歌曲信息与歌词获取」入口并支持多线程并发获取、MP3/FLAC 标签与封面/歌词内嵌写入及手机→手表局域网同步；升级仿「音乐标签」4 源（网易云/QQ/酷狗/Apple Music）候选搜索与双端字段自由勾选，支持「歌曲名+歌手」智能拆分与多源逐字歌词真并发竞速；修复手表端歌词首播重复点亮、切行上移与逐字扫光抽动；流体背景升级连续无缝相位；局域网增量同步取消 20 首上限改为默认同步全部缺失曲目；重构音频播放与均衡器：关闭默认强制染色恢复 100% 原声直出，接入 Android 原生 DynamicsProcessing 10 段浮点均衡 + 自动前级防爆音限幅（彻底解决 DJ/重低音破音爆音），移除 BS2B/胆机等玄学选项并精简为标准实用 EQ 预设与系统音效入口，保留 13 款耳机 AutoEQ、USB DAC 24-bit 独占直出、0ms 无缝衔接、Wear OS 表盘复杂功能与本地歌单导出；默认启用多线程分段下载并精简手表端按钮文案，缓存清理改用通俗说明，数据同步新增「同步缺失或不一致的歌曲信息」开关，手表资料库长按操作栏改用 2×2 宽松布局。"),
     VersionChangelogEntry("beta77", "修复网易云红心收藏丢失：收藏时同步写入「我喜欢的音乐」歌单并持久化本地缓存（5 分钟防回滚）；修复累计听歌不增长：切回 clientlog.music.163.com EAPI（os=osx）为主上报通道。"),
     VersionChangelogEntry("beta76", "升级智能查重算法，支持跨命名/去音质标签/时长聚类识别同一首歌；增强歌词页过滤，剔除首行歌名、歌词提供、歌曲家等无关信息。"),
     VersionChangelogEntry("beta75", "修复逐字歌词末字收尾抽亮；手表切歌按钮完整播放动效；教程实景打开音效倍速、耳机控制与歌词海报，并适配表圈自定义设置。"),
@@ -957,10 +957,10 @@ private fun OobeWelcomeAct(
         else -> "云腕音乐"
     }
     val subtitleText = when {
-        mode == OnboardingMode.VERSION_UPDATE && isPhone -> "v$appVersion · 一次看遍核心进化"
-        mode == OnboardingMode.VERSION_UPDATE -> "beta9 → v$appVersion"
-        isPhone -> "掌心与腕间，好音乐随行"
-        else -> "腕间好声音，随时启程"
+        mode == OnboardingMode.VERSION_UPDATE && isPhone -> "v$appVersion · 云起指尖，声落腕间"
+        mode == OnboardingMode.VERSION_UPDATE -> "云起指尖，声落腕间"
+        isPhone -> "云起指尖，声落腕间"
+        else -> "云起指尖，声落腕间"
     }
 
     Box(
@@ -1207,9 +1207,9 @@ private fun OobeShowcaseAct(
 
     val heading = if (mode == OnboardingMode.VERSION_UPDATE) "beta9 以来新进化" else "一切，为聆听而生"
     val subheading = if (mode == OnboardingMode.VERSION_UPDATE) {
-        "从声音、光影到双端默契，焕然一新"
+        "云起指尖，声落腕间 · 从声音、光影到双端默契，焕然一新"
     } else {
-        "轻盈、沉浸，在手机与手表间自然衔接"
+        "云起指尖，声落腕间 · 轻盈沉浸，双端自然相续"
     }
     val primaryBtnLabel = if (mode == OnboardingMode.VERSION_UPDATE) "快速导览" else "动手体验"
 

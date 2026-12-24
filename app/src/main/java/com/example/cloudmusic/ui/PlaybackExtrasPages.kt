@@ -244,8 +244,6 @@ internal fun AudioEffectsPage(
     )
     val custom10Bands by com.cloudwrist.music.playback.PlaybackExtrasHost.customEq10Bands.collectAsStateWithLifecycle()
     val vocalAttenuation by com.cloudwrist.music.playback.PlaybackExtrasHost.vocalAttenuation.collectAsStateWithLifecycle()
-    val crossfeedLevel by com.cloudwrist.music.playback.PlaybackExtrasHost.crossfeedLevel.collectAsStateWithLifecycle()
-    val tubeWarmth by com.cloudwrist.music.playback.PlaybackExtrasHost.tubeWarmth.collectAsStateWithLifecycle()
     val monoDownmix by com.cloudwrist.music.playback.PlaybackExtrasHost.monoDownmix.collectAsStateWithLifecycle()
     val lrBalance by com.cloudwrist.music.playback.PlaybackExtrasHost.lrBalance.collectAsStateWithLifecycle()
     val skipSilence by com.cloudwrist.music.playback.PlaybackExtrasHost.skipSilence.collectAsStateWithLifecycle()
@@ -264,9 +262,9 @@ internal fun AudioEffectsPage(
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text("Hi-Res 音频引擎", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("音频播放引擎", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(audioPathInfo, fontSize = 11.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("64-bit 双精度滤波 · 24-bit 超清母带优先 · 自然醇厚耐听直驱", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("默认原声无染色直出 · 开启 EQ 时自动启用前级防爆音限幅", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         item {
@@ -419,13 +417,28 @@ internal fun AudioEffectsPage(
         }
         if (currentPreset == EqPreset.CUSTOM) {
             item {
-                Text(
-                    "自定义 10 段母带均衡（-8 dB ~ +8 dB）",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "自定义 10 段均衡（-8 ~ +8 dB）",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "一键归零",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { com.cloudwrist.music.playback.PlaybackExtrasHost.resetCustomEq10Bands() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
             itemsIndexed(bandLabels10, key = { idx, _ -> "eq10_band_$idx" }) { idx, bandName ->
                 val gain = custom10Bands.getOrElse(idx) { 0f }
@@ -498,7 +511,7 @@ internal fun AudioEffectsPage(
             item {
                 ToggleRow(
                     title = "跨平台响度均衡",
-                    subtitle = "64-bit RMS 温和动态补偿 + 软拐点防削波限幅",
+                    subtitle = "统一不同歌曲音量差异，自动防止削波爆音",
                     checked = loudnessNorm,
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
@@ -507,82 +520,22 @@ internal fun AudioEffectsPage(
             }
         }
         item {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("BS2B 自然头外声场 (Crossfeed)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                        Text("模拟监听音箱交叉馈送，久听不累、缓解头中效应", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            MenuRow(
+                icon = Icons.Rounded.Tune,
+                title = "系统音效 / 杜比全景声",
+                subtitle = "调用系统自带均衡器（如三星 SoundAlive）",
+                click = {
+                    val intent = android.content.Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                        putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                        putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE, android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC)
                     }
-                    Text(
-                        if (crossfeedLevel <= 0.01f) "关闭" else "${(crossfeedLevel * 100f).toInt()}%",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("关闭" to 0f, "柔和" to 0.35f, "自然" to 0.65f, "浓郁" to 1.0f).forEach { (lbl, v) ->
-                        val active = kotlin.math.abs(crossfeedLevel - v) < 0.08f
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.08f))
-                                .clickable { com.cloudwrist.music.playback.PlaybackExtrasHost.setCrossfeedLevel(v) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(lbl, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White)
-                        }
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        Toast.makeText(context, "当前设备未提供系统音效面板", Toast.LENGTH_SHORT).show()
                     }
-                }
-            }
-        }
-        item {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("模拟胆机暖声 (偶次谐波)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                        Text("柔化数码冷硬感，增添人声与原声乐器温润厚度", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text(
-                        if (tubeWarmth <= 0.01f) "关闭" else "${(tubeWarmth * 100f).toInt()}%",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("关闭" to 0f, "轻暖" to 0.35f, "温润" to 0.70f, "醇厚" to 1.0f).forEach { (lbl, v) ->
-                        val active = kotlin.math.abs(tubeWarmth - v) < 0.08f
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.08f))
-                                .clickable { com.cloudwrist.music.playback.PlaybackExtrasHost.setTubeWarmth(v) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(lbl, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White)
-                        }
-                    }
-                }
-            }
+                },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
         }
         item {
             ToggleRow(

@@ -366,8 +366,8 @@ internal fun SettingsRootPage(
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     MenuRow(
                         icon = Icons.Rounded.CloudDownload,
-                        title = "歌曲资料",
-                        subtitle = "离线信息与封面匹配",
+                        title = "歌曲信息与歌词获取",
+                        subtitle = "多源刮削 · 多线程批量 · 局域网同步到手表",
                         click = openSongInfo,
                     )
                     MenuRow(
@@ -535,85 +535,66 @@ internal fun SettingsSectionPage(
                             block()
                             cacheUsage = MediaCacheManager.computeUsage(ctx)
                             cacheBusy = false
-                            android.widget.Toast.makeText(ctx, "已清理${label}缓存", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(ctx, "已清理${label}", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
-                if (isPhone) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SurfaceButton(
-                                modifier = Modifier.weight(1f),
-                                click = { clearOne("音频") { MediaCacheManager.clearAudioCache(ctx) } },
-                                transformation = SurfaceTransformation(spec),
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("清音频", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text(MediaCacheManager.formatSize(cacheUsage.audioBytes), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                            }
-                            SurfaceButton(
-                                modifier = Modifier.weight(1f),
-                                click = { clearOne("封面") { MediaCacheManager.clearArtworkCache(ctx) } },
-                                transformation = SurfaceTransformation(spec),
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("清封面", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text(MediaCacheManager.formatSize(cacheUsage.artworkBytes), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                            }
-                            SurfaceButton(
-                                modifier = Modifier.weight(1f),
-                                click = { clearOne("歌词") { MediaCacheManager.clearLyricsCache(ctx) } },
-                                transformation = SurfaceTransformation(spec),
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("清歌词", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text(MediaCacheManager.formatSize(cacheUsage.lyricsBytes), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    item {
-                        MenuRow(
-                            icon = Icons.Rounded.GraphicEq,
-                            title = "清理音频缓存",
-                            subtitle = MediaCacheManager.formatSize(cacheUsage.audioBytes),
-                            click = { clearOne("音频") { MediaCacheManager.clearAudioCache(ctx) } },
-                            modifier = Modifier.transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        )
-                    }
-                    item {
-                        MenuRow(
-                            icon = Icons.Rounded.Image,
-                            title = "清理封面缓存",
-                            subtitle = MediaCacheManager.formatSize(cacheUsage.artworkBytes),
-                            click = { clearOne("封面") { MediaCacheManager.clearArtworkCache(ctx) } },
-                            modifier = Modifier.transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        )
-                    }
-                    item {
-                        MenuRow(
-                            icon = Icons.Rounded.Lyrics,
-                            title = "清理歌词缓存",
-                            subtitle = MediaCacheManager.formatSize(cacheUsage.lyricsBytes),
-                            click = { clearOne("歌词") { MediaCacheManager.clearLyricsCache(ctx) } },
-                            modifier = Modifier.transformedHeight(this, spec),
-                            transformation = SurfaceTransformation(spec),
-                        )
-                    }
+                item {
+                    Text(
+                        if (isPhone) "以下仅清理在线听歌产生的临时缓存，不会删除已下载的歌曲和内嵌标签"
+                        else "仅清临时缓存，不删已下载歌曲",
+                        fontSize = 11.sp,
+                        color = Secondary,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
-                                item {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = if (isPhone) "清理在线试听缓冲" else "清理试听缓冲",
+                        subtitle = if (isPhone) {
+                            "在线播放时的临时音频缓冲，不删已下载歌曲 · ${MediaCacheManager.formatSize(cacheUsage.audioBytes)}"
+                        } else {
+                            "临时播歌缓冲 · ${MediaCacheManager.formatSize(cacheUsage.audioBytes)}"
+                        },
+                        click = { clearOne("在线试听缓冲") { MediaCacheManager.clearAudioCache(ctx) } },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.Image,
+                        title = if (isPhone) "清理临时封面缓存" else "清理封面缓存",
+                        subtitle = if (isPhone) {
+                            "在线浏览与听歌加载的临时图片，不删本地内嵌封面 · ${MediaCacheManager.formatSize(cacheUsage.artworkBytes)}"
+                        } else {
+                            "临时封面图片 · ${MediaCacheManager.formatSize(cacheUsage.artworkBytes)}"
+                        },
+                        click = { clearOne("临时封面缓存") { MediaCacheManager.clearArtworkCache(ctx) } },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.Lyrics,
+                        title = if (isPhone) "清理临时歌词缓存" else "清理歌词缓存",
+                        subtitle = if (isPhone) {
+                            "在线拉取的临时歌词文件，不影响已内嵌到音频的歌词 · ${MediaCacheManager.formatSize(cacheUsage.lyricsBytes)}"
+                        } else {
+                            "临时在线歌词 · ${MediaCacheManager.formatSize(cacheUsage.lyricsBytes)}"
+                        },
+                        click = { clearOne("临时歌词缓存") { MediaCacheManager.clearLyricsCache(ctx) } },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+                item {
                     MenuRow(
                         icon = Icons.Rounded.CleaningServices,
-                        title = if (cacheBusy) "正在清理缓存…" else "一键清理全部缓存",
-                        subtitle = "音频 ${MediaCacheManager.formatSize(cacheUsage.audioBytes)} · 封面 ${MediaCacheManager.formatSize(cacheUsage.artworkBytes)} · 歌词 ${MediaCacheManager.formatSize(cacheUsage.lyricsBytes)}",
+                        title = if (cacheBusy) "正在清理缓存…" else "一键清理全部临时缓存",
+                        subtitle = "试听缓冲 ${MediaCacheManager.formatSize(cacheUsage.audioBytes)} · 封面 ${MediaCacheManager.formatSize(cacheUsage.artworkBytes)} · 歌词 ${MediaCacheManager.formatSize(cacheUsage.lyricsBytes)}",
                         click = {
                             if (cacheBusy) return@MenuRow
                             cacheBusy = true
@@ -659,9 +640,9 @@ internal fun SettingsSectionPage(
                 if (onForceRefreshCovers != null) {
                     item {
                         MenuRow(
-                            Icons.Rounded.HighQuality,
-                            "强行刷新高清封面",
-                            "清除低分辨率缓存并批量替换为 1024px 高清封面",
+                            Icons.Rounded.CloudDownload,
+                            "歌曲信息与歌词获取",
+                            "已统一至此处：多线程多源刮削封面、信息与逐字歌词并支持同步到手表",
                             onForceRefreshCovers,
                             modifier = Modifier.transformedHeight(this, spec),
                             transformation = SurfaceTransformation(spec),
@@ -1240,12 +1221,23 @@ internal fun SettingsSectionPage(
                 item {
                     ToggleRow(
                         title = "同步已下载的歌曲",
-                        subtitle = if (isPhone) "局域网增量比对，仅传输缺失曲目并随曲打包封面与缓存歌词（单次最多20首）" else "局域网增量同步缺失曲目（≤20首/次）",
+                        subtitle = if (isPhone) "局域网增量比对，默认同步全部缺失曲目并随曲打包封面与缓存歌词" else "局域网增量同步全部缺失曲目",
                         checked = syncState.syncDownloads,
                         modifier = Modifier.transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),
                     ) {
                         DeviceSyncScheduler.setSyncDownloads(!syncState.syncDownloads)
+                    }
+                }
+                item {
+                    ToggleRow(
+                        title = if (isPhone) "同步不一致或缺失的歌曲信息" else "同步歌曲信息与歌词",
+                        subtitle = if (isPhone) "同步两端缺失或不一致的歌曲标题、歌手、专辑、封面与逐字歌词" else "同步缺失/不一致的封面与歌词",
+                        checked = syncState.syncSongInfo,
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) {
+                        DeviceSyncScheduler.setSyncSongInfo(!syncState.syncSongInfo)
                     }
                 }
                 item {

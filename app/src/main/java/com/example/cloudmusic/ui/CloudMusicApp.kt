@@ -443,6 +443,7 @@ fun CloudMusicApp(
             }
         }
     }
+    LaunchedEffect(songInfo, songs) { DeviceSyncScheduler.attachMetadataSync(songInfo) { songs } }
     val scanner = remember(songInfo, scope, lyricsRepository) { SongInfoScanner(songInfo, scope, lyricsRepository) }
     var automaticInfo by remember { mutableStateOf(preferences.getBoolean("automatic_song_info", false)) }
     var skipExistingInfo by remember { mutableStateOf(preferences.getBoolean("skip_song_info", true)) }
@@ -840,17 +841,27 @@ fun CloudMusicApp(
                 customization.animationMode != AnimationMode.OFF &&
                 !reduced &&
                 (isPhone || (isCurrentlyPlaying && homePage > 0 && !aodMinimalMode))
-            val sharedAuroraPhase = if (animateAurora) {
-                rememberInfiniteTransition(label = "apple-aurora").animateFloat(
-                    initialValue = 0f,
-                    targetValue = (2.0 * PI).toFloat(),
-                    animationSpec = infiniteRepeatable(
-                        animation = tween((customization.fluidPeriod * 1_200).coerceIn(10_000, 48_000), easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                    label = "aurora-phase",
-                )
-            } else remember { mutableFloatStateOf(0f) }
+            val sharedAuroraPhase = remember { mutableFloatStateOf(0f) }
+            val auroraPeriodSec = (customization.fluidPeriod * 1.2f).coerceIn(10f, 48f)
+            LaunchedEffect(animateAurora, auroraPeriodSec) {
+                if (!animateAurora) return@LaunchedEffect
+                var lastNs = 0L
+                var accPhase = sharedAuroraPhase.floatValue.toDouble()
+                val radPerSec = (2.0 * PI) / auroraPeriodSec.toDouble()
+                // 40*PI is an exact integer multiple of 2*PI for every shader frequency (0.7, 0.85, 0.9, 1.0, 1.1, 1.15, 2.0)
+                val seamlessCycle = 40.0 * PI
+                while (true) {
+                    withFrameNanos { frameNs ->
+                        if (lastNs != 0L) {
+                            val dtSec = ((frameNs - lastNs) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+                            accPhase += dtSec * radPerSec
+                            if (accPhase >= seamlessCycle) accPhase -= seamlessCycle
+                            sharedAuroraPhase.floatValue = accPhase.toFloat()
+                        }
+                        lastNs = frameNs
+                    }
+                }
+            }
 
             val rootColorDuration = if (reduced || !customization.animationsEnabled) 0 else 420
             val rootTone = animateColorAsState(coverTone, tween(rootColorDuration), label = "root-monet-tone")
@@ -1644,7 +1655,7 @@ fun CloudMusicApp(
                                 setRadius = { v -> radius = v.coerceIn(2, 20); preferences.edit().putInt("lyric_blur_radius", radius).apply() },
                                 strength = strength,
                                 setStrength = { v -> strength = v.coerceIn(10, 100); preferences.edit().putInt("lyric_blur_strength", strength).apply() },
-                                onForceRefreshCovers = if (isPhone) forceRefreshPhoneCovers else null,
+                                onForceRefreshCovers = { navController.navigate("song_info") },
                                 localSongs = songs,
                                 lyricsRepository = lyricsRepository,
                                 backdropMode = backdropMode,
@@ -1682,6 +1693,7 @@ fun CloudMusicApp(
                                 permissionGranted = permissionGranted,
                                 requestPermission = requestPermission,
                                 onOpenSongDetail = { key -> navController.navigate("song_info/${Uri.encode(key)}") },
+                                lyricsRepository = lyricsRepository,
                             )
                                                     }
                         }
@@ -1692,7 +1704,7 @@ fun CloudMusicApp(
                         ) { entry ->
                             DestinationScreen(BackdropSurface.LIST) {
                             val key = Uri.decode(entry.arguments?.getString("key").orEmpty())
-                            SingleSongInfoPage(songs, key, songInfo, scanner)
+                            SingleSongInfoPage(songs, key, songInfo, scanner, lyricsRepository = lyricsRepository)
                                                     }
                         }
 

@@ -47,21 +47,17 @@ enum class EqPreset(
     val bassStrength: Short = 0,
     val makeupGainMb: Int = 0,
 ) {
-    OFF("均衡器关闭", "不叠加额外 EQ 频段，保持自然醇厚耐听原声", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
-    NETEASE_IMMERSIVE("云村醇厚人声", "深沉弹性下潜 + 250Hz 净浊去闷 + 贴耳清澈人声", floatArrayOf(1.8f, -0.6f, 1.0f, 0.8f, 1.0f), floatArrayOf(2.0f, 1.8f, 0.6f, -1.0f, 0.4f, 1.0f, 0.8f, -0.3f, -0.5f, 1.2f)),
-    BUDS3_PRO_BALANCED("Buds3 Pro 醇厚均衡", "保留极低频弹性，净除 250Hz 闷浊并收敛 8kHz 齿音", floatArrayOf(0.8f, -0.8f, 1.0f, 0.5f, -0.8f), floatArrayOf(1.0f, 0.6f, -0.6f, -1.2f, 0.5f, 1.0f, 0.5f, -0.6f, -2.0f, 1.0f)),
-    BUDS3_PRO_VOCAL("Buds3 Pro 清澈人声", "下潜扎实不轰头，强化人声密度与中频结像", floatArrayOf(0.5f, -0.6f, 1.8f, 1.2f, -0.5f), floatArrayOf(0.6f, 0.4f, -0.6f, -1.0f, 1.2f, 2.0f, 1.5f, 0.6f, -1.5f, 0.8f)),
-    AIRPODS_PRO_2("AirPods Pro 2 哈曼", "贴合哈曼目标曲线，低频弹性与空气感兼顾", floatArrayOf(1.4f, -0.5f, 0.8f, 1.0f, 1.0f), floatArrayOf(1.6f, 1.0f, -0.4f, -0.8f, 0.5f, 1.0f, 0.8f, 1.2f, -0.4f, 1.4f)),
-    SONY_XM5("索尼 XM5 净澈还原", "保留深沉下潜，消除中低频闷糊并拉开器乐分离度", floatArrayOf(0.4f, -1.2f, 1.4f, 1.8f, 1.2f), floatArrayOf(0.5f, -0.2f, -1.5f, -1.2f, 0.5f, 1.4f, 2.0f, 1.6f, 0.8f, 1.6f)),
-    HARMAN_BALANCED("哈曼均衡", "参考 Harman Target，低频紧实、人声自然、久听不累", floatArrayOf(2.0f, 0.5f, 0.0f, 1.5f, 1.0f), floatArrayOf(2.5f, 2.0f, 0.5f, 0.0f, 0.0f, 0.5f, 1.5f, 1.5f, 1.0f, 1.0f)),
-    POP("流行清亮", "突出节奏层次与人声清晰度，高频顺滑不刺耳", floatArrayOf(1.0f, 0.5f, 1.5f, 2.0f, 1.5f), floatArrayOf(1.0f, 1.5f, 0.5f, 0.5f, 1.0f, 1.5f, 2.0f, 2.0f, 1.5f, 1.0f)),
-    VOCAL("纯净人声", "轻收 250Hz 淤积，提升中频人声质感与通透度", floatArrayOf(0.0f, -0.5f, 2.2f, 1.8f, 0.8f), floatArrayOf(0.0f, 0.0f, -0.4f, -0.8f, 1.5f, 2.2f, 2.2f, 1.4f, 0.4f, 0.8f)),
-    BASS("澎湃低音", "下潜饱满有弹性，250Hz 收紧不轰头不遮盖人声", floatArrayOf(3.8f, 1.5f, 0.2f, 0.8f, 1.0f), floatArrayOf(4.5f, 4.0f, 2.2f, -0.6f, 0.0f, 0.4f, 0.8f, 0.8f, 0.8f, 1.2f)),
-    ACOUSTIC("原声民谣 / 现场", "温暖木吉他与弦乐质感，自然空气感", floatArrayOf(1.0f, 1.2f, 1.0f, 1.5f, 2.0f), floatArrayOf(1.2f, 1.2f, 1.0f, 0.4f, 1.0f, 1.0f, 1.5f, 1.5f, 1.8f, 2.0f)),
-    ROCK("摇滚现场", "强化鼓点冲击与电吉他高频张力", floatArrayOf(2.5f, 1.0f, -0.5f, 2.0f, 2.5f), floatArrayOf(3.0f, 2.5f, 1.5f, -0.4f, -0.4f, 0.4f, 1.5f, 2.5f, 2.0f, 2.0f)),
-    CLASSICAL("古典厅堂", "宽广声场与细腻高频延伸", floatArrayOf(1.5f, 0.5f, 0.0f, 1.0f, 2.5f), floatArrayOf(2.0f, 1.5f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 1.5f, 2.2f, 2.5f)),
-    NIGHT_SOFT("深夜舒缓", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(1.0f, 1.0f, 0.0f, -1.5f, -2.5f), floatArrayOf(1.5f, 1.2f, 0.8f, 0.2f, 0.0f, -0.5f, -1.0f, -1.5f, -2.5f, -3.0f)),
-    CUSTOM("自定义 10 段", "31Hz – 16kHz 十段专业均衡精细调节", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    OFF("原声直出（关闭）", "不做任何音效染色，100% 还原歌曲原声", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    POP("流行", "人声清晰、节奏明快，适合大多数流行歌曲", floatArrayOf(1.0f, 0.5f, 1.5f, 1.8f, 1.2f), floatArrayOf(1.0f, 1.2f, 0.5f, 0.2f, 0.8f, 1.4f, 1.8f, 1.8f, 1.2f, 0.8f)),
+    DJ_EDM("电音 / DJ", "强化低频弹性与节奏冲击，自带防爆音保护", floatArrayOf(3.0f, 1.0f, -0.5f, 1.5f, 2.0f), floatArrayOf(3.2f, 2.8f, 1.2f, -0.6f, -0.4f, 0.4f, 1.2f, 1.8f, 1.6f, 1.8f)),
+    BASS("重低音", "扎实低频下潜，收紧中低频不轰头不破音", floatArrayOf(3.5f, 1.0f, 0.0f, 0.5f, 0.8f), floatArrayOf(4.0f, 3.5f, 1.8f, -0.6f, 0.0f, 0.2f, 0.5f, 0.6f, 0.6f, 0.8f)),
+    VOCAL("人声增强", "突出中频人声密度与清晰度，减少背景浑浊", floatArrayOf(0.0f, -0.5f, 2.0f, 1.6f, 0.6f), floatArrayOf(0.0f, 0.0f, -0.4f, -0.8f, 1.4f, 2.2f, 2.0f, 1.2f, 0.4f, 0.6f)),
+    ROCK("摇滚", "强化鼓点力量与电吉他张力", floatArrayOf(2.4f, 0.8f, -0.4f, 1.8f, 2.2f), floatArrayOf(2.8f, 2.2f, 1.2f, -0.4f, -0.4f, 0.4f, 1.4f, 2.2f, 1.8f, 1.8f)),
+    ACOUSTIC("民谣 / 原声", "突出木吉他与原声乐器质感，自然耐听", floatArrayOf(0.8f, 1.0f, 1.0f, 1.4f, 1.6f), floatArrayOf(1.0f, 1.0f, 0.8f, 0.2f, 0.8f, 1.0f, 1.4f, 1.4f, 1.6f, 1.6f)),
+    CLASSICAL("古典", "声场宽广自然，保留乐器细节与高频延伸", floatArrayOf(1.2f, 0.4f, 0.0f, 1.0f, 2.0f), floatArrayOf(1.5f, 1.2f, 0.4f, 0.0f, 0.0f, 0.4f, 0.8f, 1.2f, 1.8f, 2.0f)),
+    HARMAN_BALANCED("哈曼均衡", "参考 Harman 目标曲线，三频均衡耐听", floatArrayOf(1.8f, 0.4f, 0.0f, 1.2f, 0.8f), floatArrayOf(2.2f, 1.8f, 0.4f, 0.0f, 0.0f, 0.4f, 1.2f, 1.2f, 0.8f, 0.8f)),
+    NIGHT_SOFT("深夜柔和", "柔化高频刺激，适合低音量睡前聆听", floatArrayOf(0.8f, 0.8f, 0.0f, -1.5f, -2.5f), floatArrayOf(1.2f, 1.0f, 0.6f, 0.2f, 0.0f, -0.5f, -1.0f, -1.5f, -2.2f, -2.8f)),
+    CUSTOM("自定义 10 段", "31Hz – 16kHz 十段标准均衡自由调节", floatArrayOf(0f, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
 }
 
 data class QueueEntry(
@@ -126,7 +122,7 @@ internal object PlaybackExtrasHost {
     private val _skipSilence = MutableStateFlow(false)
     val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
 
-    private val _audioPathInfo = MutableStateFlow("64-bit 双精度母带直驱")
+    private val _audioPathInfo = MutableStateFlow("原声直出（无染色）")
     val audioPathInfo: StateFlow<String> = _audioPathInfo.asStateFlow()
 
     fun clampCrossfadeSeconds(seconds: Int): Int = seconds.coerceIn(0, 5)
@@ -362,6 +358,7 @@ internal object PlaybackExtrasHost {
 internal class AudioEffectsManager(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("audio_effects", Context.MODE_PRIVATE)
+    private val nativeEqEngine = NativeDynamicsEqEngine()
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -603,19 +600,33 @@ internal class AudioEffectsManager(context: Context) {
             (a + b).coerceIn(-12f, 12f)
         }
         val eqShouldEnable = !bypassDsp && (currentPreset != EqPreset.OFF || autoEq != null)
+        val handledByNativeEq = if (nativeEqEngine.isReady) {
+            nativeEqEngine.applyEq(enabled = eqShouldEnable, gainsDb = combinedGains)
+        } else {
+            false
+        }
         MasterAudioDspProcessor.setDolbyBypass(bypassDsp)
-        MasterAudioDspProcessor.setNaturalVoicing(!bypassDsp)
+        // Always keep naturalVoicing OFF so original audio plays 100% pure & uncolored
+        MasterAudioDspProcessor.setNaturalVoicing(false)
         MasterAudioDspProcessor.setEq10Bands(
-            enabled = eqShouldEnable,
+            enabled = eqShouldEnable && !handledByNativeEq,
             gainsDb = combinedGains,
         )
         MasterAudioDspProcessor.setLoudnessNormalization(!bypassDsp && loudnessNorm)
         MasterAudioDspProcessor.setReplayGainDb(effectiveReplayGainDb())
         MasterAudioDspProcessor.setSpatialSoundstage(!bypassDsp && spatialAudio)
-        MasterAudioDspProcessor.setCrossfeedLevel(if (bypassDsp) 0f else crossfeedLevel)
-        MasterAudioDspProcessor.setTubeWarmth(if (bypassDsp) 0f else tubeWarmth)
+        MasterAudioDspProcessor.setCrossfeedLevel(0f)
+        MasterAudioDspProcessor.setTubeWarmth(0f)
         MasterAudioDspProcessor.setMonoDownmix(!bypassDsp && monoDownmix)
         MasterAudioDspProcessor.setLrBalance(if (bypassDsp) 0f else lrBalance)
+        PlaybackExtrasHost.updateAudioPathInfo(
+            when {
+                bypassDsp -> "系统音频直通"
+                eqShouldEnable && handledByNativeEq -> "Android 原生 DynamicsProcessing 10 段均衡 + 防爆音限幅"
+                eqShouldEnable -> "内置 10 段均衡 + 自动前级防爆音限幅"
+                else -> "原声直出（无染色）"
+            },
+        )
     }
 
     private fun syncSystemAudioEffectBroadcast(sessionId: Int) {
@@ -685,6 +696,7 @@ internal class AudioEffectsManager(context: Context) {
         // while standard ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION lets system Dolby Atmos / SoundAlive / Adapt Sound attach cleanly.
         releaseLegacyJavaEffects()
         boundSessionId = audioSessionId
+        nativeEqEngine.attach(audioSessionId)
         syncDspProcessor()
         syncSystemAudioEffectBroadcast(audioSessionId)
     }
@@ -749,6 +761,7 @@ internal class AudioEffectsManager(context: Context) {
     }
 
     fun releaseEffects() {
+        nativeEqEngine.release()
         releaseLegacyJavaEffects()
         syncSystemAudioEffectBroadcast(0)
         boundSessionId = 0
