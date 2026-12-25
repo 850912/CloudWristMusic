@@ -46,8 +46,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
@@ -755,7 +753,6 @@ internal fun AppleLyricsPage(
         Modifier
     }
 
-    var pureMode by remember { mutableStateOf(false) }
     var largeTextMode by remember { mutableStateOf(false) }
     val widgetCtx = LocalContext.current
     LaunchedEffect(scrollActive, lines) {
@@ -1000,7 +997,7 @@ internal fun AppleLyricsPage(
 
         // Phone-only Apple Music compact Now-Playing top bar (auto-hides in immersive mode; zero impact on Wear OS!)
         AnimatedVisibility(
-            visible = isPhone && title.isNotBlank() && !immersive && !pureMode,
+            visible = isPhone && title.isNotBlank() && !immersive,
             enter = fadeIn(tween(220)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 2 },
             exit = fadeOut(tween(220)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter),
@@ -1063,25 +1060,6 @@ internal fun AppleLyricsPage(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (largeTextMode) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.86f),
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .clickable(role = Role.Button) {
-                            haptics.tap()
-                            pureMode = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Fullscreen,
-                        "纯享模式",
-                        Modifier.size(17.dp),
-                        tint = Color.White.copy(alpha = 0.86f),
                     )
                 }
                 if (onTogglePlay != null) {
@@ -1250,29 +1228,6 @@ internal fun AppleLyricsPage(
                         maxLines = 1,
                     )
                 }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = pureMode && !showLyricTools,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = if (isPhone) 14.dp else 10.dp, end = if (isPhone) 18.dp else 16.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black.copy(alpha = 0.36f))
-                    .clickable(role = Role.Button) {
-                        haptics.tap()
-                        pureMode = false
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(Icons.Rounded.FullscreenExit, "退出纯享", Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.85f))
-                Text("退出纯享", fontSize = 10.sp, color = Color.White.copy(alpha = 0.85f))
             }
         }
 
