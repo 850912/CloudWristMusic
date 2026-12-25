@@ -320,7 +320,7 @@ internal object LyricSharePosterRenderer {
             commentPad * 2 + commentLayout.height + 44f * scale
         } else 0f
         val lyricsToCommentGap = if (commentLayout != null) 46f * scale else 0f
-        val lyricsToFooterGap = 80f * scale
+        val lyricsToFooterGap = (if (activeFestival != null) 148f else 80f) * scale
         val footerHeight = if (style.supportsCardShadow && cardShadow) 196f * scale else 168f * scale
         val rawContentPx = topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight
         val rawCanonical1080 = (rawContentPx / scale).toInt()
@@ -331,6 +331,8 @@ internal object LyricSharePosterRenderer {
         val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
 
+        val lyricsStartYForArt = topGap + coverSize + headerToLyricsGap + extraVerticalSpace * 0.25f
+        val lyricsEndYForArt = lyricsStartYForArt + lyricsHeight + lyricsToCommentGap + commentBlockHeight
         // 1-3 & 5. Crisp background, card shadow, header, and footer
         drawStaticChrome(
             canvas = canvas,
@@ -348,6 +350,8 @@ internal object LyricSharePosterRenderer {
             qrFooterFeedbackHint = qrFooterFeedbackHint,
             cardShadow = cardShadow,
             songShareUrl = songShareUrl,
+            lyricsTopY = lyricsStartYForArt,
+            lyricsBottomY = lyricsEndYForArt,
         )
 
         // 4. Lyrics Block (razor-sharp 2K typography)
@@ -476,6 +480,8 @@ internal object LyricSharePosterRenderer {
         cardShadow: Boolean,
         songShareUrl: String?,
         qrFooterFeedbackHint: Boolean = true,
+        lyricsTopY: Float = height * 0.24f,
+        lyricsBottomY: Float = height * 0.68f,
     ) {
         val padH = 92f * scale
         val activeFestival = if (style == PosterBackgroundStyle.FESTIVAL) festivalTheme else null
@@ -513,30 +519,63 @@ internal object LyricSharePosterRenderer {
         val harmonyBase = harmonyTypeface(context)
         val harmonyBold = harmonyBoldTypeface(context)
 
+        val hasCardFrame = style.supportsCardShadow && cardShadow
+        val footerHeightForArt = if (hasCardFrame) 196f * scale else 168f * scale
+        val footerTopForArt = height - footerHeightForArt
         if (activeFestival != null) {
-            FestivalPosterRenderer.drawFestivalBackground(canvas, width, height, scale, activeFestival)
+            FestivalPosterRenderer.drawFestivalBackground(
+                canvas = canvas,
+                width = width,
+                height = height,
+                scale = scale,
+                theme = activeFestival,
+                lyricsTopY = lyricsTopY,
+                lyricsBottomY = lyricsBottomY,
+                footerTopY = footerTopForArt,
+            )
         } else {
             drawBackground(canvas, width, height, artwork, style)
         }
 
-        val hasCardFrame = style.supportsCardShadow && cardShadow
         if (hasCardFrame) {
             val inset = 34f * scale
             val cardRect = RectF(inset, inset, width - inset, height - inset)
-            val cardRadius = if (isEastern) 32f * scale else 48f * scale
+            val cardRadius = if (isEastern || activeFestival != null) 32f * scale else 44f * scale
             val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = when {
-                    isEastern -> AndroidColor.rgb(250, 246, 237)
-                    isLight -> AndroidColor.rgb(253, 250, 244)
-                    else -> AndroidColor.rgb(22, 22, 28)
+                if (activeFestival != null) {
+                    val fTop = FestivalPosterRenderer.parseColorSafe(activeFestival.bgTopHex, AndroidColor.rgb(246, 241, 230))
+                    val fBot = FestivalPosterRenderer.parseColorSafe(activeFestival.bgBottomHex, AndroidColor.rgb(230, 220, 200))
+                    shader = LinearGradient(
+                        0f, cardRect.top, 0f, cardRect.bottom,
+                        intArrayOf(
+                            AndroidColor.argb(232, AndroidColor.red(fTop), AndroidColor.green(fTop), AndroidColor.blue(fTop)),
+                            AndroidColor.argb(238, AndroidColor.red(fBot), AndroidColor.green(fBot), AndroidColor.blue(fBot)),
+                        ),
+                        floatArrayOf(0f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                } else {
+                    color = when {
+                        isEastern -> AndroidColor.rgb(250, 246, 237)
+                        isLight -> AndroidColor.rgb(253, 250, 244)
+                        else -> AndroidColor.rgb(22, 22, 28)
+                    }
                 }
-                setShadowLayer(34f * scale, 0f, 12f * scale, AndroidColor.argb(if (isLight) 32 else 110, 42, 34, 26))
+                setShadowLayer(34f * scale, 0f, 12f * scale, AndroidColor.argb(if (isLight) 42 else 125, 26, 20, 16))
             }
             canvas.drawRoundRect(cardRect, cardRadius, cardRadius, cardPaint)
+            if (activeFestival != null) {
+                val clipSave = canvas.save()
+                val cardClipPath = Path().apply { addRoundRect(cardRect, cardRadius, cardRadius, Path.Direction.CW) }
+                canvas.clipPath(cardClipPath)
+                FestivalPosterRenderer.drawFestivalArtworkOnly(canvas, width, height, scale, activeFestival, lyricsTopY, lyricsBottomY, footerTopForArt)
+                canvas.restoreToCount(clipSave)
+            }
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
-                strokeWidth = (if (isEastern) 1.8f * scale else 2f * scale).coerceAtLeast(1f)
+                strokeWidth = (if (isEastern || activeFestival != null) 1.6f * scale else 2f * scale).coerceAtLeast(1f)
                 color = when {
+                    activeFestival != null -> AndroidColor.argb(if (isLight) 38 else 46, 212, 180, 122)
                     isEastern -> AndroidColor.argb(46, 94, 78, 60)
                     isLight -> AndroidColor.argb(26, 24, 24, 28)
                     else -> AndroidColor.argb(30, 255, 255, 255)
@@ -620,7 +659,7 @@ internal object LyricSharePosterRenderer {
         }
 
         val metaX = padH + coverSize + 34f * scale
-        val festivalRightReserve = if (activeFestival != null) 62f * scale else 0f
+        val festivalRightReserve = if (activeFestival != null) 68f * scale else 0f
         val metaMaxW = (width - padH - metaX - festivalRightReserve).toInt().coerceAtLeast(100)
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
             color = primaryText
@@ -678,14 +717,29 @@ internal object LyricSharePosterRenderer {
             textSize = 24f * scale
             typeface = harmonyBase
         }
-        val brandBaselineY = footerCenterY - 8f * scale
+        val qrReserveWidth = if (includeQrCode) 136f * scale else 0f
+        val maxFooterTextWidth = (width - padH * 2 - qrReserveWidth).coerceAtLeast(200f * scale)
+        val brandMetricsForAlign = brandPaint.fontMetrics
+        val subMetricsForAlign = subBrandPaint.fontMetrics
+        val brandLineH = brandMetricsForAlign.descent - brandMetricsForAlign.ascent
+        val subLineH = subMetricsForAlign.descent - subMetricsForAlign.ascent
+        val brandSubGap = 8f * scale
+        val stackTopY = footerCenterY - (brandLineH + brandSubGap + subLineH) / 2f
+        val brandBaselineY = stackTopY - brandMetricsForAlign.ascent
+        val subBaselineY = stackTopY + brandLineH + brandSubGap - subMetricsForAlign.ascent
         canvas.drawText("云腕音乐", padH, brandBaselineY, brandPaint)
-        val footerSub = if (includeQrCode && qrFooterFeedbackHint) {
+        val rawFooterSub = if (includeQrCode && qrFooterFeedbackHint) {
             "扫码进入反馈页 · 酷安 / 抖音"
         } else {
             "CloudWrist Music • Lyrics Card"
         }
-        canvas.drawText(footerSub, padH, footerCenterY + 30f * scale, subBrandPaint)
+        val footerSub = android.text.TextUtils.ellipsize(
+            rawFooterSub,
+            TextPaint(subBrandPaint),
+            maxFooterTextWidth,
+            android.text.TextUtils.TruncateAt.END,
+        ).toString()
+        canvas.drawText(footerSub, padH, subBaselineY, subBrandPaint)
         // Dedicated Eastern vermilion seal ("云腕" or festival seal) exclusively paired with EASTERN_INK / FESTIVAL styles,
         // optically centered against the brand title glyph bounds using FontMetrics.
         if (activeFestival != null) {

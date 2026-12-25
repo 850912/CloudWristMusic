@@ -294,8 +294,8 @@ internal object LyricMotionPosterEncoder {
             val headerToLyricsGap = 72f * scale
             val lyricsGap = 40f * scale
             val transGap = 14f * scale
-            val lyricsToFooterGap = 80f * scale
-            val footerHeight = 168f * scale
+            val lyricsToFooterGap = (if (activeFestival != null) 148f else 80f) * scale
+            val footerHeight = if (style.supportsCardShadow && cardShadow) 196f * scale else 168f * scale
 
             var cursorY = topGap + coverSize + headerToLyricsGap
             val blocks = sortedIdx.mapIndexed { pos, lineIdx ->
@@ -779,8 +779,9 @@ internal object LyricMotionPosterEncoder {
                         }
 
                         val firstDur = (firstSpan.endMs - firstSpan.startMs).coerceAtLeast(1L)
-                        val rampWindow = minOf(120L, firstDur).toFloat()
-                        val entryRamp = ((songMs - firstSpan.startMs).toFloat() / rampWindow).coerceIn(0f, 1f)
+                        val rampWindow = minOf(65L, firstDur).toFloat()
+                        val rawRamp = ((songMs - firstSpan.startMs).toFloat() / rampWindow).coerceIn(0f, 1f)
+                        val entryRamp = (0.42f + 0.58f * rawRamp).coerceIn(0f, 1f)
                         val backwardFeather = featherPx * 0.56f
                         val forwardFeather = featherPx * 0.48f * entryRamp
                         val gradStart = sweepX - backwardFeather
@@ -1061,7 +1062,7 @@ internal object LyricMotionPosterEncoder {
             val swCanvas = Canvas(frameBitmap)
             val blitPaint = Paint(Paint.DITHER_FLAG)
             for (frame in 0 until totalFrames) {
-                val songMs = window.startMs + (frame * 1000L) / FPS
+                val songMs = window.startMs + (frame * 1000L) / FPS + 40L
                 // Render on crisp software ARGB_8888 buffer so subpixel text + setShadowLayer halo never get GPU-downsampled
                 swCanvas.drawBitmap(baseBitmap, 0f, 0f, blitPaint)
                 drawAnimatedLyricsFrame(
@@ -1329,7 +1330,7 @@ internal object LyricMotionPosterEncoder {
             if (sampleSize <= 0) break
             val pts = extractor.sampleTime
             if (pts > clipEndUs) break
-            if (pts >= clipStartUs - 50_000L || (firstPtsUs < 0L && pts >= 0L)) {
+            if (pts >= clipStartUs - 10_000L || (firstPtsUs < 0L && pts >= clipStartUs - 24_000L)) {
                 if (firstPtsUs < 0L) firstPtsUs = pts
                 val outBytes = ByteArray(sampleSize)
                 buf.position(0)
@@ -1489,9 +1490,21 @@ internal object LyricMotionPosterEncoder {
                                 estPtsUs
                             }
                             decodedFramesTotal += chunkFrames
-                            if (effectivePtsUs in (clipStartUs - 50_000L)..(clipEndUs + 50_000L) && collectedFrames < maxCollectFrames) {
-                                pcmOut.write(norm16)
-                                collectedFrames += chunkFrames
+                            val chunkDurUs = (chunkFrames.toLong() * 1_000_000L) / outSampleRate.coerceAtLeast(1)
+                            val chunkEndUs = effectivePtsUs + chunkDurUs
+                            if (chunkEndUs >= clipStartUs && effectivePtsUs <= clipEndUs + 30_000L && collectedFrames < maxCollectFrames) {
+                                val skipFrames = if (effectivePtsUs < clipStartUs) {
+                                    (((clipStartUs - effectivePtsUs) * outSampleRate) / 1_000_000L)
+                                        .toInt()
+                                        .coerceIn(0, chunkFrames)
+                                } else 0
+                                val keepFrames = (chunkFrames - skipFrames).coerceAtLeast(0)
+                                if (keepFrames > 0) {
+                                    val byteOff = skipFrames * dstChannels * 2
+                                    val byteLen = keepFrames * dstChannels * 2
+                                    pcmOut.write(norm16, byteOff, byteLen)
+                                    collectedFrames += keepFrames
+                                }
                             }
                         }
                         decoder.releaseOutputBuffer(outIdx, false)

@@ -324,8 +324,9 @@ class ExternalMusicRepository {
                     resolveCrossSourceDolbyOnly(track, ExternalMusicSource.NETEASE)?.let { return@withContext it }
                 }
                 resolveByCrossSourceSearchAudio(track, ExternalMusicSource.QQ, quality)
-                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
                     ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.NETEASE, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUGOU, quality)
+                    ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.KUWO, quality)
                     ?: resolveByCrossSourceSearchAudio(track, ExternalMusicSource.MIGU, quality)
             }
         }
@@ -910,11 +911,11 @@ class ExternalMusicRepository {
                 else if (track.durationMs in 46_000L..89_999L) s -= 25
 
                 when (track.source) {
-                    ExternalMusicSource.QQ -> s += 14
-                    ExternalMusicSource.KUWO -> s += 10
-                    ExternalMusicSource.KUGOU -> s += 9
-                    ExternalMusicSource.MIGU -> s += 8
-                    ExternalMusicSource.NETEASE -> s += 7
+                    ExternalMusicSource.QQ -> s += 26
+                    ExternalMusicSource.NETEASE -> s += 18
+                    ExternalMusicSource.KUGOU -> s += 16
+                    ExternalMusicSource.KUWO -> s += 8
+                    ExternalMusicSource.MIGU -> s += 6
                     ExternalMusicSource.AUTO -> Unit
                 }
                 if (track.coverUrl.startsWith("http")) s += 6

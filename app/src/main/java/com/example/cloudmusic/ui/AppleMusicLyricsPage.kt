@@ -1256,38 +1256,6 @@ internal fun AppleLyricsPage(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val targetBrowse = browsedLine
-                if (targetBrowse != null) {
-                    val totalSec = (targetBrowse.timeMs / 1000L).coerceAtLeast(0L)
-                    val mmss = "%02d:%02d".format(totalSec / 60L, totalSec % 60L)
-                    Row(
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.Black.copy(alpha = 0.68f))
-                            .clickable(role = Role.Button) {
-                                haptics.tap()
-                                val target = (targetBrowse.timeMs + lyricOffset).coerceAtLeast(0L)
-                                anchor.reset(target)
-                                drawClockState.longValue = target
-                                lyricClockState.longValue = target
-                                seek(targetBrowse.timeMs)
-                                following = true
-                            }
-                            .padding(horizontal = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text(
-                            if (isPhone) "跳至此句 $mmss" else "跳至 $mmss",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            maxLines = 1,
-                        )
-                    }
-                }
                 Row(
                     modifier = Modifier
                         .height(36.dp)

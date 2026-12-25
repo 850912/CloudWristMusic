@@ -43,7 +43,7 @@ object LyricTimeline {
             """O\.?P\.?|S\.?P\.?|A&R|Original\s+Publisher|Sub[- ]?Publisher|Publisher|Publishing|Distributor|Distribution|Label|Copyright|ISRC|""" +
             """(?:(?:Intro|Outro|Interlude|String|Vocal|Music|Co[- ]?|Dolby\s+Atmos|Spatial\s+Audio)\s+)?(?:Lyrics?|Lyricist|Composed|Composer|Arranged|Arrangement|Arranger|Produced|Producer|Executive\s+Producer|""" +
             """Vocals?|Backing\s+Vocals?|Chorus|Mixed|Mixing|Mix(?:ing)?\s*(?:&|and|/)\s*Master(?:ing|ed)?|Mix\s+Engineer|Mastered|Mastering|Mastering\s+Engineer|Recorded|Recording|Recording\s+Engineer|Sound\s+Engineer|Audio|Post[- ]?Production|Guitar|Acoustic\s+Guitar|Electric\s+Guitar|Bass|Piano|Keyboard(?:s)?|Drums|Drum\s+Programming|Synth(?:esizer)?|Strings?|Art\s+Direction|Cover\s+Design|Visual\s+Design)""" +
-            """)(?:\s*(?:[/／&＆、·+]|与|和|及|暨)\s*[\u4e00-\u9fa5A-Za-z]{1,12})*(?:\s*[（(][^）)]{1,24}[）)])?(?:\s*(?:[】\]）)]\s*\S+.*|by\s+.+|(?:[:：/／|｜]|[-—–]\s+|\s+[-—–]\s*).*))$""",
+            """)(?:\s+[A-Za-z][A-Za-z0-9&/\- ]{0,28})?(?:\s*(?:[/／&＆、·+]|与|和|及|暨)\s*[\u4e00-\u9fa5A-Za-z]{1,12})*(?:\s*[（(][^）)]{1,24}[）)])?(?:\s*(?:[】\]）)]\s*\S+.*|by\s+.+|(?:[:：/／|｜]|[-—–]\s+|\s+[-—–]\s*).*))$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -67,7 +67,7 @@ object LyricTimeline {
             """设计|美工|视觉|文案|版权|授权|代理|鸣谢|录音|录唱|混音|缩混|混缩|母带|编曲|作曲|作词|填词|谱曲|""" +
             """制作人?|制作|编写|编排|演奏|录制|配唱|伴唱|和声|合声|和音|声乐|指导|助理|工程|工程师|""" +
             """工作室|录音棚|录音室|混音棚|混音室|母带棚|母带室|唱片|厂牌""" +
-            """)(?:制作|处理|设计|工程|工程师|团队|公司|单位|方|室|棚|人|师)?\s*[】\]）)]?\s*[:：]\s*.*$""",
+            """)(?:制作|处理|设计|工程|工程师|团队|公司|单位|方|室|棚|人|师)?(?:\s+[A-Za-z][A-Za-z0-9&/\- ]{0,28})?\s*[】\]）)]?\s*[:：]\s*.*$""",
         RegexOption.IGNORE_CASE,
     )
 
