@@ -16,7 +16,11 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaScannerConnection
+import android.media.AudioFormat
 import android.media.MediaFormat
+import android.util.Log
+import com.cloudwrist.music.data.FestivalThemeSpec
+import com.cloudwrist.music.data.ZodiacYearTheme
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
@@ -186,6 +190,8 @@ internal object LyricMotionPosterEncoder {
         allLines: List<LyricLine>,
         selectedIndices: Set<Int>,
         style: PosterBackgroundStyle,
+        festivalTheme: FestivalThemeSpec? = null,
+        zodiacYear: ZodiacYearTheme? = null,
         includeTranslation: Boolean,
         includeRomanization: Boolean = false,
         aspectRatio: PosterAspectRatio = PosterAspectRatio.AUTO,
@@ -226,9 +232,26 @@ internal object LyricMotionPosterEncoder {
 
         // 2. Build Full HD 1080p layout (fallback to 720p only if hardware encoder rejects 1080p dimensions)
         onProgress("正在排版高清动态歌词…", 0.16f)
-        val isLight = style.isLight
-        val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
-        val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
+        val activeFestival = if (style == PosterBackgroundStyle.FESTIVAL) festivalTheme else null
+        val isLight = activeFestival?.isLight ?: style.isLight
+        val primaryText = when {
+            activeFestival != null -> FestivalPosterRenderer.parseColorSafe(
+                activeFestival.primaryTextHex,
+                if (isLight) AndroidColor.rgb(34, 30, 26) else AndroidColor.WHITE,
+            )
+            style == PosterBackgroundStyle.EASTERN_INK -> AndroidColor.rgb(34, 30, 26)
+            isLight -> AndroidColor.rgb(24, 24, 28)
+            else -> AndroidColor.WHITE
+        }
+        val secondaryText = when {
+            activeFestival != null -> FestivalPosterRenderer.parseColorSafe(
+                activeFestival.secondaryTextHex,
+                if (isLight) AndroidColor.argb(185, 52, 45, 38) else AndroidColor.argb(198, 255, 255, 255),
+            )
+            style == PosterBackgroundStyle.EASTERN_INK -> AndroidColor.argb(190, 52, 45, 38)
+            isLight -> AndroidColor.argb(175, 24, 24, 28)
+            else -> AndroidColor.argb(192, 255, 255, 255)
+        }
         val harmonyBold = LyricSharePosterRenderer.harmonyBoldTypeface(context)
         val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
 
@@ -367,6 +390,8 @@ internal object LyricMotionPosterEncoder {
                 artist = artist,
                 artwork = artwork,
                 style = style,
+                festivalTheme = activeFestival,
+                zodiacYear = zodiacYear,
                 includeQrCode = includeQrCode,
                 qrFooterFeedbackHint = qrFooterFeedbackHint,
                 cardShadow = cardShadow,
@@ -449,6 +474,8 @@ internal object LyricMotionPosterEncoder {
                 artist = artist,
                 artwork = artwork,
                 style = style,
+                festivalTheme = activeFestival,
+                zodiacYear = zodiacYear,
                 includeQrCode = includeQrCode,
                 qrFooterFeedbackHint = qrFooterFeedbackHint,
                 cardShadow = cardShadow,
@@ -997,7 +1024,9 @@ internal object LyricMotionPosterEncoder {
                             if (!muxerStarted) {
                                 videoTrackIndex = muxer.addTrack(encoder.outputFormat)
                                 if (preparedAudio != null && preparedAudio.packets.isNotEmpty()) {
-                                    audioTrackIndex = muxer.addTrack(preparedAudio.format)
+                                    audioTrackIndex = runCatching { muxer.addTrack(preparedAudio.format) }
+                                        .onFailure { Log.w("LyricMotionPoster", "addTrack audio failed", it) }
+                                        .getOrDefault(-1)
                                 }
                                 muxer.start()
                                 muxerStarted = true
@@ -1053,12 +1082,19 @@ internal object LyricMotionPosterEncoder {
 
             drainEncoder(endOfStream = true)
 
-            // Write all pre-trimmed AAC audio packets cleanly after video EOS
+            // Write all pre-trimmed AAC audio packets cleanly after video EOS with strictly monotonic PTS
             if (muxerStarted && audioTrackIndex >= 0 && preparedAudio != null) {
                 val audioInfo = MediaCodec.BufferInfo()
+                var lastAudioPts = -1L
                 for (pkt in preparedAudio.packets) {
-                    audioInfo.set(0, pkt.data.size, pkt.presentationTimeUs, pkt.flags)
-                    muxer.writeSampleData(audioTrackIndex, ByteBuffer.wrap(pkt.data), audioInfo)
+                    if (pkt.data.isEmpty()) continue
+                    val safePts = if (pkt.presentationTimeUs <= lastAudioPts) lastAudioPts + 1L else pkt.presentationTimeUs
+                    lastAudioPts = safePts
+                    val safeFlags = pkt.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
+                    audioInfo.set(0, pkt.data.size, safePts, safeFlags)
+                    runCatching {
+                        muxer.writeSampleData(audioTrackIndex, ByteBuffer.wrap(pkt.data), audioInfo)
+                    }
                 }
             }
             muxerStarted
@@ -1083,70 +1119,130 @@ internal object LyricMotionPosterEncoder {
         clipEndMs: Long,
         posterDir: File,
     ): PreparedAudioTrack? = withContext(Dispatchers.IO) {
-        var tempDownload: File? = null
-        val extractor = MediaExtractor()
-        try {
-            val opened = when {
-                !localTrackUri.isNullOrBlank() && (localTrackUri.startsWith("content://") || localTrackUri.startsWith("file://")) -> {
-                    extractor.setDataSource(context, Uri.parse(localTrackUri), null)
-                    true
-                }
-                cloudSongId != null && cloudSongId > 0L && repository != null -> {
-                    val url = repository.resolveTrackUrl(cloudSongId, preferred = NetEaseQuality.STANDARD)
-                        ?: return@withContext null
-                    val downloaded = downloadTempAudio(url, posterDir) ?: return@withContext null
-                    tempDownload = downloaded
-                    extractor.setDataSource(downloaded.absolutePath)
-                    true
-                }
-                else -> false
-            }
-            if (!opened) return@withContext null
+        val clipStartUs = clipStartMs.coerceAtLeast(0L) * 1000L
+        val clipEndUs = clipEndMs.coerceAtLeast(clipStartMs + 1_000L) * 1000L
 
-            var audioTrackIdx = -1
-            var srcFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    audioTrackIdx = i
-                    srcFormat = fmt
-                    break
+        fun decodeFromExtractor(setup: (MediaExtractor) -> Boolean): PreparedAudioTrack? {
+            val extractor = MediaExtractor()
+            return try {
+                if (!setup(extractor)) return null
+                var audioTrackIdx = -1
+                var srcFormat: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/")) {
+                        audioTrackIdx = i
+                        srcFormat = fmt
+                        break
+                    }
                 }
-            }
-            if (audioTrackIdx < 0 || srcFormat == null) return@withContext null
-            extractor.selectTrack(audioTrackIdx)
+                if (audioTrackIdx < 0 || srcFormat == null) return null
+                extractor.selectTrack(audioTrackIdx)
+                val mime = srcFormat.getString(MediaFormat.KEY_MIME).orEmpty()
 
-            val mime = srcFormat.getString(MediaFormat.KEY_MIME).orEmpty()
-            val clipStartUs = clipStartMs * 1000L
-            val clipEndUs = clipEndMs * 1000L
-
-            if (mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
-                extractAacDirect(extractor, srcFormat, clipStartUs, clipEndUs)
-            } else {
+                // Direct AAC copy ONLY when container provides valid csd-0; otherwise transcode cleanly
+                if (mime == MediaFormat.MIMETYPE_AUDIO_AAC && srcFormat.containsKey("csd-0")) {
+                    val direct = runCatching {
+                        extractAacDirect(extractor, srcFormat, clipStartUs, clipEndUs)
+                    }.getOrNull()
+                    if (direct != null && direct.packets.isNotEmpty()) return direct
+                }
                 transcodeAudioToAac(extractor, srcFormat, mime, clipStartUs, clipEndUs)
+            } catch (t: Throwable) {
+                Log.w("LyricMotionPoster", "prepareAudioTrack source failed", t)
+                null
+            } finally {
+                runCatching { extractor.release() }
             }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { extractor.release() }
-            runCatching { tempDownload?.delete() }
         }
+
+        // Source 1: Local URI, plain file path, or direct HTTP(S) stream URL
+        if (!localTrackUri.isNullOrBlank()) {
+            val trimmed = localTrackUri.trim()
+            var tmpLocalHttp: File? = null
+            try {
+                val res = when {
+                    trimmed.startsWith("content://") -> decodeFromExtractor { ex ->
+                        ex.setDataSource(context, Uri.parse(trimmed), null)
+                        true
+                    }
+                    trimmed.startsWith("file://") -> decodeFromExtractor { ex ->
+                        val fPath = Uri.parse(trimmed).path
+                        if (!fPath.isNullOrBlank() && File(fPath).exists()) {
+                            ex.setDataSource(fPath)
+                        } else {
+                            ex.setDataSource(context, Uri.parse(trimmed), null)
+                        }
+                        true
+                    }
+                    trimmed.startsWith("/") && File(trimmed).exists() -> decodeFromExtractor { ex ->
+                        ex.setDataSource(trimmed)
+                        true
+                    }
+                    trimmed.startsWith("http://") || trimmed.startsWith("https://") -> {
+                        tmpLocalHttp = downloadTempAudio(trimmed, posterDir)
+                        tmpLocalHttp?.let { f ->
+                            decodeFromExtractor { ex ->
+                                ex.setDataSource(f.absolutePath)
+                                true
+                            }
+                        }
+                    }
+                    else -> null
+                }
+                if (res != null && res.packets.isNotEmpty()) return@withContext res
+            } finally {
+                runCatching { tmpLocalHttp?.delete() }
+            }
+        }
+
+        // Source 2: NetEase cloud track fallback (try Standard -> Higher -> ExHigh)
+        if (cloudSongId != null && cloudSongId > 0L && repository != null) {
+            val qualities = listOf(NetEaseQuality.STANDARD, NetEaseQuality.EXHIGH)
+            for (q in qualities) {
+                val url = runCatching {
+                    repository.resolveTrackUrl(cloudSongId, preferred = q, rejectTrial = false)
+                }.getOrNull()
+                if (url.isNullOrBlank()) continue
+                val downloaded = downloadTempAudio(url, posterDir) ?: continue
+                try {
+                    val res = decodeFromExtractor { ex ->
+                        ex.setDataSource(downloaded.absolutePath)
+                        true
+                    }
+                    if (res != null && res.packets.isNotEmpty()) return@withContext res
+                } finally {
+                    runCatching { downloaded.delete() }
+                }
+            }
+        }
+        null
     }
 
     private fun downloadTempAudio(urlStr: String, dir: File): File? {
-        val target = File(dir, "tmp_audio_${System.currentTimeMillis()}.bin")
+        val lowerPath = runCatching { URL(urlStr).path.lowercase(Locale.ROOT) }.getOrDefault("")
+        val ext = when {
+            lowerPath.endsWith(".mp3") -> ".mp3"
+            lowerPath.endsWith(".flac") -> ".flac"
+            lowerPath.endsWith(".m4a") -> ".m4a"
+            lowerPath.endsWith(".aac") -> ".aac"
+            lowerPath.endsWith(".ogg") -> ".ogg"
+            lowerPath.endsWith(".wav") -> ".wav"
+            else -> ".mp3"
+        }
+        val target = File(dir, "tmp_audio_${System.currentTimeMillis()}$ext")
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 12_000
-                readTimeout = 15_000
+                readTimeout = 20_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
             }
             if (conn.responseCode !in 200..299) return null
             var total = 0L
-            val maxBytes = 25L * 1024L * 1024L
+            val maxBytes = 40L * 1024L * 1024L
             conn.inputStream.use { input ->
                 FileOutputStream(target).use { output ->
                     val buf = ByteArray(16 * 1024)
@@ -1188,12 +1284,14 @@ internal object LyricMotionPosterEncoder {
             if (sampleSize <= 0) break
             val pts = extractor.sampleTime
             if (pts > clipEndUs) break
-            if (pts >= clipStartUs - 50_000L) {
+            if (pts >= clipStartUs - 50_000L || (firstPtsUs < 0L && pts >= 0L)) {
                 if (firstPtsUs < 0L) firstPtsUs = pts
                 val outBytes = ByteArray(sampleSize)
                 buf.position(0)
                 buf.get(outBytes)
-                val flags = extractor.sampleFlags
+                val flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else 0
                 packets += EncodedAudioPacket(
                     data = outBytes,
                     presentationTimeUs = (pts - firstPtsUs).coerceAtLeast(0L),
@@ -1206,8 +1304,56 @@ internal object LyricMotionPosterEncoder {
     }
 
     /**
-     * Decodes any audio format (MP3, FLAC, WAV, OGG...) in [clipStartUs, clipEndUs] to PCM,
-     * applies smooth 300ms fade-in & 500ms fade-out, and encodes to AAC-LC for MP4 muxing.
+     * Converts any decoded PCM encoding (16-bit, 24-bit packed, 32-bit int, or 32-bit float)
+     * and channel count into clean 16-bit LE stereo/mono PCM for universal AAC-LC encoding.
+     */
+    private fun normalizePcmTo16Bit(
+        raw: ByteArray,
+        pcmEncoding: Int,
+        srcChannels: Int,
+        dstChannels: Int,
+    ): ByteArray {
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_16BIT && srcChannels == dstChannels) return raw
+        val bytesPerSample = when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_32BIT -> 4
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+            else -> 2
+        }
+        val frameStride = bytesPerSample * srcChannels.coerceAtLeast(1)
+        val frames = raw.size / frameStride
+        if (frames <= 0) return ByteArray(0)
+        val out = ByteArray(frames * dstChannels * 2)
+        val inBb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val outBb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        for (f in 0 until frames) {
+            val frameBase = f * frameStride
+            for (c in 0 until dstChannels) {
+                val srcC = c.coerceAtMost(srcChannels - 1)
+                val off = frameBase + srcC * bytesPerSample
+                val s16: Short = when (pcmEncoding) {
+                    AudioFormat.ENCODING_PCM_FLOAT -> {
+                        val fl = inBb.getFloat(off).coerceIn(-1f, 1f)
+                        (fl * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    }
+                    AudioFormat.ENCODING_PCM_32BIT -> {
+                        (inBb.getInt(off) shr 16).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    }
+                    AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                        val b1 = raw[off + 1].toInt() and 0xFF
+                        val b2 = raw[off + 2].toInt()
+                        ((b2 shl 8) or b1).toShort()
+                    }
+                    else -> inBb.getShort(off)
+                }
+                outBb.putShort((f * dstChannels + c) * 2, s16)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Decodes any audio format (MP3, FLAC, WAV, OGG, M4A...) in [clipStartUs, clipEndUs] to normalized
+     * 16-bit PCM, applies smooth 300ms fade-in & 500ms fade-out, and encodes to AAC-LC for MP4 muxing.
      */
     private fun transcodeAudioToAac(
         extractor: MediaExtractor,
@@ -1216,54 +1362,97 @@ internal object LyricMotionPosterEncoder {
         clipStartUs: Long,
         clipEndUs: Long,
     ): PreparedAudioTrack? {
-        val sampleRate = if (srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+        var outSampleRate = if (srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
             srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         } else 44_100
-        val channels = if (srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-            srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+        var srcChannels = if (srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+            srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
         } else 2
+        var outPcmEncoding = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && srcFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+            srcFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+        } else AudioFormat.ENCODING_PCM_16BIT
 
-        val pcmOut = ByteArrayOutputStream(sampleRate * channels * 2 * 8)
+        // Ensure decoder input buffer is large enough for uncompressed/FLAC frames
+        val existingMaxIn = if (srcFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            srcFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        } else 0
+        if (existingMaxIn < 256 * 1024) {
+            runCatching { srcFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 256 * 1024) }
+        }
+
+        val targetDurationUs = (clipEndUs - clipStartUs).coerceAtLeast(1_000_000L)
+        val pcmOut = ByteArrayOutputStream(outSampleRate * srcChannels.coerceIn(1, 2) * 2 * 8)
         var decoder: MediaCodec? = null
         try {
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(srcFormat, null, null, 0)
             decoder.start()
-            extractor.seekTo((clipStartUs - 400_000L).coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            extractor.seekTo((clipStartUs - 500_000L).coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val seekAnchorUs = extractor.sampleTime.takeIf { it >= 0L } ?: 0L
 
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var decodedFramesTotal = 0L
+            var collectedFrames = 0L
+            val maxCollectFrames = ((targetDurationUs * outSampleRate) / 1_000_000L) + outSampleRate / 2
+
             while (!outputDone) {
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
                         val inBuf = decoder.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(inBuf, 0)
+                        inBuf.clear()
+                        val sampleSize = runCatching { extractor.readSampleData(inBuf, 0) }.getOrDefault(-1)
                         val pts = extractor.sampleTime
-                        if (sampleSize < 0 || pts > clipEndUs + 250_000L) {
+                        if (sampleSize < 0 || (pts > clipEndUs + 400_000L && collectedFrames > 0L) || collectedFrames >= maxCollectFrames) {
                             decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts.coerceAtLeast(0L), 0)
                             extractor.advance()
                         }
                     }
                 }
                 val outIdx = decoder.dequeueOutputBuffer(info, 10_000L)
-                if (outIdx >= 0) {
-                    val outBuf = decoder.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0) {
-                        if (info.presentationTimeUs in clipStartUs..clipEndUs) {
-                            val chunk = ByteArray(info.size)
-                            outBuf.position(info.offset)
-                            outBuf.get(chunk)
-                            pcmOut.write(chunk)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val fmt = decoder.outputFormat
+                        if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            outSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+                        }
+                        if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            srcChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            outPcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
-                    decoder.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true
+                    outIdx >= 0 -> {
+                        val outBuf = decoder.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            val dstChannels = srcChannels.coerceIn(1, 2)
+                            val chunkRaw = ByteArray(info.size)
+                            outBuf.position(info.offset)
+                            outBuf.get(chunkRaw)
+                            val norm16 = normalizePcmTo16Bit(chunkRaw, outPcmEncoding, srcChannels, dstChannels)
+                            val chunkFrames = norm16.size / (dstChannels * 2)
+                            val estPtsUs = seekAnchorUs + (decodedFramesTotal * 1_000_000L) / outSampleRate.coerceAtLeast(1)
+                            val effectivePtsUs = if (info.presentationTimeUs > 0L && info.presentationTimeUs >= seekAnchorUs - 500_000L) {
+                                info.presentationTimeUs
+                            } else {
+                                estPtsUs
+                            }
+                            decodedFramesTotal += chunkFrames
+                            if (effectivePtsUs in (clipStartUs - 50_000L)..(clipEndUs + 50_000L) && collectedFrames < maxCollectFrames) {
+                                pcmOut.write(norm16)
+                                collectedFrames += chunkFrames
+                            }
+                        }
+                        decoder.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
                     }
                 }
             }
@@ -1272,17 +1461,23 @@ internal object LyricMotionPosterEncoder {
             runCatching { decoder?.release() }
         }
 
+        val channels = srcChannels.coerceIn(1, 2)
         val pcmBytes = pcmOut.toByteArray()
-        if (pcmBytes.size < sampleRate * channels) return null
+        if (pcmBytes.size < (outSampleRate * channels) / 4) return null
 
         // Apply smooth 300ms fade-in and 500ms fade-out on 16-bit LE PCM samples
-        applyPcmFade(pcmBytes, sampleRate, channels, fadeInMs = 300, fadeOutMs = 500)
+        applyPcmFade(pcmBytes, outSampleRate, channels, fadeInMs = 300, fadeOutMs = 500)
 
-        // Encode PCM -> AAC-LC
-        val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
+        // Encode PCM -> AAC-LC (clamp sample rate to <= 48000 for universal hardware AAC support)
+        val aacSampleRate = outSampleRate.coerceIn(8_000, 48_000)
+        val finalPcm = if (outSampleRate > 48_000) {
+            downsamplePcm16(pcmBytes, outSampleRate, aacSampleRate, channels)
+        } else pcmBytes
+
+        val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, aacSampleRate, channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+            setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32 * 1024)
         }
 
         var encoder: MediaCodec? = null
@@ -1306,13 +1501,14 @@ internal object LyricMotionPosterEncoder {
                     if (inIdx >= 0) {
                         val inBuf = encoder.getInputBuffer(inIdx)!!
                         inBuf.clear()
-                        if (offset >= pcmBytes.size) {
+                        if (offset >= finalPcm.size) {
                             encoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val toWrite = minOf(inBuf.remaining(), pcmBytes.size - offset)
-                            inBuf.put(pcmBytes, offset, toWrite)
-                            val ptsUs = (totalSamplesQueued * 1_000_000L) / sampleRate
+                            val maxAligned = (minOf(inBuf.remaining(), finalPcm.size - offset) / bytesPerFrame) * bytesPerFrame
+                            val toWrite = maxAligned.coerceAtLeast(bytesPerFrame).coerceAtMost(finalPcm.size - offset)
+                            inBuf.put(finalPcm, offset, toWrite)
+                            val ptsUs = (totalSamplesQueued * 1_000_000L) / aacSampleRate
                             encoder.queueInputBuffer(inIdx, 0, toWrite, ptsUs, 0)
                             offset += toWrite
                             totalSamplesQueued += toWrite / bytesPerFrame
@@ -1334,7 +1530,7 @@ internal object LyricMotionPosterEncoder {
                             packets += EncodedAudioPacket(
                                 data = pkt,
                                 presentationTimeUs = info.presentationTimeUs.coerceAtLeast(0L),
-                                flags = info.flags,
+                                flags = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv(),
                             )
                         }
                         encoder.releaseOutputBuffer(outIdx, false)
@@ -1351,6 +1547,22 @@ internal object LyricMotionPosterEncoder {
 
         val finalFormat = outputFormat ?: return null
         return if (packets.isNotEmpty()) PreparedAudioTrack(finalFormat, packets) else null
+    }
+
+    private fun downsamplePcm16(pcm: ByteArray, srcRate: Int, dstRate: Int, channels: Int): ByteArray {
+        val srcFrames = pcm.size / (channels * 2)
+        val dstFrames = ((srcFrames.toLong() * dstRate) / srcRate.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+        val out = ByteArray(dstFrames * channels * 2)
+        val inBb = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val outBb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        for (f in 0 until dstFrames) {
+            val sf = (f * ratio).toInt().coerceIn(0, srcFrames - 1)
+            for (c in 0 until channels) {
+                outBb.putShort((f * channels + c) * 2, inBb.getShort((sf * channels + c) * 2))
+            }
+        }
+        return out
     }
 
     private fun applyPcmFade(pcm: ByteArray, sampleRate: Int, channels: Int, fadeInMs: Int, fadeOutMs: Int) {

@@ -56,7 +56,14 @@ import com.cloudwrist.music.data.LyricLine
 import com.cloudwrist.music.data.LyricTimeline
 import com.cloudwrist.music.data.LyricsResult
 import com.cloudwrist.music.data.NetEaseComment
+import com.cloudwrist.music.data.FestivalPosterEngine
+import com.cloudwrist.music.data.FestivalThemeManager
+import com.cloudwrist.music.data.FestivalThemeSpec
 import com.cloudwrist.music.data.NetEaseDirectRepository
+import com.cloudwrist.music.data.ZodiacYearTheme
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +80,7 @@ enum class PosterBackgroundStyle(
     MIDNIGHT("午夜纯黑", true, false),
     CREAM_PAPER("奶油纸白", true, true),
     EASTERN_INK("东方素笺", true, true),
+    FESTIVAL("节日限定", true, false),
 }
 
 enum class PosterExportMode(val label: String) {
@@ -168,6 +176,8 @@ internal object LyricSharePosterRenderer {
         artwork: Bitmap?,
         lines: List<LyricLine>,
         style: PosterBackgroundStyle,
+        festivalTheme: FestivalThemeSpec? = null,
+        zodiacYear: ZodiacYearTheme? = null,
         includeTranslation: Boolean,
         includeRomanization: Boolean = false,
         aspectRatio: PosterAspectRatio = PosterAspectRatio.AUTO,
@@ -184,14 +194,23 @@ internal object LyricSharePosterRenderer {
         val scale = width.toFloat() / 1080f
         val padH = 92f * scale
         val contentWidth = (width - padH * 2).toInt()
-        val isLight = style.isLight
+        val activeFestival = if (style == PosterBackgroundStyle.FESTIVAL) festivalTheme else null
+        val isLight = activeFestival?.isLight ?: style.isLight
         val isEastern = style == PosterBackgroundStyle.EASTERN_INK
         val primaryText = when {
+            activeFestival != null -> FestivalPosterRenderer.parseColorSafe(
+                activeFestival.primaryTextHex,
+                if (isLight) AndroidColor.rgb(34, 30, 26) else AndroidColor.WHITE,
+            )
             isEastern -> AndroidColor.rgb(34, 30, 26)
             isLight -> AndroidColor.rgb(24, 24, 28)
             else -> AndroidColor.WHITE
         }
         val secondaryText = when {
+            activeFestival != null -> FestivalPosterRenderer.parseColorSafe(
+                activeFestival.secondaryTextHex,
+                if (isLight) AndroidColor.argb(185, 52, 45, 38) else AndroidColor.argb(198, 255, 255, 255),
+            )
             isEastern -> AndroidColor.argb(190, 52, 45, 38)
             isLight -> AndroidColor.argb(175, 24, 24, 28)
             else -> AndroidColor.argb(192, 255, 255, 255)
@@ -313,6 +332,8 @@ internal object LyricSharePosterRenderer {
             artist = artist,
             artwork = artwork,
             style = style,
+            festivalTheme = activeFestival,
+            zodiacYear = zodiacYear,
             includeQrCode = includeQrCode,
             qrFooterFeedbackHint = qrFooterFeedbackHint,
             cardShadow = cardShadow,
@@ -439,25 +460,42 @@ internal object LyricSharePosterRenderer {
         artist: String,
         artwork: Bitmap?,
         style: PosterBackgroundStyle,
+        festivalTheme: FestivalThemeSpec? = null,
+        zodiacYear: ZodiacYearTheme? = null,
         includeQrCode: Boolean,
         cardShadow: Boolean,
         songShareUrl: String?,
         qrFooterFeedbackHint: Boolean = true,
     ) {
         val padH = 92f * scale
-        val isLight = style.isLight
+        val activeFestival = if (style == PosterBackgroundStyle.FESTIVAL) festivalTheme else null
+        val isLight = activeFestival?.isLight ?: style.isLight
         val isEastern = style == PosterBackgroundStyle.EASTERN_INK
         val primaryText = when {
+            activeFestival != null -> FestivalPosterRenderer.parseColorSafe(
+                activeFestival.primaryTextHex,
+                if (isLight) AndroidColor.rgb(34, 30, 26) else AndroidColor.WHITE,
+            )
             isEastern -> AndroidColor.rgb(34, 30, 26)
             isLight -> AndroidColor.rgb(24, 24, 28)
             else -> AndroidColor.WHITE
         }
         val secondaryText = when {
+            activeFestival != null -> FestivalPosterRenderer.parseColorSafe(
+                activeFestival.secondaryTextHex,
+                if (isLight) AndroidColor.argb(185, 52, 45, 38) else AndroidColor.argb(198, 255, 255, 255),
+            )
             isEastern -> AndroidColor.argb(190, 52, 45, 38)
             isLight -> AndroidColor.argb(175, 24, 24, 28)
             else -> AndroidColor.argb(192, 255, 255, 255)
         }
         val mutedText = when {
+            activeFestival != null -> AndroidColor.argb(
+                if (isLight) 155 else 168,
+                AndroidColor.red(secondaryText),
+                AndroidColor.green(secondaryText),
+                AndroidColor.blue(secondaryText),
+            )
             isEastern -> AndroidColor.argb(145, 68, 59, 49)
             isLight -> AndroidColor.argb(130, 24, 24, 28)
             else -> AndroidColor.argb(140, 255, 255, 255)
@@ -465,7 +503,11 @@ internal object LyricSharePosterRenderer {
         val harmonyBase = harmonyTypeface(context)
         val harmonyBold = harmonyBoldTypeface(context)
 
-        drawBackground(canvas, width, height, artwork, style)
+        if (activeFestival != null) {
+            FestivalPosterRenderer.drawFestivalBackground(canvas, width, height, scale, activeFestival)
+        } else {
+            drawBackground(canvas, width, height, artwork, style)
+        }
 
         val hasCardFrame = style.supportsCardShadow && cardShadow
         if (hasCardFrame) {
@@ -518,6 +560,27 @@ internal object LyricSharePosterRenderer {
                 color = AndroidColor.argb(22, 94, 78, 60)
             }
             canvas.drawRoundRect(innerRect, 18f * scale, 18f * scale, innerBorder)
+        }
+        if (activeFestival != null) {
+            FestivalPosterRenderer.drawFestivalFrame(canvas, width, height, scale, activeFestival, hasCardFrame)
+            val resolvedZodiac = zodiacYear ?: run {
+                val cal = Calendar.getInstance()
+                FestivalPosterEngine.resolveDisplayZodiac(
+                    activeFestival,
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH) + 1,
+                    cal.get(Calendar.DAY_OF_MONTH),
+                )
+            }
+            FestivalPosterRenderer.drawFestivalAndZodiacEmblem(
+                canvas = canvas,
+                width = width,
+                scale = scale,
+                theme = activeFestival,
+                zodiac = resolvedZodiac,
+                harmonyBold = harmonyBold,
+                harmonyBase = harmonyBase,
+            )
         }
 
         val topGap = 96f * scale
@@ -612,9 +675,23 @@ internal object LyricSharePosterRenderer {
             "CloudWrist Music • Lyrics Card"
         }
         canvas.drawText(footerSub, padH, footerCenterY + 30f * scale, subBrandPaint)
-        // Dedicated Eastern vermilion seal ("云腕") exclusively paired with EASTERN_INK style,
+        // Dedicated Eastern vermilion seal ("云腕" or festival seal) exclusively paired with EASTERN_INK / FESTIVAL styles,
         // optically centered against the brand title glyph bounds using FontMetrics.
-        if (isEastern) {
+        if (activeFestival != null) {
+            val brandWidth = brandPaint.measureText("云腕音乐")
+            val sealLeft = padH + brandWidth + 14f * scale
+            FestivalPosterRenderer.drawOpticallyCenteredSeal(
+                canvas = canvas,
+                sealLeft = sealLeft,
+                brandBaselineY = brandBaselineY,
+                brandMetrics = brandPaint.fontMetrics,
+                scale = scale,
+                sealChars = activeFestival.sealChars,
+                sealBgColor = FestivalPosterRenderer.parseColorSafe(activeFestival.sealBgHex, AndroidColor.argb(232, 182, 54, 46)),
+                sealTextColor = FestivalPosterRenderer.parseColorSafe(activeFestival.sealTextHex, AndroidColor.rgb(250, 246, 238)),
+                harmonyBold = harmonyBold,
+            )
+        } else if (isEastern) {
             val brandWidth = brandPaint.measureText("云腕音乐")
             val brandMetrics = brandPaint.fontMetrics
             val brandVisualCenterY = brandBaselineY + (brandMetrics.ascent + brandMetrics.descent) / 2f
@@ -792,6 +869,9 @@ internal object LyricSharePosterRenderer {
                     canvas.drawLine(0f, fy, width.toFloat(), fy, fiberPaint)
                     fy += stepY
                 }
+            }
+            PosterBackgroundStyle.FESTIVAL -> {
+                canvas.drawColor(AndroidColor.rgb(245, 241, 232))
             }
         }
     }
@@ -1039,6 +1119,38 @@ internal fun LyricSharePosterPage(
         val saved = posterPrefs.getString("bg_style", PosterBackgroundStyle.BLUR_COVER.name)
         mutableStateOf(PosterBackgroundStyle.entries.firstOrNull { it.name == saved } ?: PosterBackgroundStyle.BLUR_COVER)
     }
+    LaunchedEffect(Unit) {
+        FestivalThemeManager.ensureCacheLoaded(context)
+        FestivalThemeManager.syncHotUpdate(context, force = false)
+    }
+    val festivalCatalog by FestivalThemeManager.state.collectAsState()
+    val todayCal = remember { Calendar.getInstance() }
+    val todayYear = todayCal.get(Calendar.YEAR)
+    val todayMonth = todayCal.get(Calendar.MONTH) + 1
+    val todayDay = todayCal.get(Calendar.DAY_OF_MONTH)
+    val todayActiveFestival = remember(festivalCatalog.themes, todayYear, todayMonth, todayDay) {
+        FestivalPosterEngine.resolveActiveFestival(festivalCatalog.themes, todayYear, todayMonth, todayDay)
+    }
+    var selectedFestivalId by remember(todayActiveFestival?.id) {
+        val savedId = posterPrefs.getString("festival_id", null)
+        val initial = todayActiveFestival?.id
+            ?: savedId?.takeIf { id -> festivalCatalog.themes.any { it.id == id } }
+            ?: festivalCatalog.themes.firstOrNull { it.id == "spring_festival" }?.id
+            ?: festivalCatalog.themes.firstOrNull()?.id
+            ?: "spring_festival"
+        mutableStateOf(initial)
+    }
+    LaunchedEffect(selectedFestivalId) {
+        posterPrefs.edit().putString("festival_id", selectedFestivalId).apply()
+    }
+    val activeFestivalTheme = remember(festivalCatalog.themes, selectedFestivalId) {
+        festivalCatalog.themes.firstOrNull { it.id == selectedFestivalId } ?: festivalCatalog.themes.firstOrNull()
+    }
+    val activeZodiacYear = remember(activeFestivalTheme, festivalCatalog.yearlyOverrides, todayYear, todayMonth, todayDay) {
+        activeFestivalTheme?.let {
+            FestivalPosterEngine.resolveDisplayZodiac(it, todayYear, todayMonth, todayDay, festivalCatalog.yearlyOverrides)
+        }
+    }
     var includeTranslation by remember { mutableStateOf(posterPrefs.getBoolean("include_translation", true)) }
     var includeRomanization by remember { mutableStateOf(posterPrefs.getBoolean("include_romanization", false)) }
     var aspectRatio by remember {
@@ -1065,7 +1177,10 @@ internal fun LyricSharePosterPage(
     var customCommentAuthor by remember { mutableStateOf(posterPrefs.getString("custom_comment_author", "").orEmpty()) }
 
     LaunchedEffect(
-        exportMode, bgStyle, includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint,
+        exportMode, bgStyle,
+        activeFestivalTheme,
+        activeZodiacYear,
+        includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint,
         cardShadow, commentMode, customCommentText, customCommentAuthor,
     ) {
         posterPrefs.edit()
@@ -1153,6 +1268,10 @@ internal fun LyricSharePosterPage(
                 artwork = artwork,
                 lines = selectedLines,
                 style = bgStyle,
+
+                festivalTheme = activeFestivalTheme,
+
+                zodiacYear = activeZodiacYear,
                 includeTranslation = includeTranslation,
                 includeRomanization = includeRomanization,
                 aspectRatio = aspectRatio,
@@ -1286,6 +1405,10 @@ internal fun LyricSharePosterPage(
                                             artwork = artwork,
                                             lines = selectedLines,
                                             style = bgStyle,
+
+                                            festivalTheme = activeFestivalTheme,
+
+                                            zodiacYear = activeZodiacYear,
                                             includeTranslation = includeTranslation,
                                             includeRomanization = includeRomanization,
                                             aspectRatio = aspectRatio,
@@ -1327,6 +1450,10 @@ internal fun LyricSharePosterPage(
                                     allLines = allLines,
                                     selectedIndices = selectedIndices,
                                     style = bgStyle,
+
+                                    festivalTheme = activeFestivalTheme,
+
+                                    zodiacYear = activeZodiacYear,
                                     includeTranslation = includeTranslation,
                                     includeRomanization = includeRomanization,
                                     aspectRatio = aspectRatio,
@@ -1499,6 +1626,82 @@ internal fun LyricSharePosterPage(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                    }
+                }
+                if (bgStyle == PosterBackgroundStyle.FESTIVAL) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        festivalCatalog.themes.forEach { ft ->
+                            val isSel = ft.id == selectedFestivalId
+                            val isToday = ft.id == todayActiveFestival?.id
+                            Box(
+                                Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(
+                                        if (isSel) MaterialTheme.colorScheme.tertiaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    )
+                                    .clickable { selectedFestivalId = ft.id }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (isToday) "${ft.shortLabel}·今日" else ft.shortLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) MaterialTheme.colorScheme.onTertiaryContainer else Color.White,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val zodiacLabel = activeZodiacYear?.let { "${it.stemBranch}${it.animal}年 · ${it.auspiciousPhrase}" }.orEmpty()
+                        Text(
+                            text = if (activeFestivalTheme?.includeZodiacBadge == true && zodiacLabel.isNotBlank()) {
+                                "${activeFestivalTheme.name} · $zodiacLabel"
+                            } else {
+                                activeFestivalTheme?.name ?: "节日限定"
+                            },
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable(enabled = !festivalCatalog.syncing) {
+                                    scope.launch {
+                                        val msg = FestivalThemeManager.syncHotUpdate(context, force = true)
+                                        if (msg.isNotBlank()) {
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                if (festivalCatalog.syncing) "更新中…" else "热更新 ${festivalCatalog.bundleVersion}",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
