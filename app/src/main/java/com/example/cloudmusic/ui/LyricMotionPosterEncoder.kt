@@ -295,7 +295,8 @@ internal object LyricMotionPosterEncoder {
             val lyricsGap = 40f * scale
             val transGap = 14f * scale
             val lyricsToFooterGap = (if (activeFestival != null) 148f else 80f) * scale
-            val footerHeight = if (style.supportsCardShadow && cardShadow) 196f * scale else 168f * scale
+            val hasAnyFrame = (style.supportsCardShadow && cardShadow) || activeFestival != null || style == PosterBackgroundStyle.EASTERN_INK
+            val footerHeight = if (hasAnyFrame) 216f * scale else 168f * scale
 
             var cursorY = topGap + coverSize + headerToLyricsGap
             val blocks = sortedIdx.mapIndexed { pos, lineIdx ->
@@ -1202,7 +1203,7 @@ internal object LyricMotionPosterEncoder {
                 }
                 if (res != null && res.packets.isNotEmpty()) return@withContext res
             } finally {
-                runCatching { tmpLocalHttp?.delete() }
+                if (tmpLocalHttp?.name?.startsWith("tmp_audio_") == true) runCatching { tmpLocalHttp?.delete() }
             }
         }
 
@@ -1212,7 +1213,7 @@ internal object LyricMotionPosterEncoder {
             if (externalTrack.directStreamUrl.startsWith("http")) {
                 candidateUrls.add(externalTrack.directStreamUrl.trim())
             }
-            for (q in listOf(NetEaseQuality.EXHIGH, NetEaseQuality.STANDARD)) {
+            for (q in listOf(NetEaseQuality.STANDARD, NetEaseQuality.EXHIGH)) {
                 val resolved = runCatching { externalRepository.resolveStreamAudio(externalTrack, q)?.url }.getOrNull()
                 if (!resolved.isNullOrBlank() && resolved.startsWith("http")) {
                     candidateUrls.add(resolved.trim())
@@ -1228,7 +1229,7 @@ internal object LyricMotionPosterEncoder {
                     }
                     if (res != null && res.packets.isNotEmpty()) return@withContext res
                 } finally {
-                    runCatching { downloaded.delete() }
+                    if (downloaded.name.startsWith("tmp_audio_")) runCatching { downloaded.delete() }
                 }
             }
         }
@@ -1249,7 +1250,7 @@ internal object LyricMotionPosterEncoder {
                     }
                     if (res != null && res.packets.isNotEmpty()) return@withContext res
                 } finally {
-                    runCatching { downloaded.delete() }
+                    if (downloaded.name.startsWith("tmp_audio_")) runCatching { downloaded.delete() }
                 }
             }
         }
@@ -1267,12 +1268,24 @@ internal object LyricMotionPosterEncoder {
             lowerPath.endsWith(".wav") -> ".wav"
             else -> ".mp3"
         }
+        val cacheKey = urlStr.substringBefore("?").hashCode().toUInt().toString(16)
+        val cached = File(dir, "cached_audio_$cacheKey$ext")
+        if (cached.exists() && cached.length() > 8_192L) {
+            cached.setLastModified(System.currentTimeMillis())
+            return cached
+        }
+        // Keep cache directory tidy (at most 5 cached audio clips)
+        dir.listFiles { f -> f.name.startsWith("cached_audio_") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(5)
+            ?.forEach { runCatching { it.delete() } }
+
         val target = File(dir, "tmp_audio_${System.currentTimeMillis()}$ext")
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 20_000
+                connectTimeout = 6_000
+                readTimeout = 12_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
                 when {
@@ -1291,7 +1304,7 @@ internal object LyricMotionPosterEncoder {
             val maxBytes = 40L * 1024L * 1024L
             conn.inputStream.use { input ->
                 FileOutputStream(target).use { output ->
-                    val buf = ByteArray(16 * 1024)
+                    val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
@@ -1301,7 +1314,9 @@ internal object LyricMotionPosterEncoder {
                     }
                 }
             }
-            if (target.length() > 1024L) target else {
+            if (target.length() > 8_192L) {
+                if (target.renameTo(cached)) cached else target
+            } else {
                 target.delete()
                 null
             }

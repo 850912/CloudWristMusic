@@ -321,7 +321,8 @@ internal object LyricSharePosterRenderer {
         } else 0f
         val lyricsToCommentGap = if (commentLayout != null) 46f * scale else 0f
         val lyricsToFooterGap = (if (activeFestival != null) 148f else 80f) * scale
-        val footerHeight = if (style.supportsCardShadow && cardShadow) 196f * scale else 168f * scale
+        val hasAnyFrame = (style.supportsCardShadow && cardShadow) || activeFestival != null || style == PosterBackgroundStyle.EASTERN_INK
+        val footerHeight = if (hasAnyFrame) 216f * scale else 168f * scale
         val rawContentPx = topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight
         val rawCanonical1080 = (rawContentPx / scale).toInt()
         val canonical1080 = resolvePosterCanonical1080Height(rawCanonical1080, aspectRatio, allowExtendedStaticHeight = true)
@@ -520,7 +521,8 @@ internal object LyricSharePosterRenderer {
         val harmonyBold = harmonyBoldTypeface(context)
 
         val hasCardFrame = style.supportsCardShadow && cardShadow
-        val footerHeightForArt = if (hasCardFrame) 196f * scale else 168f * scale
+        val hasAnyFrame = hasCardFrame || activeFestival != null || isEastern
+        val footerHeightForArt = if (hasAnyFrame) 216f * scale else 168f * scale
         val footerTopForArt = height - footerHeightForArt
         if (activeFestival != null) {
             FestivalPosterRenderer.drawFestivalBackground(
@@ -657,6 +659,9 @@ internal object LyricSharePosterRenderer {
             }
             canvas.drawRoundRect(coverRect, 28f * scale, 28f * scale, fallbackPaint)
         }
+        if (activeFestival != null) {
+            FestivalPosterRenderer.drawAlbumCoverMat(canvas, coverRect, scale, activeFestival)
+        }
 
         val metaX = padH + coverSize + 34f * scale
         val festivalRightReserve = if (activeFestival != null) 68f * scale else 0f
@@ -694,10 +699,15 @@ internal object LyricSharePosterRenderer {
         artistLayout.draw(canvas)
         canvas.restore()
 
-        val cardInset = if (hasCardFrame) 34f * scale else 0f
-        val footerHeight = if (hasCardFrame) 196f * scale else 168f * scale
+        val footerBottomInset = when {
+            hasCardFrame && (activeFestival != null || isEastern) -> 56f * scale
+            hasCardFrame -> 40f * scale
+            activeFestival != null || isEastern -> 62f * scale
+            else -> 0f
+        }
+        val footerHeight = footerHeightForArt
         val footerTop = height - footerHeight
-        val footerBottom = height - cardInset
+        val footerBottom = height - footerBottomInset
         val innerFooterHeight = (footerBottom - footerTop).coerceAtLeast(128f * scale)
         val footerCenterY = footerTop + innerFooterHeight / 2f
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -795,7 +805,7 @@ internal object LyricSharePosterRenderer {
         }
 
         if (includeQrCode) {
-            val qrOuterSize = 114f * scale
+            val qrOuterSize = (if (hasAnyFrame) 106f else 114f) * scale
             val qrPad = 6f * scale
             val qrInnerPx = (qrOuterSize - qrPad * 2f).toInt().coerceAtLeast(256)
             val generatedSongQr = if (!qrFooterFeedbackHint) {
