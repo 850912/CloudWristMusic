@@ -1233,6 +1233,22 @@ class MusicService : MediaSessionService() {
         return true
     }
 
+    internal fun moveNetEaseItem(fromIndex: Int, toIndex: Int): Boolean {
+        if (fromIndex !in netEaseQueue.indices || toIndex !in netEaseQueue.indices || fromIndex == toIndex) return false
+        val mutable = netEaseQueue.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        netEaseIndex = when {
+            netEaseIndex == fromIndex -> toIndex
+            fromIndex < netEaseIndex && toIndex >= netEaseIndex -> netEaseIndex - 1
+            fromIndex > netEaseIndex && toIndex <= netEaseIndex -> netEaseIndex + 1
+            else -> netEaseIndex
+        }
+        netEaseQueue = mutable
+        NetEasePlaybackHost.updateQueue(netEaseQueue, netEaseIndex)
+        return true
+    }
+
     internal fun clearActiveQueue() {
         clearNetEaseQueue()
         clearExternalQueue()
@@ -1389,25 +1405,28 @@ class MusicService : MediaSessionService() {
     private fun extractReplayGainDb(metadata: androidx.media3.common.Metadata?): Float? {
         if (metadata == null) return null
         val rgRegex = Regex("""([+-]?\d+(?:\.\d+)?)\s*dB""", RegexOption.IGNORE_CASE)
+        val q78Regex = Regex("""value\s*=\s*([+-]?\d+)""", RegexOption.IGNORE_CASE)
+        var albumFallback: Float? = null
         for (i in 0 until metadata.length()) {
             val raw = metadata.get(i).toString()
             val upper = raw.uppercase()
-            if ("REPLAYGAIN_TRACK_GAIN" in upper || "R128_TRACK_GAIN" in upper) {
-                val m = rgRegex.find(raw)
-                val parsed = m?.groupValues?.getOrNull(1)?.toFloatOrNull()
-                if (parsed != null && parsed.isFinite()) {
-                    return parsed.coerceIn(-12f, 12f)
-                }
-                if ("R128_TRACK_GAIN" in upper) {
-                    val intMatch = Regex("""value\s*=\s*([+-]?\d+)""", RegexOption.IGNORE_CASE).find(raw)
-                    val q78 = intMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    if (q78 != null) {
-                        return (q78 / 256.0f).coerceIn(-12f, 12f)
-                    }
+            val isTrack = "REPLAYGAIN_TRACK_GAIN" in upper || "R128_TRACK_GAIN" in upper
+            val isAlbum = "REPLAYGAIN_ALBUM_GAIN" in upper || "R128_ALBUM_GAIN" in upper
+            if (isTrack || isAlbum) {
+                val parsed = rgRegex.find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                    ?.takeIf { it.isFinite() }
+                    ?.coerceIn(-12f, 12f)
+                    ?: if ("R128_" in upper) {
+                        q78Regex.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            ?.let { (it / 256f).coerceIn(-12f, 12f) }
+                    } else null
+                if (parsed != null) {
+                    if (isTrack) return parsed
+                    if (albumFallback == null) albumFallback = parsed
                 }
             }
         }
-        return null
+        return albumFallback
     }
 
     private fun promoteLightweightForegroundIfNeeded() {

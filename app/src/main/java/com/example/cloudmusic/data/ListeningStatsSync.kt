@@ -521,6 +521,7 @@ object ListeningStatsSync {
         hostInput: String,
         track: DownloadedNetEaseTrack,
         socketFactory: javax.net.SocketFactory? = null,
+        onProgress: ((sentBytes: Long, totalBytes: Long, bytesPerSec: Long) -> Unit)? = null,
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(hostInput) ?: return@withContext (false to "未找到手表 IP，请先在同步页输入或等待发现")
         val file = File(track.filePath)
@@ -550,6 +551,9 @@ object ListeningStatsSync {
                     "X-Track-Ext: $ext\r\n" +
                     "Connection: close\r\n\r\n"
                 out.write(reqHeader.toByteArray(Charsets.US_ASCII))
+                val startNs = System.nanoTime()
+                var lastReportNs = startNs
+                var sentTotal = 0L
                 file.inputStream().buffered(32 * 1024).use { fis ->
                     val buf = ByteArray(32 * 1024)
                     var remaining = fileLen
@@ -558,6 +562,14 @@ object ListeningStatsSync {
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         remaining -= n
+                        sentTotal += n
+                        val nowNs = System.nanoTime()
+                        if (onProgress != null && (nowNs - lastReportNs >= 250_000_000L || remaining == 0L)) {
+                            val elapsedSec = ((nowNs - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                            val bps = (sentTotal / elapsedSec).toLong()
+                            onProgress(sentTotal, fileLen, bps)
+                            lastReportNs = nowNs
+                        }
                     }
                 }
                 out.flush()

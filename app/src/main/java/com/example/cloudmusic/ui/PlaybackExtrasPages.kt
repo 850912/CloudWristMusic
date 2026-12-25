@@ -67,6 +67,18 @@ internal fun SleepTimerPage(
             )
         }
         if (state.active) {
+            if (!state.endOfTrack) {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.MoreTime,
+                        title = "延长 5 分钟",
+                        subtitle = "在当前剩余时间上再加 5 分钟",
+                        click = { PlaybackExtrasHost.extendSleepTimerMinutes(5) },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
             item {
                 MenuRow(
                     icon = Icons.Rounded.TimerOff,
@@ -82,19 +94,19 @@ internal fun SleepTimerPage(
             MenuRow(
                 icon = Icons.Rounded.MusicOff,
                 title = "播完本首后停止",
-                subtitle = "当前曲目结束时自动暂停",
+                subtitle = "当前曲目自然播完后自动暂停",
                 click = onSetEndOfTrack,
                 selected = state.active && state.endOfTrack,
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
         }
-        val presets = listOf(15, 30, 45, 60)
+        val presets = listOf(10, 15, 30, 45, 60, 90)
         items(presets, key = { it }) { mins ->
             MenuRow(
                 icon = Icons.Rounded.Bedtime,
                 title = "$mins 分钟后停止",
-                subtitle = "最后 4 秒平滑淡出暂停",
+                subtitle = "最后 10 秒平滑淡出暂停",
                 click = { onSetMinutes(mins) },
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
@@ -110,6 +122,7 @@ internal fun PlayQueuePage(
     onJump: (Int) -> Unit,
     onRemove: (Int) -> Unit,
     onMoveNext: ((Int) -> Unit)? = null,
+    onMoveItem: ((Int, Int) -> Unit)? = null,
     onClearQueue: (() -> Unit)? = null,
 ) {
     WatchList(compact = !LocalIsPhone.current) { spec ->
@@ -187,27 +200,51 @@ internal fun PlayQueuePage(
                     }
                     if (!entry.isCurrent && entries.size > 1) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (onMoveItem != null && idx > 0) {
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable { onMoveItem(idx, idx - 1) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowUp, "上移", Modifier.size(15.dp), tint = Color.White.copy(alpha = 0.85f))
+                                }
+                            }
+                            if (onMoveItem != null && idx < entries.lastIndex) {
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable { onMoveItem(idx, idx + 1) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowDown, "下移", Modifier.size(15.dp), tint = Color.White.copy(alpha = 0.85f))
+                                }
+                            }
                             if (onMoveNext != null) {
                                 Box(
                                     Modifier
-                                        .size(30.dp)
+                                        .size(28.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                                         .clickable { onMoveNext(idx) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Rounded.VerticalAlignTop, "顶到下一首", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Icon(Icons.Rounded.VerticalAlignTop, "顶到下一首", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                                 }
                             }
                             Box(
                                 Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.08f))
                                     .clickable { onRemove(idx) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.Close, "移出队列", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.Rounded.Close, "移出队列", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     } else if (entry.isCurrent) {
@@ -248,6 +285,7 @@ internal fun AudioEffectsPage(
     val lrBalance by com.cloudwrist.music.playback.PlaybackExtrasHost.lrBalance.collectAsStateWithLifecycle()
     val skipSilence by com.cloudwrist.music.playback.PlaybackExtrasHost.skipSilence.collectAsStateWithLifecycle()
     val audioPathInfo by com.cloudwrist.music.playback.PlaybackExtrasHost.audioPathInfo.collectAsStateWithLifecycle()
+    val detectedReplayGainDb by com.cloudwrist.music.playback.PlaybackExtrasHost.detectedReplayGainDb.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptics = rememberWatchHaptics()
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -510,8 +548,12 @@ internal fun AudioEffectsPage(
         if (onToggleLoudnessNorm != null) {
             item {
                 ToggleRow(
-                    title = "跨平台响度均衡",
-                    subtitle = "统一不同歌曲音量差异，自动防止削波爆音",
+                    title = "ReplayGain 响度均衡",
+                    subtitle = if (kotlin.math.abs(detectedReplayGainDb) >= 0.05f) {
+                        "已读取本曲 ReplayGain %+.1f dB · 统一不同专辑音量".format(detectedReplayGainDb)
+                    } else {
+                        "自动读取音频内嵌 ReplayGain 标签，统一不同歌曲音量差异"
+                    },
                     checked = loudnessNorm,
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),

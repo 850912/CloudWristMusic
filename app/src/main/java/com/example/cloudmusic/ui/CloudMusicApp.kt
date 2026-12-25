@@ -2148,6 +2148,11 @@ fun CloudMusicApp(
                                                         Toast.makeText(context, "已置顶为下一首播放", Toast.LENGTH_SHORT).show()
                                                     }
                                                 },
+                                                onMoveItem = { from, to ->
+                                                    if (playerConnection.moveQueueItem(from, to)) {
+                                                        queueNonce++
+                                                    }
+                                                },
                                                 onClearQueue = {
                                                     playerConnection.clearQueue()
                                                     queueNonce++

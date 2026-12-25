@@ -121,6 +121,48 @@ object PlaylistAndLyricExporter {
         return writeTextToPublicMusic(context, "CloudWristMusic/Playlists", fileName, "audio/x-mpegurl", m3u)
     }
 
+    /**
+     * Matches parsed M3U / M3U8 entries to the user's local library by exact path/URI,
+     * filename stem, or normalized title (+ artist when available).
+     */
+    fun matchM3uEntriesToSongs(entries: List<M3uEntry>, allSongs: List<Song>): List<Song> {
+        if (entries.isEmpty() || allSongs.isEmpty()) return emptyList()
+        val byUri = allSongs.associateBy { it.contentUri }
+        val byPath = allSongs.mapNotNull { s -> s.filePath?.takeIf { it.isNotBlank() }?.let { it to s } }.toMap()
+        val byFileName = allSongs.mapNotNull { s ->
+            s.filePath?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase()?.takeIf { it.isNotBlank() }?.let { it to s }
+        }.toMap()
+        fun norm(s: String): String = s.lowercase().replace(Regex("[\\s\\-_()（）\\[\\]【】·'\".,!?]+"), "")
+        val byTitleArtist = allSongs.associateBy { norm(it.title) + "|" + norm(it.artist) }
+        val byTitle = allSongs.associateBy { norm(it.title) }
+
+        val matched = LinkedHashSet<Song>()
+        for (entry in entries) {
+            val raw = entry.pathOrUri.trim()
+            val fileName = raw.substringAfterLast('/').substringAfterLast('\\').lowercase()
+            val hit = byUri[raw]
+                ?: byPath[raw]
+                ?: byFileName[fileName]
+                ?: if (entry.artist.isNotBlank()) byTitleArtist[norm(entry.title) + "|" + norm(entry.artist)] else null
+                ?: byTitle[norm(entry.title)]
+            if (hit != null) matched.add(hit)
+        }
+        return matched.toList()
+    }
+
+    fun scanSavedM3u8Files(context: Context): List<File> {
+        val dirs = listOfNotNull(
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "CloudWristMusic/Playlists"),
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, "CloudWristMusic/Playlists") },
+        )
+        return dirs
+            .filter { it.isDirectory }
+            .flatMap { d -> d.listFiles()?.toList().orEmpty() }
+            .filter { it.isFile && (it.name.endsWith(".m3u8", ignoreCase = true) || it.name.endsWith(".m3u", ignoreCase = true)) }
+            .distinctBy { it.canonicalPath }
+            .sortedByDescending { it.lastModified() }
+    }
+
     private fun writeTextToPublicMusic(
         context: Context,
         subDir: String,

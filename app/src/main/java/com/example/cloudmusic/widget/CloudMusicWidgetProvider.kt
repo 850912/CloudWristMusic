@@ -119,6 +119,12 @@ class CloudMusicWidgetProvider : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_cloud_music)
             views.setTextViewText(R.id.widget_title, snapshot.title)
             views.setTextViewText(R.id.widget_artist, snapshot.artist)
+            if (snapshot.currentLyric.isNotBlank()) {
+                views.setViewVisibility(R.id.widget_lyric, android.view.View.VISIBLE)
+                views.setTextViewText(R.id.widget_lyric, "♪ ${snapshot.currentLyric}")
+            } else {
+                views.setViewVisibility(R.id.widget_lyric, android.view.View.GONE)
+            }
             views.setImageViewResource(
                 R.id.widget_play_pause,
                 if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,

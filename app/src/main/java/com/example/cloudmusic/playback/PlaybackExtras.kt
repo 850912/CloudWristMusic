@@ -125,6 +125,9 @@ internal object PlaybackExtrasHost {
     private val _audioPathInfo = MutableStateFlow("原声直出（无染色）")
     val audioPathInfo: StateFlow<String> = _audioPathInfo.asStateFlow()
 
+    private val _detectedReplayGainDb = MutableStateFlow(0f)
+    val detectedReplayGainDb: StateFlow<Float> = _detectedReplayGainDb.asStateFlow()
+
     fun clampCrossfadeSeconds(seconds: Int): Int = seconds.coerceIn(0, 5)
 
     fun attach(target: MusicService) {
@@ -137,6 +140,16 @@ internal object PlaybackExtrasHost {
 
     fun setSleepTimerMinutes(minutes: Int) {
         service?.startSleepTimerMinutes(minutes)
+    }
+
+    fun extendSleepTimerMinutes(extraMinutes: Int) {
+        val cur = _sleepTimer.value
+        if (cur.active && !cur.endOfTrack) {
+            val nextMins = ((cur.remainingMs + extraMinutes * 60_000L + 59_999L) / 60_000L).toInt().coerceIn(1, 240)
+            service?.startSleepTimerMinutes(nextMins)
+        } else {
+            service?.startSleepTimerMinutes(extraMinutes)
+        }
     }
 
     fun setSleepTimerEndOfTrack() {
@@ -302,6 +315,12 @@ internal object PlaybackExtrasHost {
     }
 
     fun moveNetEaseToNext(index: Int): Boolean = service?.moveNetEaseToNext(index) == true
+
+    fun moveNetEaseItem(fromIndex: Int, toIndex: Int): Boolean = service?.moveNetEaseItem(fromIndex, toIndex) == true
+
+    internal fun updateDetectedReplayGainDb(db: Float) {
+        _detectedReplayGainDb.value = if (db.isFinite()) db.coerceIn(-12f, 12f) else 0f
+    }
 
     fun clearActiveQueue() {
         service?.clearActiveQueue()
@@ -512,6 +531,7 @@ internal class AudioEffectsManager(context: Context) {
 
     fun setTrackReplayGainDb(gainDb: Float) {
         trackReplayGainDb = gainDb.coerceIn(-12f, 12f)
+        PlaybackExtrasHost.updateDetectedReplayGainDb(trackReplayGainDb)
         syncDspProcessor()
     }
 
@@ -844,6 +864,7 @@ internal data class WidgetPlaybackSnapshot(
     val isNetEase: Boolean,
     val bgTopColor: Int = AndroidColor.rgb(26, 26, 34),
     val bgBottomColor: Int = AndroidColor.rgb(16, 16, 22),
+    val currentLyric: String = "",
 )
 
 internal object WidgetStateStore {
@@ -936,15 +957,29 @@ internal object WidgetStateStore {
         return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
     }
 
+    @Volatile private var lastSavedLyric: String = ""
+
+    fun saveCurrentLyricAndNotify(context: Context, lyricLine: String) {
+        val clean = lyricLine.trim().take(80)
+        if (clean == lastSavedLyric) return
+        lastSavedLyric = clean
+        val app = context.applicationContext
+        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("current_lyric", clean)
+            .apply()
+        runCatching { CloudMusicWidgetProvider.requestUpdate(app) }
+    }
+
     fun load(context: Context): WidgetPlaybackSnapshot {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return WidgetPlaybackSnapshot(
             title = prefs.getString("title", "云腕音乐").orEmpty().ifBlank { "云腕音乐" },
-            artist = prefs.getString("artist", "本地与网易云直连").orEmpty().ifBlank { "本地与网易云直连" },
+            artist = prefs.getString("artist", "云起指尖，声落腕间").orEmpty().ifBlank { "云起指尖，声落腕间" },
             isPlaying = prefs.getBoolean("playing", false),
             isNetEase = prefs.getBoolean("netease", false),
             bgTopColor = prefs.getInt("bg_top", AndroidColor.rgb(26, 26, 34)),
             bgBottomColor = prefs.getInt("bg_bottom", AndroidColor.rgb(16, 16, 22)),
+            currentLyric = prefs.getString("current_lyric", "").orEmpty(),
         )
     }
 }

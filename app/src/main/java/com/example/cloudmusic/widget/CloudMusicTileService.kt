@@ -112,8 +112,17 @@ class CloudMusicTileService : TileService() {
             argb(0xFF282832.toInt()),
             argb(0xFFFFFFFF.toInt()),
         )
+        val accentArgb = if (snapshot.bgTopColor != android.graphics.Color.rgb(26, 26, 34)) {
+            val hsv = FloatArray(3)
+            android.graphics.Color.colorToHSV(snapshot.bgTopColor, hsv)
+            hsv[1] = hsv[1].coerceAtLeast(0.45f)
+            hsv[2] = hsv[2].coerceAtLeast(0.62f)
+            android.graphics.Color.HSVToColor(hsv)
+        } else {
+            0xFFEC4141.toInt()
+        }
         val primaryBtnColors = ButtonColors(
-            argb(0xFFEC4141.toInt()),
+            argb(accentArgb),
             argb(0xFFFFFFFF.toInt()),
         )
         val surfaceChipColors = ChipColors(
@@ -199,9 +208,16 @@ class CloudMusicTileService : TileService() {
                     .build(),
             )
             .addContent(
-                Text.Builder(this, snapshot.artist)
+                Text.Builder(
+                    this,
+                    if (snapshot.currentLyric.isNotBlank() && snapshot.isPlaying) {
+                        "♪ ${snapshot.currentLyric}"
+                    } else {
+                        snapshot.artist
+                    },
+                )
                     .setTypography(Typography.TYPOGRAPHY_CAPTION2)
-                    .setColor(argb(0xFFB8B8C4.toInt()))
+                    .setColor(argb(if (snapshot.currentLyric.isNotBlank() && snapshot.isPlaying) 0xFFE6E6F2.toInt() else 0xFFB8B8C4.toInt()))
                     .setMaxLines(1)
                     .build(),
             )

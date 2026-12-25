@@ -3,6 +3,8 @@ package com.cloudwrist.music.ui
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -1181,6 +1183,30 @@ private fun LocalCustomPlaylistsPanel(
                 }
             }
         } else {
+            val ctx = LocalContext.current
+            val isPhonePanel = LocalIsPhone.current
+            val importRawM3u: (String, String) -> Unit = { rawText, fallbackTitle ->
+                val (parsedTitle, entries) = PlaylistAndLyricExporter.parseM3u8(rawText)
+                val matched = PlaylistAndLyricExporter.matchM3uEntriesToSongs(entries, allSongs)
+                if (matched.isEmpty()) {
+                    Toast.makeText(ctx, "未在本地曲库匹配到歌单中的曲目（共解析 ${entries.size} 首）", Toast.LENGTH_SHORT).show()
+                } else {
+                    val plName = (parsedTitle ?: fallbackTitle).ifBlank { "导入歌单 ${playlists.size + 1}" }
+                    repo.createPlaylist(plName, matched.map { it.contentUri })
+                    Toast.makeText(ctx, "已导入「$plName」（匹配 ${matched.size}/${entries.size} 首）", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val m3uPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    runCatching {
+                        val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        val fallback = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty()
+                        importRawM3u(raw, fallback)
+                    }.onFailure {
+                        Toast.makeText(ctx, "读取 M3U 文件失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1211,6 +1237,41 @@ private fun LocalCustomPlaylistsPanel(
                 ) {
                     Text("+ 新建", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .clickable {
+                        if (isPhonePanel) {
+                            runCatching { m3uPicker.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/*", "*/*")) }
+                                .onFailure { Toast.makeText(ctx, "当前设备不支持文件选择器", Toast.LENGTH_SHORT).show() }
+                        } else {
+                            val files = PlaylistAndLyricExporter.scanSavedM3u8Files(ctx)
+                            if (files.isEmpty()) {
+                                Toast.makeText(ctx, "未在 Music/CloudWristMusic/Playlists 发现 .m3u8 文件", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val latest = files.first()
+                                runCatching {
+                                    importRawM3u(latest.readText(Charsets.UTF_8), latest.nameWithoutExtension)
+                                }.onFailure {
+                                    Toast.makeText(ctx, "导入 ${latest.name} 失败", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Rounded.FileDownload, null, Modifier.size(15.dp), tint = Accent)
+                Text(
+                    if (isPhonePanel) "导入 .m3u / .m3u8 本地歌单" else "导入已保存的 .m3u8 歌单",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White,
+                )
             }
             if (playlists.isEmpty()) {
                 Text(

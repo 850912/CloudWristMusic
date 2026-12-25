@@ -358,6 +358,21 @@ class PlayerConnection(context: Context) : Player.Listener {
         }
     }
 
+    fun moveQueueItem(fromIndex: Int, toIndex: Int): Boolean {
+        if (released || fromIndex == toIndex) return false
+        return when {
+            NetEasePlaybackHost.hasQueue() -> PlaybackExtrasHost.moveNetEaseItem(fromIndex, toIndex)
+            ExternalPlaybackHost.hasQueue() -> false
+            else -> {
+                val p = controller ?: return false
+                if (fromIndex in 0 until p.mediaItemCount && toIndex in 0 until p.mediaItemCount) {
+                    p.moveMediaItem(fromIndex, toIndex)
+                    true
+                } else false
+            }
+        }
+    }
+
     fun clearQueue() {
         if (released) return
         PlaybackExtrasHost.clearActiveQueue()

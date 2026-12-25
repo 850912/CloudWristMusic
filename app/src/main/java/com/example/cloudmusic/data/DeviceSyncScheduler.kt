@@ -749,11 +749,30 @@ internal object DeviceSyncScheduler {
                     _state.update {
                         it.copy(statusText = "增量同步歌曲 (${idx + 1}/${toSend.size})：${tr.title}")
                     }
-                    val (ok, _) = ListeningStatsSync.sendTrackToHost(
-                        hostInput = targetIp,
-                        track = tr,
-                        socketFactory = activeWifiSocketFactory(),
-                    )
+                    var ok = false
+                    for (attempt in 1..2) {
+                        val (sentOk, _) = ListeningStatsSync.sendTrackToHost(
+                            hostInput = targetIp,
+                            track = tr,
+                            socketFactory = activeWifiSocketFactory(),
+                            onProgress = { sentBytes, totalBytes, bps ->
+                                val pct = if (totalBytes > 0L) ((sentBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+                                val speedStr = if (bps >= 1024L * 1024L) {
+                                    "%.1f MB/s".format(bps / (1024.0 * 1024.0))
+                                } else {
+                                    "${(bps / 1024L).coerceAtLeast(1L)} KB/s"
+                                }
+                                _state.update {
+                                    it.copy(statusText = "同步 (${idx + 1}/${toSend.size}) ${tr.title} · $speedStr · $pct%")
+                                }
+                            },
+                        )
+                        if (sentOk) {
+                            ok = true
+                            break
+                        }
+                        if (attempt == 1) delay(600L)
+                    }
                     if (ok) {
                         transferredTracks++
                         val coverBytes = tr.coverPath.takeIf { it.isNotBlank() }

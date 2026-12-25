@@ -309,6 +309,64 @@ internal fun SettingsRootPage(
             )
         }
         item {
+            val updateScope = rememberCoroutineScope()
+            var checkingUpdate by remember { mutableStateOf(false) }
+            var updateResult by remember { mutableStateOf<com.cloudwrist.music.data.GitHubReleaseUpdate?>(null) }
+            val pkgInfo = remember(context) { runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull() }
+            val curVerName = pkgInfo?.versionName.orEmpty().ifBlank { "1.2.0.0" }
+            val curVerCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pkgInfo?.longVersionCode ?: 210L
+            } else {
+                @Suppress("DEPRECATION")
+                (pkgInfo?.versionCode ?: 210).toLong()
+            }
+            val res = updateResult
+            val updateTitle = when {
+                checkingUpdate -> "正在检查 GitHub 新版本…"
+                res?.hasUpdate == true -> "发现新版本 ${res.latestTag}"
+                else -> "检查新版本"
+            }
+            val updateSubtitle = when {
+                checkingUpdate -> "连接 GitHub Releases 核对版本"
+                res?.error != null -> res.error
+                res?.hasUpdate == true -> "点击打开下载页（${res.releaseName}）"
+                res != null -> "已是最新版本 v$curVerName (b$curVerCode)"
+                else -> "从 GitHub Releases 检测最新正式版"
+            }
+            MenuRow(
+                icon = Icons.Rounded.SystemUpdate,
+                title = updateTitle,
+                subtitle = updateSubtitle,
+                click = {
+                    if (checkingUpdate) return@MenuRow
+                    val existing = updateResult
+                    if (existing?.hasUpdate == true) {
+                        val url = existing.apkDownloadUrl ?: existing.releaseUrl
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure {
+                            android.widget.Toast.makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        return@MenuRow
+                    }
+                    checkingUpdate = true
+                    updateScope.launch {
+                        val latest = com.cloudwrist.music.data.GitHubUpdateChecker.checkLatestRelease(curVerName, curVerCode)
+                        updateResult = latest
+                        checkingUpdate = false
+                        val toastMsg = when {
+                            latest.error != null -> latest.error
+                            latest.hasUpdate -> "发现新版本 ${latest.latestTag}，再次点击即可下载"
+                            else -> "当前已是最新版本 v$curVerName"
+                        }
+                        android.widget.Toast.makeText(context, toastMsg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        item {
             val appVersion = remember(context) {
                 runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "1.0.0.0" }
             }

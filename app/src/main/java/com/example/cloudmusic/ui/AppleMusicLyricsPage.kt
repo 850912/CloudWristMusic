@@ -45,6 +45,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
@@ -752,7 +755,21 @@ internal fun AppleLyricsPage(
         Modifier
     }
 
-    val effectiveFontSize = if (isPhone) (fontSize + 11).coerceIn(24, 36) else fontSize
+    var pureMode by remember { mutableStateOf(false) }
+    var largeTextMode by remember { mutableStateOf(false) }
+    val widgetCtx = LocalContext.current
+    LaunchedEffect(scrollActive, lines) {
+        val activeLine = lines.getOrNull(scrollActive)?.text.orEmpty()
+        if (activeLine.isNotBlank()) {
+            com.cloudwrist.music.playback.WidgetStateStore.saveCurrentLyricAndNotify(widgetCtx, activeLine)
+        }
+    }
+    val baseEffectiveFontSize = if (isPhone) (fontSize + 11).coerceIn(24, 36) else fontSize
+    val effectiveFontSize = if (largeTextMode) {
+        (baseEffectiveFontSize + if (isPhone) 6 else 5).coerceAtMost(if (isPhone) 44 else 28)
+    } else {
+        baseEffectiveFontSize
+    }
     var lastInteractionMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     val currentOnImmersiveChange by rememberUpdatedState(onImmersiveChange)
 
@@ -983,7 +1000,7 @@ internal fun AppleLyricsPage(
 
         // Phone-only Apple Music compact Now-Playing top bar (auto-hides in immersive mode; zero impact on Wear OS!)
         AnimatedVisibility(
-            visible = isPhone && title.isNotBlank() && !immersive,
+            visible = isPhone && title.isNotBlank() && !immersive && !pureMode,
             enter = fadeIn(tween(220)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 2 },
             exit = fadeOut(tween(220)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter),
@@ -1029,8 +1046,46 @@ internal fun AppleLyricsPage(
                         )
                     }
                 }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (largeTextMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.12f))
+                        .clickable(role = Role.Button) {
+                            haptics.tap()
+                            largeTextMode = !largeTextMode
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "大",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (largeTextMode) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.86f),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable(role = Role.Button) {
+                            haptics.tap()
+                            pureMode = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Fullscreen,
+                        "纯享模式",
+                        Modifier.size(17.dp),
+                        tint = Color.White.copy(alpha = 0.86f),
+                    )
+                }
                 if (onTogglePlay != null) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
                             .size(38.dp)
@@ -1199,6 +1254,42 @@ internal fun AppleLyricsPage(
         }
 
         AnimatedVisibility(
+            visible = pureMode && !showLyricTools,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = if (isPhone) 14.dp else 10.dp, end = if (isPhone) 18.dp else 16.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .clickable(role = Role.Button) {
+                        haptics.tap()
+                        pureMode = false
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Rounded.FullscreenExit, "退出纯享", Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.85f))
+                Text("退出纯享", fontSize = 10.sp, color = Color.White.copy(alpha = 0.85f))
+            }
+        }
+
+        val browsedLine by remember(lines, hasIntroGap) {
+            derivedStateOf {
+                if (following || lines.isEmpty()) return@derivedStateOf null
+                val info = state.layoutInfo
+                val centerY = (info.viewportStartOffset + info.viewportEndOffset) / 2
+                val closest = info.visibleItemsInfo.minByOrNull { item ->
+                    kotlin.math.abs((item.offset + item.size / 2) - centerY)
+                } ?: return@derivedStateOf null
+                val offsetIndex = closest.index - if (hasIntroGap) 1 else 0
+                lines.getOrNull(offsetIndex)
+            }
+        }
+
+        AnimatedVisibility(
             visible = !following && synced && !showLyricTools,
             enter = fadeIn(tween(200)) +
                 scaleIn(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.84f),
@@ -1207,39 +1298,76 @@ internal fun AppleLyricsPage(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (isPhone) 90.dp else 12.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .height(36.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f))
-                    .combinedClickable(
-                        role = Role.Button,
-                        onClick = {
-                            haptics.tap()
-                            following = true
-                        },
-                        onLongClick = if (hasLyricTools) {
-                            {
-                                haptics.tap()
-                                showLyricTools = true
-                            }
-                        } else null,
-                    )
-                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    Icons.Rounded.MyLocation,
-                    null,
-                    Modifier.size(15.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-                Text(
-                    "回到当前",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                val targetBrowse = browsedLine
+                if (targetBrowse != null) {
+                    val totalSec = (targetBrowse.timeMs / 1000L).coerceAtLeast(0L)
+                    val mmss = "%02d:%02d".format(totalSec / 60L, totalSec % 60L)
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.68f))
+                            .clickable(role = Role.Button) {
+                                haptics.tap()
+                                val target = (targetBrowse.timeMs + lyricOffset).coerceAtLeast(0L)
+                                anchor.reset(target)
+                                drawClockState.longValue = target
+                                lyricClockState.longValue = target
+                                seek(targetBrowse.timeMs)
+                                following = true
+                            }
+                            .padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            if (isPhone) "跳至此句 $mmss" else "跳至 $mmss",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f))
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = {
+                                haptics.tap()
+                                following = true
+                            },
+                            onLongClick = if (hasLyricTools) {
+                                {
+                                    haptics.tap()
+                                    showLyricTools = true
+                                }
+                            } else null,
+                        )
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.MyLocation,
+                        null,
+                        Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        "回到当前",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
             }
         }
 

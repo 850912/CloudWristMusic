@@ -86,6 +86,7 @@ enum class PosterAspectRatio(val label: String, val minCanonical1080Height: Int)
     AUTO("自适应", 672),
     PORTRAIT_3_4("3:4 竖版", 1440),
     STORY_9_16("9:16 竖屏", 1920),
+    WATCH_DIAL("圆形表盘", 1080),
 }
 
 internal fun resolvePosterCanonical1080Height(
@@ -117,6 +118,9 @@ internal object LyricSharePosterRenderer {
 
     @Volatile
     private var cachedHarmonyTypeface: Typeface? = null
+
+    private fun rememberDateStamp(): String =
+        java.text.SimpleDateFormat("yyyy.MM.dd", java.util.Locale.getDefault()).format(java.util.Date())
 
     @Volatile
     private var cachedHarmonyBoldTypeface: Typeface? = null
@@ -540,13 +544,34 @@ internal object LyricSharePosterRenderer {
             textSize = 24f * scale
             typeface = harmonyBase
         }
+        val dateStamp = rememberDateStamp()
         canvas.drawText("云腕音乐", padH, footerCenterY - 8f * scale, brandPaint)
         val footerSub = if (includeQrCode && qrFooterFeedbackHint) {
-            "扫码进入反馈页 · 酷安 / 抖音"
+            "云起指尖 · 声落腕间 · 扫码反馈"
         } else {
-            "CloudWrist Music • Lyrics Card"
+            "云起指尖 · 声落腕间 · $dateStamp"
         }
         canvas.drawText(footerSub, padH, footerCenterY + 30f * scale, subBrandPaint)
+        // Subtle Eastern vermilion seal stamp ("云腕") right next to brand title
+        val brandWidth = brandPaint.measureText("云腕音乐")
+        val sealSize = 36f * scale
+        val sealLeft = padH + brandWidth + 14f * scale
+        val sealTop = footerCenterY - 34f * scale
+        val sealRect = RectF(sealLeft, sealTop, sealLeft + sealSize, sealTop + sealSize)
+        val sealPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.argb(if (isLight) 215 else 205, 198, 54, 48)
+            this.style = Paint.Style.STROKE
+            strokeWidth = (2.4f * scale).coerceAtLeast(1.2f)
+        }
+        canvas.drawRoundRect(sealRect, 6f * scale, 6f * scale, sealPaint)
+        val sealTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = sealPaint.color
+            textSize = 15f * scale
+            typeface = harmonyBold
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("云", sealRect.centerX(), sealRect.top + 16f * scale, sealTextPaint)
+        canvas.drawText("腕", sealRect.centerX(), sealRect.top + 31f * scale, sealTextPaint)
 
         if (includeQrCode) {
             val qrOuterSize = 114f * scale
