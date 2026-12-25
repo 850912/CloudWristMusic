@@ -63,11 +63,16 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-enum class PosterBackgroundStyle(val label: String, val supportsCardShadow: Boolean) {
-    BLUR_COVER("高斯模糊", false),
-    COVER_COLOR("封面取色", false),
-    MIDNIGHT("午夜纯黑", true),
-    CREAM_PAPER("奶油纸白", true),
+enum class PosterBackgroundStyle(
+    val label: String,
+    val supportsCardShadow: Boolean,
+    val isLight: Boolean = false,
+) {
+    BLUR_COVER("高斯模糊", false, false),
+    COVER_COLOR("封面取色", false, false),
+    MIDNIGHT("午夜纯黑", true, false),
+    CREAM_PAPER("奶油纸白", true, true),
+    EASTERN_INK("东方素笺", true, true),
 }
 
 enum class PosterExportMode(val label: String) {
@@ -118,9 +123,6 @@ internal object LyricSharePosterRenderer {
 
     @Volatile
     private var cachedHarmonyTypeface: Typeface? = null
-
-    private fun rememberDateStamp(): String =
-        java.text.SimpleDateFormat("yyyy.MM.dd", java.util.Locale.getDefault()).format(java.util.Date())
 
     @Volatile
     private var cachedHarmonyBoldTypeface: Typeface? = null
@@ -182,9 +184,18 @@ internal object LyricSharePosterRenderer {
         val scale = width.toFloat() / 1080f
         val padH = 92f * scale
         val contentWidth = (width - padH * 2).toInt()
-        val isLight = style == PosterBackgroundStyle.CREAM_PAPER
-        val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
-        val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
+        val isLight = style.isLight
+        val isEastern = style == PosterBackgroundStyle.EASTERN_INK
+        val primaryText = when {
+            isEastern -> AndroidColor.rgb(34, 30, 26)
+            isLight -> AndroidColor.rgb(24, 24, 28)
+            else -> AndroidColor.WHITE
+        }
+        val secondaryText = when {
+            isEastern -> AndroidColor.argb(190, 52, 45, 38)
+            isLight -> AndroidColor.argb(175, 24, 24, 28)
+            else -> AndroidColor.argb(192, 255, 255, 255)
+        }
         val harmonyBold = harmonyBoldTypeface(context)
 
         val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
@@ -434,10 +445,23 @@ internal object LyricSharePosterRenderer {
         qrFooterFeedbackHint: Boolean = true,
     ) {
         val padH = 92f * scale
-        val isLight = style == PosterBackgroundStyle.CREAM_PAPER
-        val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
-        val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
-        val mutedText = if (isLight) AndroidColor.argb(130, 24, 24, 28) else AndroidColor.argb(140, 255, 255, 255)
+        val isLight = style.isLight
+        val isEastern = style == PosterBackgroundStyle.EASTERN_INK
+        val primaryText = when {
+            isEastern -> AndroidColor.rgb(34, 30, 26)
+            isLight -> AndroidColor.rgb(24, 24, 28)
+            else -> AndroidColor.WHITE
+        }
+        val secondaryText = when {
+            isEastern -> AndroidColor.argb(190, 52, 45, 38)
+            isLight -> AndroidColor.argb(175, 24, 24, 28)
+            else -> AndroidColor.argb(192, 255, 255, 255)
+        }
+        val mutedText = when {
+            isEastern -> AndroidColor.argb(145, 68, 59, 49)
+            isLight -> AndroidColor.argb(130, 24, 24, 28)
+            else -> AndroidColor.argb(140, 255, 255, 255)
+        }
         val harmonyBase = harmonyTypeface(context)
         val harmonyBold = harmonyBoldTypeface(context)
 
@@ -447,17 +471,53 @@ internal object LyricSharePosterRenderer {
         if (hasCardFrame) {
             val inset = 34f * scale
             val cardRect = RectF(inset, inset, width - inset, height - inset)
+            val cardRadius = if (isEastern) 32f * scale else 48f * scale
             val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isLight) AndroidColor.rgb(253, 250, 244) else AndroidColor.rgb(22, 22, 28)
-                setShadowLayer(34f * scale, 0f, 12f * scale, AndroidColor.argb(if (isLight) 34 else 110, 0, 0, 0))
+                color = when {
+                    isEastern -> AndroidColor.rgb(250, 246, 237)
+                    isLight -> AndroidColor.rgb(253, 250, 244)
+                    else -> AndroidColor.rgb(22, 22, 28)
+                }
+                setShadowLayer(34f * scale, 0f, 12f * scale, AndroidColor.argb(if (isLight) 32 else 110, 42, 34, 26))
             }
-            canvas.drawRoundRect(cardRect, 48f * scale, 48f * scale, cardPaint)
+            canvas.drawRoundRect(cardRect, cardRadius, cardRadius, cardPaint)
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
-                strokeWidth = (2f * scale).coerceAtLeast(1f)
-                color = if (isLight) AndroidColor.argb(26, 24, 24, 28) else AndroidColor.argb(30, 255, 255, 255)
+                strokeWidth = (if (isEastern) 1.8f * scale else 2f * scale).coerceAtLeast(1f)
+                color = when {
+                    isEastern -> AndroidColor.argb(46, 94, 78, 60)
+                    isLight -> AndroidColor.argb(26, 24, 24, 28)
+                    else -> AndroidColor.argb(30, 255, 255, 255)
+                }
             }
-            canvas.drawRoundRect(cardRect, 48f * scale, 48f * scale, borderPaint)
+            canvas.drawRoundRect(cardRect, cardRadius, cardRadius, borderPaint)
+            if (isEastern) {
+                val innerInset = inset + 10f * scale
+                val innerRect = RectF(innerInset, innerInset, width - innerInset, height - innerInset)
+                val innerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = (1.1f * scale).coerceAtLeast(0.8f)
+                    color = AndroidColor.argb(24, 94, 78, 60)
+                }
+                canvas.drawRoundRect(innerRect, 24f * scale, 24f * scale, innerBorder)
+            }
+        } else if (isEastern) {
+            val frameInset = 44f * scale
+            val outerRect = RectF(frameInset, frameInset, width - frameInset, height - frameInset)
+            val outerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = (1.6f * scale).coerceAtLeast(1f)
+                color = AndroidColor.argb(42, 94, 78, 60)
+            }
+            canvas.drawRoundRect(outerRect, 24f * scale, 24f * scale, outerBorder)
+            val innerInset = frameInset + 9f * scale
+            val innerRect = RectF(innerInset, innerInset, width - innerInset, height - innerInset)
+            val innerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = (1.0f * scale).coerceAtLeast(0.8f)
+                color = AndroidColor.argb(22, 94, 78, 60)
+            }
+            canvas.drawRoundRect(innerRect, 18f * scale, 18f * scale, innerBorder)
         }
 
         val topGap = 96f * scale
@@ -544,34 +604,53 @@ internal object LyricSharePosterRenderer {
             textSize = 24f * scale
             typeface = harmonyBase
         }
-        val dateStamp = rememberDateStamp()
-        canvas.drawText("云腕音乐", padH, footerCenterY - 8f * scale, brandPaint)
+        val brandBaselineY = footerCenterY - 8f * scale
+        canvas.drawText("云腕音乐", padH, brandBaselineY, brandPaint)
         val footerSub = if (includeQrCode && qrFooterFeedbackHint) {
-            "云起指尖 · 声落腕间 · 扫码反馈"
+            "扫码进入反馈页 · 酷安 / 抖音"
         } else {
-            "云起指尖 · 声落腕间 · $dateStamp"
+            "CloudWrist Music • Lyrics Card"
         }
         canvas.drawText(footerSub, padH, footerCenterY + 30f * scale, subBrandPaint)
-        // Subtle Eastern vermilion seal stamp ("云腕") right next to brand title
-        val brandWidth = brandPaint.measureText("云腕音乐")
-        val sealSize = 36f * scale
-        val sealLeft = padH + brandWidth + 14f * scale
-        val sealTop = footerCenterY - 34f * scale
-        val sealRect = RectF(sealLeft, sealTop, sealLeft + sealSize, sealTop + sealSize)
-        val sealPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.argb(if (isLight) 215 else 205, 198, 54, 48)
-            this.style = Paint.Style.STROKE
-            strokeWidth = (2.4f * scale).coerceAtLeast(1.2f)
+        // Dedicated Eastern vermilion seal ("云腕") exclusively paired with EASTERN_INK style,
+        // optically centered against the brand title glyph bounds using FontMetrics.
+        if (isEastern) {
+            val brandWidth = brandPaint.measureText("云腕音乐")
+            val brandMetrics = brandPaint.fontMetrics
+            val brandVisualCenterY = brandBaselineY + (brandMetrics.ascent + brandMetrics.descent) / 2f
+            val sealW = 30f * scale
+            val sealH = 34f * scale
+            val sealLeft = padH + brandWidth + 14f * scale
+            val sealTop = brandVisualCenterY - sealH / 2f - 1.5f * scale
+            val sealRect = RectF(sealLeft, sealTop, sealLeft + sealW, sealTop + sealH)
+            val sealBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.argb(232, 182, 54, 46)
+                this.style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(sealRect, 5f * scale, 5f * scale, sealBgPaint)
+            val sealInnerFrame = RectF(
+                sealRect.left + 2.2f * scale,
+                sealRect.top + 2.2f * scale,
+                sealRect.right - 2.2f * scale,
+                sealRect.bottom - 2.2f * scale,
+            )
+            val sealFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.argb(120, 250, 245, 236)
+                this.style = Paint.Style.STROKE
+                strokeWidth = (1.0f * scale).coerceAtLeast(0.8f)
+            }
+            canvas.drawRoundRect(sealInnerFrame, 3.2f * scale, 3.2f * scale, sealFramePaint)
+            val sealTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                color = AndroidColor.rgb(250, 246, 238)
+                textSize = 13.5f * scale
+                typeface = harmonyBold
+                textAlign = Paint.Align.CENTER
+            }
+            val sm = sealTextPaint.fontMetrics
+            val glyphHalfCenter = -(sm.ascent + sm.descent) / 2f
+            canvas.drawText("云", sealRect.centerX(), sealRect.top + sealH * 0.29f + glyphHalfCenter, sealTextPaint)
+            canvas.drawText("腕", sealRect.centerX(), sealRect.top + sealH * 0.72f + glyphHalfCenter, sealTextPaint)
         }
-        canvas.drawRoundRect(sealRect, 6f * scale, 6f * scale, sealPaint)
-        val sealTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            color = sealPaint.color
-            textSize = 15f * scale
-            typeface = harmonyBold
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText("云", sealRect.centerX(), sealRect.top + 16f * scale, sealTextPaint)
-        canvas.drawText("腕", sealRect.centerX(), sealRect.top + 31f * scale, sealTextPaint)
 
         if (includeQrCode) {
             val qrOuterSize = 114f * scale
@@ -660,6 +739,59 @@ internal object LyricSharePosterRenderer {
             }
             PosterBackgroundStyle.CREAM_PAPER -> {
                 canvas.drawColor(AndroidColor.rgb(245, 241, 232))
+            }
+            PosterBackgroundStyle.EASTERN_INK -> {
+                val paperGrad = Paint().apply {
+                    shader = LinearGradient(
+                        0f, 0f, width * 0.2f, height.toFloat(),
+                        intArrayOf(
+                            AndroidColor.rgb(247, 242, 232),
+                            AndroidColor.rgb(242, 236, 223),
+                            AndroidColor.rgb(236, 228, 213),
+                        ),
+                        floatArrayOf(0f, 0.55f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paperGrad)
+                // Soft ink-wash mountain mist (upper-right & lower-left)
+                val topRightMist = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        width * 0.88f, height * 0.14f, width * 0.68f,
+                        intArrayOf(
+                            AndroidColor.argb(24, 58, 66, 70),
+                            AndroidColor.argb(10, 72, 76, 74),
+                            AndroidColor.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.45f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), topRightMist)
+                val bottomLeftMist = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        width * 0.12f, height * 0.86f, width * 0.72f,
+                        intArrayOf(
+                            AndroidColor.argb(20, 128, 108, 86),
+                            AndroidColor.argb(8, 108, 94, 78),
+                            AndroidColor.TRANSPARENT,
+                        ),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bottomLeftMist)
+                // Subtle Xuan-paper horizontal laid lines
+                val fiberPaint = Paint().apply {
+                    color = AndroidColor.argb(9, 104, 88, 68)
+                    strokeWidth = (width / 1080f).coerceAtLeast(1f)
+                }
+                val stepY = (14f * (width / 1080f)).coerceAtLeast(10f)
+                var fy = stepY
+                while (fy < height) {
+                    canvas.drawLine(0f, fy, width.toFloat(), fy, fiberPaint)
+                    fy += stepY
+                }
             }
         }
     }
@@ -1330,7 +1462,7 @@ internal fun LyricSharePosterPage(
         }
         item {
             val styleRows = if (isPhoneDevice) {
-                listOf(PosterBackgroundStyle.entries)
+                PosterBackgroundStyle.entries.chunked(3)
             } else {
                 PosterBackgroundStyle.entries.chunked(2)
             }

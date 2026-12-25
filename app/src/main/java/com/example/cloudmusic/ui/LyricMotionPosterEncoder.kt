@@ -226,7 +226,7 @@ internal object LyricMotionPosterEncoder {
 
         // 2. Build Full HD 1080p layout (fallback to 720p only if hardware encoder rejects 1080p dimensions)
         onProgress("正在排版高清动态歌词…", 0.16f)
-        val isLight = style == PosterBackgroundStyle.CREAM_PAPER
+        val isLight = style.isLight
         val primaryText = if (isLight) AndroidColor.rgb(24, 24, 28) else AndroidColor.WHITE
         val secondaryText = if (isLight) AndroidColor.argb(175, 24, 24, 28) else AndroidColor.argb(192, 255, 255, 255)
         val harmonyBold = LyricSharePosterRenderer.harmonyBoldTypeface(context)
