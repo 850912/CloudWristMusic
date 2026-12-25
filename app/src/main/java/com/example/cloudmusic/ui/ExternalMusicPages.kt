@@ -265,20 +265,29 @@ internal fun ExternalMusicSearchPage(
                     songRow = true,
                     transformation = SurfaceTransformation(spec),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(if (isPhone) 44.dp else 34.dp)
-                            .clip(RoundedCornerShape(if (isPhone) 12.dp else 10.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)),
-                        contentAlignment = Alignment.Center,
+                    val resolvedCoverUrl by produceState(
+                        initialValue = track.coverUrl,
+                        key1 = track.mediaId,
+                        key2 = track.coverUrl,
                     ) {
-                        Icon(
-                            Icons.Rounded.MusicNote,
-                            null,
-                            Modifier.size(if (isPhone) 22.dp else 18.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        if (track.coverUrl.startsWith("http")) {
+                            value = track.coverUrl
+                        } else {
+                            val fetched = runCatching { repository.resolveCoverUrl(track) }.getOrDefault("")
+                            if (fetched.startsWith("http")) value = fetched
+                        }
                     }
+                    val trackCoverBmp = rememberArtwork(
+                        uri = resolvedCoverUrl.ifBlank { null },
+                        highResCover = false,
+                    )
+                    Cover(
+                        artwork = trackCoverBmp,
+                        modifier = Modifier.size(if (isPhone) 44.dp else 34.dp),
+                        title = track.title,
+                        artist = track.artist,
+                        cornerRadius = if (isPhone) 12.dp else 10.dp,
+                    )
                     Column(Modifier.weight(1f).padding(horizontal = if (isPhone) 12.dp else 8.dp)) {
                         Text(
                             track.title,

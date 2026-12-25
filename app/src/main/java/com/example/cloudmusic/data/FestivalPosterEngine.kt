@@ -267,7 +267,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 12,
             day = 0,
-            windowBeforeDays = 1,
+            windowBeforeDays = 5,
             windowAfterDays = 0,
             isLight = false,
             bgTopHex = "#5A1215",
@@ -291,7 +291,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 1,
             day = 1,
-            windowBeforeDays = 0,
+            windowBeforeDays = 5,
             windowAfterDays = 7,
             isLight = false,
             bgTopHex = "#8E1E20",
@@ -315,7 +315,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 1,
             day = 15,
-            windowBeforeDays = 2,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = false,
             bgTopHex = "#162138",
@@ -339,7 +339,7 @@ object FestivalPosterEngine {
             calendarType = "solar",
             month = 4,
             day = 5,
-            windowBeforeDays = 1,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = true,
             bgTopHex = "#EEF3F0",
@@ -363,7 +363,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 5,
             day = 5,
-            windowBeforeDays = 2,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = true,
             bgTopHex = "#F1F4EC",
@@ -387,7 +387,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 7,
             day = 7,
-            windowBeforeDays = 1,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = false,
             bgTopHex = "#1B1E38",
@@ -411,7 +411,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 8,
             day = 15,
-            windowBeforeDays = 2,
+            windowBeforeDays = 5,
             windowAfterDays = 2,
             isLight = false,
             bgTopHex = "#162033",
@@ -435,7 +435,7 @@ object FestivalPosterEngine {
             calendarType = "lunar",
             month = 9,
             day = 9,
-            windowBeforeDays = 2,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = true,
             bgTopHex = "#F7EFE0",
@@ -459,7 +459,7 @@ object FestivalPosterEngine {
             calendarType = "solar",
             month = 12,
             day = 22,
-            windowBeforeDays = 1,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = true,
             bgTopHex = "#F2F4F7",
@@ -483,7 +483,7 @@ object FestivalPosterEngine {
             calendarType = "solar",
             month = 12,
             day = 25,
-            windowBeforeDays = 2,
+            windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = false,
             bgTopHex = "#102820",
@@ -507,7 +507,7 @@ object FestivalPosterEngine {
             calendarType = "solar",
             month = 1,
             day = 1,
-            windowBeforeDays = 1,
+            windowBeforeDays = 5,
             windowAfterDays = 2,
             isLight = false,
             bgTopHex = "#2A1B24",
@@ -769,5 +769,24 @@ object FestivalThemeManager {
             _state.value = _state.value.copy(syncing = false, lastSyncHint = hint)
             hint
         }
+    }
+}
+
+
+object DeveloperModePrefs {
+    private const val PREF_NAME = "cloudwrist_dev_prefs"
+    private const val KEY_DEV_MODE = "developer_mode_enabled"
+
+    fun isDeveloperMode(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DEV_MODE, false)
+
+    fun setDeveloperMode(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DEV_MODE, enabled)
+            .apply()
     }
 }

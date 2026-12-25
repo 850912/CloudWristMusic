@@ -751,7 +751,54 @@ internal fun AboutPage(openDeveloperCode: () -> Unit, openLicenses: () -> Unit =
             )
         }
         item { Text("云腕音乐", fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
-        item { Text(version, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item {
+            var devEnabled by remember { mutableStateOf(com.cloudwrist.music.data.DeveloperModePrefs.isDeveloperMode(context)) }
+            var tapCount by remember { mutableIntStateOf(0) }
+            var lastTapMs by remember { mutableLongStateOf(0L) }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .clickable {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapMs > 2_000L) tapCount = 0
+                        lastTapMs = now
+                        tapCount++
+                        when {
+                            tapCount >= 7 -> {
+                                tapCount = 0
+                                val next = !devEnabled
+                                devEnabled = next
+                                com.cloudwrist.music.data.DeveloperModePrefs.setDeveloperMode(context, next)
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (next) "已进入开发者模式（歌词海报可随时预览全部节日限定）" else "已退出开发者模式",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            tapCount >= 3 -> {
+                                val remain = 7 - tapCount
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "再点击 $remain 次${if (devEnabled) "退出" else "进入"}开发者模式",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(version, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (devEnabled) {
+                    Text(
+                        "开发者模式已开启",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+        }
         item {
             Text(
                 "手机与 Wear OS 手表通用的 Material 3 Expressive 音乐播放器。支持本地曲库、网易云直连与多平台完整版无损检索，带来逐字扫光歌词与莫奈动态色体验。",

@@ -59,6 +59,8 @@ import com.cloudwrist.music.data.NetEaseComment
 import com.cloudwrist.music.data.FestivalPosterEngine
 import com.cloudwrist.music.data.FestivalThemeManager
 import com.cloudwrist.music.data.FestivalThemeSpec
+import com.cloudwrist.music.data.ExternalMusicRepository
+import com.cloudwrist.music.data.ExternalTrack
 import com.cloudwrist.music.data.NetEaseDirectRepository
 import com.cloudwrist.music.data.ZodiacYearTheme
 import androidx.compose.foundation.horizontalScroll
@@ -95,19 +97,27 @@ enum class PosterCommentMode(val label: String) {
     CUSTOM("自己写"),
 }
 
-enum class PosterAspectRatio(val label: String, val minCanonical1080Height: Int) {
-    AUTO("自适应", 672),
-    PORTRAIT_3_4("3:4 竖版", 1440),
-    STORY_9_16("9:16 竖屏", 1920),
-    WATCH_DIAL("圆形表盘", 1080),
+private const val MAX_POSTER_LYRIC_LINES = 20
+
+enum class PosterAspectRatio(
+    val label: String,
+    val description: String,
+    val minCanonical1080Height: Int,
+) {
+    AUTO("自适应长图", "随所选歌词句数自动伸缩，完整展示不裁切", 672),
+    PORTRAIT_3_4("3:4 卡片", "经典 3:4 比例，适合小红书图文与朋友圈", 1440),
+    STORY_9_16("9:16 竖屏", "手机全屏 9:16，适合锁屏壁纸与短视频分享", 1920),
+    WATCH_DIAL("1:1 表盘", "正方形 1:1 构图，适合圆形手表表盘与头像", 1080),
 }
 
 internal fun resolvePosterCanonical1080Height(
     contentHeight1080: Int,
     aspectRatio: PosterAspectRatio,
+    allowExtendedStaticHeight: Boolean = false,
 ): Int {
-    val aligned = (((contentHeight1080 + 12) / 24) * 24).coerceIn(672, 2592)
-    return maxOf(aligned, aspectRatio.minCanonical1080Height).coerceIn(672, 2592)
+    val maxCap = if (allowExtendedStaticHeight && aspectRatio == PosterAspectRatio.AUTO) 4320 else 2592
+    val aligned = (((contentHeight1080 + 12) / 24) * 24).coerceIn(672, maxCap)
+    return maxOf(aligned, aspectRatio.minCanonical1080Height).coerceIn(672, maxCap)
 }
 
 data class PosterQuote(
@@ -272,7 +282,7 @@ internal object LyricSharePosterRenderer {
         val topGap = 96f * scale
         val coverSize = 148f * scale
         val headerToLyricsGap = 72f * scale
-        val lyricsGap = 40f * scale
+        val lyricsGap = (if (safeLines.size > 10) 26f else if (safeLines.size > 6) 32f else 40f) * scale
         val romanGap = 10f * scale
         val transGap = 14f * scale
         val lyricsHeight = layouts.sumOf { (main, roman, trans) ->
@@ -314,7 +324,7 @@ internal object LyricSharePosterRenderer {
         val footerHeight = if (style.supportsCardShadow && cardShadow) 196f * scale else 168f * scale
         val rawContentPx = topGap + coverSize + headerToLyricsGap + lyricsHeight + lyricsToCommentGap + commentBlockHeight + lyricsToFooterGap + footerHeight
         val rawCanonical1080 = (rawContentPx / scale).toInt()
-        val canonical1080 = resolvePosterCanonical1080Height(rawCanonical1080, aspectRatio)
+        val canonical1080 = resolvePosterCanonical1080Height(rawCanonical1080, aspectRatio, allowExtendedStaticHeight = true)
         val height = ((canonical1080 * width) / 1080).coerceAtLeast(672)
         val extraVerticalSpace = (height.toFloat() - rawContentPx).coerceAtLeast(0f)
 
@@ -610,7 +620,8 @@ internal object LyricSharePosterRenderer {
         }
 
         val metaX = padH + coverSize + 34f * scale
-        val metaMaxW = (width - padH - metaX).toInt().coerceAtLeast(100)
+        val festivalRightReserve = if (activeFestival != null) 62f * scale else 0f
+        val metaMaxW = (width - padH - metaX - festivalRightReserve).toInt().coerceAtLeast(100)
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
             color = primaryText
             textSize = 44f * scale
@@ -1073,6 +1084,8 @@ internal fun LyricSharePosterPage(
     cloudSongId: Long?,
     localTrackUri: String? = null,
     repository: NetEaseDirectRepository? = null,
+    externalTrack: ExternalTrack? = null,
+    externalRepository: ExternalMusicRepository? = null,
     simplifyTraditional: Boolean = false,
     lyricOffsetMs: Long = 0L,
 ) {
@@ -1128,8 +1141,15 @@ internal fun LyricSharePosterPage(
     val todayYear = todayCal.get(Calendar.YEAR)
     val todayMonth = todayCal.get(Calendar.MONTH) + 1
     val todayDay = todayCal.get(Calendar.DAY_OF_MONTH)
+    val isDevMode = remember(context) { com.cloudwrist.music.data.DeveloperModePrefs.isDeveloperMode(context) }
     val todayActiveFestival = remember(festivalCatalog.themes, todayYear, todayMonth, todayDay) {
         FestivalPosterEngine.resolveActiveFestival(festivalCatalog.themes, todayYear, todayMonth, todayDay)
+    }
+    val showFestivalStyle = isDevMode || todayActiveFestival != null
+    LaunchedEffect(showFestivalStyle) {
+        if (!showFestivalStyle && bgStyle == PosterBackgroundStyle.FESTIVAL) {
+            bgStyle = PosterBackgroundStyle.BLUR_COVER
+        }
     }
     var selectedFestivalId by remember(todayActiveFestival?.id) {
         val savedId = posterPrefs.getString("festival_id", null)
@@ -1258,7 +1278,12 @@ internal fun LyricSharePosterPage(
 
     val previewBitmap by produceState<Bitmap?>(
         initialValue = null,
-        title, artist, artwork, selectedLines, bgStyle, includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote,
+        keys = arrayOf(
+            title, artist, artwork, selectedLines, bgStyle,
+            selectedFestivalId, activeFestivalTheme, activeZodiacYear,
+            includeTranslation, includeRomanization, aspectRatio, includeQr,
+            qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote,
+        ),
     ) {
         value = withContext(Dispatchers.Default) {
             LyricSharePosterRenderer.render(
@@ -1465,6 +1490,8 @@ internal fun LyricSharePosterPage(
                                     localTrackUri = localTrackUri,
                                     cloudSongId = cloudSongId,
                                     repository = repository,
+                                    externalTrack = externalTrack,
+                                    externalRepository = externalRepository,
                                     lyricOffsetMs = lyricOffsetMs,
                                     packageAsMotionPhoto = wantMotionPhoto,
                                     onProgress = { stage, frac ->
@@ -1588,10 +1615,13 @@ internal fun LyricSharePosterPage(
             )
         }
         item {
+            val visibleBgStyles = remember(showFestivalStyle) {
+                PosterBackgroundStyle.entries.filter { it != PosterBackgroundStyle.FESTIVAL || showFestivalStyle }
+            }
             val styleRows = if (isPhoneDevice) {
-                PosterBackgroundStyle.entries.chunked(3)
+                visibleBgStyles.chunked(3)
             } else {
-                PosterBackgroundStyle.entries.chunked(2)
+                visibleBgStyles.chunked(2)
             }
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = if (isPhoneDevice) 0.dp else 4.dp),
@@ -1638,7 +1668,12 @@ internal fun LyricSharePosterPage(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        festivalCatalog.themes.forEach { ft ->
+                        val visibleFestivals = if (isDevMode) {
+                            festivalCatalog.themes
+                        } else {
+                            listOfNotNull(todayActiveFestival)
+                        }
+                        visibleFestivals.forEach { ft ->
                             val isSel = ft.id == selectedFestivalId
                             val isToday = ft.id == todayActiveFestival?.id
                             Box(
@@ -1697,7 +1732,7 @@ internal fun LyricSharePosterPage(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
                             Text(
-                                if (festivalCatalog.syncing) "更新中…" else "热更新 ${festivalCatalog.bundleVersion}",
+                                if (festivalCatalog.syncing) "更新中…" else if (isDevMode) "开发热更 ${festivalCatalog.bundleVersion}" else "热更新",
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -1760,6 +1795,13 @@ internal fun LyricSharePosterPage(
                         }
                     }
                 }
+                Text(
+                    aspectRatio.description,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                )
             }
         }
 
@@ -2060,7 +2102,7 @@ internal fun LyricSharePosterPage(
         if (allLines.isNotEmpty()) {
             item {
                 Text(
-                    "点选歌词句（已选 ${selectedIndices.size}/6）",
+                    "点选歌词句（已选 ${selectedIndices.size}/$MAX_POSTER_LYRIC_LINES）",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -2076,7 +2118,7 @@ internal fun LyricSharePosterPage(
                         selectedIndices = if (checked) {
                             if (selectedIndices.size > 1) selectedIndices - idx else selectedIndices
                         } else {
-                            if (selectedIndices.size < 6) selectedIndices + idx else selectedIndices
+                            if (selectedIndices.size < MAX_POSTER_LYRIC_LINES) selectedIndices + idx else selectedIndices
                         }
                     },
                     transformation = SurfaceTransformation(spec),

@@ -242,10 +242,11 @@ internal fun PlaybackOptionsPage(
                 ),
             )
         }
-        if (onDownloadCurrent != null && downloadStatus != null) {
-            val (dlIcon, dlLabel, isDone, canTap) = when (downloadStatus) {
+        if (onDownloadCurrent != null) {
+            val effectiveDownloadStatus = downloadStatus ?: DownloadStatus.NotDownloaded
+            val (dlIcon, dlLabel, isDone, canTap) = when (effectiveDownloadStatus) {
                 is DownloadStatus.Downloaded -> Quad(Icons.Rounded.DownloadDone, "已下载", true, false)
-                is DownloadStatus.Downloading -> Quad(Icons.Rounded.Downloading, "${(downloadStatus.progress * 100).toInt()}%", false, false)
+                is DownloadStatus.Downloading -> Quad(Icons.Rounded.Downloading, "${(effectiveDownloadStatus.progress * 100).toInt()}%", false, false)
                 is DownloadStatus.Failed -> Quad(Icons.Rounded.Refresh, "重试", false, true)
                 DownloadStatus.NotDownloaded -> Quad(Icons.Rounded.Download, "下载", false, true)
             }

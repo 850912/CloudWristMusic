@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -63,6 +64,8 @@ data class ResolvedExternalAudio(
  *   and automatic cross-source full-track fallback (rejecting < 650 KB / < 45s preview clips).
  */
 class ExternalMusicRepository {
+    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<ExternalTrack>>>()
+
     suspend fun search(
         query: String,
         source: ExternalMusicSource = ExternalMusicSource.AUTO,
@@ -70,28 +73,55 @@ class ExternalMusicRepository {
     ): List<ExternalTrack> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext emptyList()
-        when (source) {
-            ExternalMusicSource.AUTO -> coroutineScope {
-                val qqJob = async { searchVkeysQq(trimmed, 12) + searchGdStudio(trimmed, "joox", ExternalMusicSource.QQ, 10) }
-                val wyJob = async { searchVkeysNetEase(trimmed, 10) + searchGdStudio(trimmed, "netease", ExternalMusicSource.NETEASE, 10) }
-                val kgJob = async { searchKugouOfficial(trimmed, 10) }
-                val kwJob = async { searchKuwoOfficial(trimmed, 12) }
-                val mgJob = async { searchMiguOfficial(trimmed, 10) }
-                val merged = qqJob.await() + wyJob.await() + kgJob.await() + kwJob.await() + mgJob.await()
-                rankOfficialStudioTracks(merged, trimmed).take(limit)
-            }
-            ExternalMusicSource.QQ -> rankOfficialStudioTracks(
-                searchVkeysQq(trimmed, limit) + searchGdStudio(trimmed, "joox", ExternalMusicSource.QQ, 12),
-                trimmed,
-            ).take(limit)
-            ExternalMusicSource.NETEASE -> rankOfficialStudioTracks(
-                searchVkeysNetEase(trimmed, limit) + searchGdStudio(trimmed, "netease", ExternalMusicSource.NETEASE, 12),
-                trimmed,
-            ).take(limit)
-            ExternalMusicSource.KUGOU -> rankOfficialStudioTracks(searchKugouOfficial(trimmed, limit), trimmed)
-            ExternalMusicSource.KUWO -> rankOfficialStudioTracks(searchKuwoOfficial(trimmed, limit), trimmed)
-            ExternalMusicSource.MIGU -> rankOfficialStudioTracks(searchMiguOfficial(trimmed, limit), trimmed)
+        val cacheKey = "${source.id}:${trimmed.lowercase()}:$limit"
+        val now = System.currentTimeMillis()
+        searchCache[cacheKey]?.let { (ts, cached) ->
+            if (now - ts < 90_000L && cached.isNotEmpty()) return@withContext cached
         }
+        val result = when (source) {
+            ExternalMusicSource.AUTO -> coroutineScope {
+                val jobs = listOf(
+                    async { withTimeoutOrNull(2_800L) { searchVkeysQq(trimmed, 12) }.orEmpty() },
+                    async { withTimeoutOrNull(2_800L) { searchGdStudio(trimmed, "joox", ExternalMusicSource.QQ, 10) }.orEmpty() },
+                    async { withTimeoutOrNull(2_800L) { searchVkeysNetEase(trimmed, 10) }.orEmpty() },
+                    async { withTimeoutOrNull(2_800L) { searchGdStudio(trimmed, "netease", ExternalMusicSource.NETEASE, 10) }.orEmpty() },
+                    async { withTimeoutOrNull(2_800L) { searchKugouOfficial(trimmed, 10) }.orEmpty() },
+                    async { withTimeoutOrNull(2_800L) { searchKuwoOfficial(trimmed, 12) }.orEmpty() },
+                    async { withTimeoutOrNull(2_800L) { searchMiguOfficial(trimmed, 10) }.orEmpty() },
+                )
+                val merged = jobs.flatMap { runCatching { it.await() }.getOrDefault(emptyList()) }
+                rankOfficialStudioTracks(merged, trimmed, strictSmart = true).take(limit)
+            }
+            ExternalMusicSource.QQ -> coroutineScope {
+                val a = async { withTimeoutOrNull(3_200L) { searchVkeysQq(trimmed, limit) }.orEmpty() }
+                val b = async { withTimeoutOrNull(3_200L) { searchGdStudio(trimmed, "joox", ExternalMusicSource.QQ, 12) }.orEmpty() }
+                rankOfficialStudioTracks(a.await() + b.await(), trimmed, strictSmart = false).take(limit)
+            }
+            ExternalMusicSource.NETEASE -> coroutineScope {
+                val a = async { withTimeoutOrNull(3_200L) { searchVkeysNetEase(trimmed, limit) }.orEmpty() }
+                val b = async { withTimeoutOrNull(3_200L) { searchGdStudio(trimmed, "netease", ExternalMusicSource.NETEASE, 12) }.orEmpty() }
+                rankOfficialStudioTracks(a.await() + b.await(), trimmed, strictSmart = false).take(limit)
+            }
+            ExternalMusicSource.KUGOU -> rankOfficialStudioTracks(
+                withTimeoutOrNull(3_500L) { searchKugouOfficial(trimmed, limit) }.orEmpty(),
+                trimmed,
+                strictSmart = false,
+            ).take(limit)
+            ExternalMusicSource.KUWO -> rankOfficialStudioTracks(
+                withTimeoutOrNull(3_500L) { searchKuwoOfficial(trimmed, limit) }.orEmpty(),
+                trimmed,
+                strictSmart = false,
+            ).take(limit)
+            ExternalMusicSource.MIGU -> rankOfficialStudioTracks(
+                withTimeoutOrNull(3_500L) { searchMiguOfficial(trimmed, limit) }.orEmpty(),
+                trimmed,
+                strictSmart = false,
+            ).take(limit)
+        }
+        if (result.isNotEmpty()) {
+            searchCache[cacheKey] = now to result
+        }
+        result
     }
 
     /**
@@ -334,15 +364,41 @@ class ExternalMusicRepository {
         return null
     }
 
+    private val coverUrlCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     suspend fun resolveCoverUrl(track: ExternalTrack): String = withContext(Dispatchers.IO) {
         if (track.coverUrl.startsWith("http")) return@withContext normalizeHttps(track.coverUrl)
+        coverUrlCache[track.mediaId]?.let { return@withContext it }
         if (track.picId.isNotBlank() && (track.source == ExternalMusicSource.QQ || track.source == ExternalMusicSource.NETEASE)) {
             val apiSource = if (track.urlId.startsWith("joox:")) "joox" else "netease"
             val url = "$GD_STUDIO_API?types=pic&source=$apiSource&id=${URLEncoder.encode(track.picId, "UTF-8")}&size=500"
             val raw = httpGet(url)
             val resolved = raw?.let { runCatching { JSONObject(it.trim()).optString("url").trim() }.getOrNull() }
-            if (!resolved.isNullOrBlank() && resolved.startsWith("http")) return@withContext normalizeHttps(resolved)
+            if (!resolved.isNullOrBlank() && resolved.startsWith("http")) {
+                val clean = normalizeHttps(resolved)
+                coverUrlCache[track.mediaId] = clean
+                return@withContext clean
+            }
         }
+        // Fallback: query iTunes public artwork catalog by "title artist" so Kuwo/Kugou/Migu rows always display real album art
+        val q = listOf(track.title, track.artist).filter { it.isNotBlank() && it != "未知歌手" }.joinToString(" ").trim()
+        if (q.isNotBlank()) {
+            val itunesUrl = "https://itunes.apple.com/search?term=${URLEncoder.encode(q, "UTF-8")}&entity=song&limit=1&country=CN"
+            val raw = httpGet(itunesUrl, timeoutMs = 4_500)
+            val art = raw?.let {
+                runCatching {
+                    val arr = JSONObject(it.trim()).optJSONArray("results")
+                    val first = arr?.optJSONObject(0)
+                    first?.optString("artworkUrl100")?.trim()?.replace("100x100bb", "300x300bb")
+                }.getOrNull()
+            }
+            if (!art.isNullOrBlank() && art.startsWith("http")) {
+                val clean = normalizeHttps(art)
+                coverUrlCache[track.mediaId] = clean
+                return@withContext clean
+            }
+        }
+        coverUrlCache[track.mediaId] = ""
         ""
     }
 
@@ -707,13 +763,14 @@ class ExternalMusicRepository {
         urlStr: String,
         referer: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 3_500,
     ): String? {
         coroutineContext.ensureActive()
         val conn = runCatching { URL(urlStr).openConnection() as HttpURLConnection }.getOrNull() ?: return null
         return try {
             conn.requestMethod = "GET"
-            conn.connectTimeout = 5_000
-            conn.readTimeout = 7_500
+            conn.connectTimeout = timeoutMs.coerceIn(1_500, 6_000)
+            conn.readTimeout = (timeoutMs + 1_000).coerceIn(2_000, 8_000)
             conn.setRequestProperty(
                 "User-Agent",
                 extraHeaders["User-Agent"]
@@ -738,11 +795,17 @@ class ExternalMusicRepository {
         private const val MIN_FULL_TRACK_BYTES = 650_000L
 
         private val DERIVATIVE_KEYWORDS = listOf(
-            "翻唱", "二创", "dj", "remix", "伴奏", "30秒", "试听版", "试听片段", "片段",
-            "live", "现场", "演唱会", "颁奖典礼", "铃声", "纯音乐", "吉他版", "钢琴版",
-            "变速", "慢摇", "升调", "降调", "cover", "karaoke", "instrumental", "夜店",
-            "完整版翻唱", "女生版", "男生版", "烟嗓", "戏腔", "合集", "串烧", "原唱",
+            "翻唱", "二创", "dj", "remix", "伴奏", "30秒", "试听", "片段", "高潮",
+            "live", "现场", "演唱会", "音乐节", "颁奖典礼", "铃声", "彩铃", "纯音乐",
+            "吉他版", "钢琴版", "古筝", "笛子", "萨克斯", "二胡", "唢呐", "口哨",
+            "变速", "慢摇", "加快", "升调", "降调", "cover", "karaoke", "ktv", "消音",
+            "instrumental", "bgm", "夜店", "完整版翻唱", "女生版", "男生版", "烟嗓",
+            "戏腔", "合集", "串烧", "sped up", "slowed", "reverb", "nightcore", "8d",
+            "环绕", "清唱", "弹唱", "翻奏", "热播", "抖音", "网红", "助眠", "胎教",
+            "mashup", "bootleg", "电音版", "舞曲",
         )
+
+        private val PAREN_SUFFIX_REGEX = Regex("[（(\\[【].*?[）)\\]】]")
 
         private fun md5(input: String): String =
             MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
@@ -767,7 +830,14 @@ class ExternalMusicRepository {
         private fun normalizeForMatch(s: String): String =
             SongInfoMatch.simplify(s).lowercase().replace(Regex("[\\s\\p{Punct}（）【】《》·—]+"), "")
 
-        internal fun rankOfficialStudioTracks(tracks: List<ExternalTrack>, query: String): List<ExternalTrack> {
+        private fun stripDecorations(s: String): String =
+            normalizeForMatch(s.replace(PAREN_SUFFIX_REGEX, ""))
+
+        internal fun rankOfficialStudioTracks(
+            tracks: List<ExternalTrack>,
+            query: String,
+            strictSmart: Boolean = false,
+        ): List<ExternalTrack> {
             if (tracks.isEmpty()) return emptyList()
             val qLower = SongInfoMatch.simplify(query).trim().lowercase()
             val qCompact = normalizeForMatch(qLower)
@@ -778,36 +848,66 @@ class ExternalMusicRepository {
                 .distinct()
             val userAskedDerivative = DERIVATIVE_KEYWORDS.any { qLower.contains(it) }
 
-            data class Scored(val track: ExternalTrack, val score: Int, val dedupeKey: String)
+            data class Scored(
+                val track: ExternalTrack,
+                val score: Int,
+                val dedupeKey: String,
+                val isDerivative: Boolean,
+                val strongMatch: Boolean,
+            )
 
             val scoredList = tracks.mapNotNull { track ->
                 val titleSimp = SongInfoMatch.simplify(track.title)
                 val artistSimp = SongInfoMatch.simplify(track.artist)
+                val albumSimp = SongInfoMatch.simplify(track.album)
                 val titleNorm = normalizeForMatch(titleSimp)
+                val titleClean = stripDecorations(titleSimp).ifBlank { titleNorm }
                 val artistNorm = normalizeForMatch(artistSimp)
-                val combinedLower = "${titleSimp.lowercase()} ${artistSimp.lowercase()} ${SongInfoMatch.simplify(track.album).lowercase()}"
                 val combinedNorm = "$titleNorm$artistNorm"
 
+                // Reject 30s preview clips / ringtones unless user explicitly asked
+                if (!userAskedDerivative && track.durationMs in 1L..45_000L) return@mapNotNull null
+
+                // Require match in title or artist (do NOT let unrelated album-only matches pollute results)
                 val matchedTokens = if (tokens.isEmpty()) 1 else tokens.count { tok ->
                     val tn = normalizeForMatch(tok)
-                    tn.isNotBlank() && (titleNorm.contains(tn) || artistNorm.contains(tn) || combinedLower.contains(tok))
+                    tn.isNotBlank() && (titleNorm.contains(tn) || artistNorm.contains(tn))
                 }
-                if (tokens.size >= 2 && matchedTokens < 2 && titleNorm != qCompact) return@mapNotNull null
-                if (tokens.size == 1 && matchedTokens == 0 && !combinedNorm.contains(qCompact)) return@mapNotNull null
-
-                var s = matchedTokens * 40
-                if (titleNorm == qCompact) s += 80
-                else if (tokens.isNotEmpty() && titleNorm == normalizeForMatch(tokens.first())) s += 55
-                if (tokens.size >= 2 && matchedTokens == tokens.size) s += 65
-
-                if (!userAskedDerivative) {
-                    val hasDeriv = DERIVATIVE_KEYWORDS.any { kw ->
-                        titleSimp.lowercase().contains(kw) || artistSimp.lowercase().contains(kw)
-                    }
-                    if (hasDeriv) s -= 95
+                if (tokens.size >= 2 && matchedTokens < 2 && titleClean != qCompact && titleNorm != qCompact) {
+                    return@mapNotNull null
                 }
-                if (track.durationMs in 1L..45_000L) s -= 120
-                else if (track.durationMs >= 90_000L) s += 16
+                if (tokens.size == 1 && matchedTokens == 0 && !combinedNorm.contains(qCompact)) {
+                    return@mapNotNull null
+                }
+
+                val hasDeriv = !userAskedDerivative && DERIVATIVE_KEYWORDS.any { kw ->
+                    titleSimp.lowercase().contains(kw) ||
+                        artistSimp.lowercase().contains(kw) ||
+                        albumSimp.lowercase().contains(kw)
+                }
+
+                var s = matchedTokens * 42
+                val exactTitle = titleClean == qCompact || titleNorm == qCompact
+                val exactArtist = artistNorm == qCompact
+                val prefixTitle = qCompact.length >= 2 && (titleClean.startsWith(qCompact) || titleNorm.startsWith(qCompact))
+                val artistContains = qCompact.length >= 2 && artistNorm.contains(qCompact)
+
+                when {
+                    exactTitle -> s += 110
+                    exactArtist -> s += 90
+                    tokens.isNotEmpty() && (titleClean == normalizeForMatch(tokens.first()) || titleNorm == normalizeForMatch(tokens.first())) -> s += 75
+                    prefixTitle -> s += 55
+                    artistContains -> s += 45
+                }
+                if (tokens.size >= 2 && matchedTokens == tokens.size) s += 75
+
+                // Penalize overly verbose/unrelated titles that only accidentally contain a short query substring
+                if (!exactTitle && !artistContains && qCompact.isNotEmpty() && titleClean.length > qCompact.length * 3 + 4) {
+                    s -= 55
+                }
+                if (hasDeriv) s -= 130
+                if (track.durationMs >= 120_000L) s += 18
+                else if (track.durationMs in 46_000L..89_999L) s -= 25
 
                 when (track.source) {
                     ExternalMusicSource.QQ -> s += 14
@@ -817,14 +917,25 @@ class ExternalMusicRepository {
                     ExternalMusicSource.NETEASE -> s += 7
                     ExternalMusicSource.AUTO -> Unit
                 }
-                if (track.coverUrl.startsWith("http")) s += 4
+                if (track.coverUrl.startsWith("http")) s += 6
 
-                val dedupeKey = "${titleNorm}|${artistNorm.take(18)}"
-                Scored(track, s, dedupeKey)
+                val strongMatch = exactTitle || exactArtist || prefixTitle || artistContains ||
+                    (tokens.size >= 2 && matchedTokens == tokens.size)
+                val primaryArtist = artistNorm.substringBefore("/").take(14)
+                val dedupeKey = "$titleClean|$primaryArtist"
+                Scored(track, s, dedupeKey, hasDeriv, strongMatch)
+            }
+
+            // If clean official studio tracks exist, drop noisy covers / DJ / remix / karaoke variants
+            val cleanPool = if (!userAskedDerivative) {
+                val nonDeriv = scoredList.filterNot { it.isDerivative }
+                if (nonDeriv.size >= 2 || (strictSmart && nonDeriv.isNotEmpty())) nonDeriv else scoredList
+            } else {
+                scoredList
             }
 
             val deduped = LinkedHashMap<String, Scored>()
-            for (item in scoredList.sortedByDescending { it.score }) {
+            for (item in cleanPool.sortedByDescending { it.score }) {
                 val existing = deduped[item.dedupeKey]
                 if (existing == null) {
                     deduped[item.dedupeKey] = item
@@ -832,9 +943,23 @@ class ExternalMusicRepository {
                     deduped[item.dedupeKey] = existing.copy(track = existing.track.copy(coverUrl = item.track.coverUrl))
                 }
             }
-            return deduped.values
-                .sortedByDescending { it.score }
-                .map { it.track }
+
+            val sorted = deduped.values.sortedByDescending { it.score }
+            if (sorted.isEmpty()) return emptyList()
+
+            // In smart aggregated mode, prune weak tangential items when strong matches exist
+            val filtered = if (strictSmart) {
+                val strongCount = sorted.count { it.strongMatch }
+                val topScore = sorted.first().score
+                if (strongCount >= 2) {
+                    sorted.filter { it.strongMatch || it.score >= topScore - 70 }
+                } else {
+                    sorted.filter { it.score >= topScore - 95 }
+                }
+            } else {
+                sorted
+            }
+            return filtered.map { it.track }
         }
 
         internal fun parseVkeysQqSearchJson(raw: String): List<ExternalTrack> {

@@ -1978,14 +1978,17 @@ fun CloudMusicApp(
                                                     }
                                                 },
                                                 downloadStatus = activeDownloadStatus
-                                                    ?: recentExternalTracks[local.mediaId]?.let { ext ->
+                                                    ?: (if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null)?.let { ext ->
                                                         downloadStatuses[NetEaseDownloadRepository.externalTrackId(ext.mediaId)]
+                                                            ?: DownloadStatus.NotDownloaded
                                                     },
-                                                onDownloadCurrent = if (activeDirect != null || recentExternalTracks[local.mediaId] != null) {
+                                                onDownloadCurrent = if (activeDirect != null || (!isRemote && (recentExternalTracks[local.mediaId] ?: currentExternalTrack) != null)) {
                                                     {
                                                         val targetDirect = activeDirect
-                                                        val targetExt = recentExternalTracks[local.mediaId]
+                                                        val targetExt = if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null
+                                                        val targetName = targetDirect?.title ?: targetExt?.title ?: title
                                                         val dlQuality = customization.downloadQuality
+                                                        Toast.makeText(context, "开始下载《$targetName》…", Toast.LENGTH_SHORT).show()
                                                         scope.launch {
                                                             val res = when {
                                                                 targetDirect != null -> netEaseDownloads.downloadTrack(
@@ -2002,7 +2005,16 @@ fun CloudMusicApp(
                                                                 )
                                                                 else -> Result.failure(IllegalStateException("当前曲目不支持下载"))
                                                             }
-                                                            if (res.isSuccess) reload()
+                                                            if (res.isSuccess) {
+                                                                reload()
+                                                                Toast.makeText(context, "已下载《$targetName》到本地", Toast.LENGTH_SHORT).show()
+                                                            } else {
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    res.exceptionOrNull()?.message ?: "下载失败，请稍后重试",
+                                                                    Toast.LENGTH_SHORT,
+                                                                ).show()
+                                                            }
                                                         }
                                                     }
                                                 } else null,
@@ -2010,7 +2022,7 @@ fun CloudMusicApp(
                                         }
                                         PlayerOverlay.DOWNLOAD_QUALITY -> {
                                             val activeDirect = if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack else null
-                                            val currentExt = recentExternalTracks[local.mediaId]
+                                            val currentExt = if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null
                                             val currentQuality by netEaseDirect.quality.collectAsStateWithLifecycle()
                                             DownloadQualityPickerPage(
                                                 trackTitle = activeDirect?.title ?: currentExt?.title ?: title,
@@ -2229,6 +2241,7 @@ fun CloudMusicApp(
                                         PlayerOverlay.LYRIC_POSTER -> {
                                             val activeCloudId = (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
                                                 ?: activeCloudSongId?.takeIf { it > 0L }
+                                            val activeExtTrack = if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null
                                             val useOnboardingPosterDemo = showOnboarding && effectiveLyric == null
                                             LyricSharePosterPage(
                                                 title = if (useOnboardingPosterDemo && (title.isBlank() || title == "选择一首歌")) "云腕音乐" else title,
@@ -2239,6 +2252,8 @@ fun CloudMusicApp(
                                                 cloudSongId = activeCloudId,
                                                 localTrackUri = if (isRemote) null else localTrackUri,
                                                 repository = netEaseDirect,
+                                                externalTrack = activeExtTrack,
+                                                externalRepository = externalMusic,
                                                 simplifyTraditional = lyricSimplify,
                                                 lyricOffsetMs = remember(title, artist, lyricOffset, songLyricOffsetNonce) {
                                                     songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000).toLong()

@@ -34,6 +34,8 @@ import androidx.core.content.FileProvider
 import com.cloudwrist.music.data.LyricLine
 import com.cloudwrist.music.data.LyricTimeline
 import com.cloudwrist.music.data.LyricWord
+import com.cloudwrist.music.data.ExternalMusicRepository
+import com.cloudwrist.music.data.ExternalTrack
 import com.cloudwrist.music.data.NetEaseDirectRepository
 import com.cloudwrist.music.data.NetEaseQuality
 import kotlinx.coroutines.Dispatchers
@@ -203,6 +205,8 @@ internal object LyricMotionPosterEncoder {
         localTrackUri: String?,
         cloudSongId: Long?,
         repository: NetEaseDirectRepository?,
+        externalTrack: ExternalTrack? = null,
+        externalRepository: ExternalMusicRepository? = null,
         lyricOffsetMs: Long = 0L,
         packageAsMotionPhoto: Boolean,
         onProgress: (stage: String, fraction: Float) -> Unit = { _, _ -> },
@@ -224,6 +228,8 @@ internal object LyricMotionPosterEncoder {
                 localTrackUri = localTrackUri,
                 cloudSongId = cloudSongId,
                 repository = repository,
+                externalTrack = externalTrack,
+                externalRepository = externalRepository,
                 clipStartMs = (window.startMs - lyricOffsetMs).coerceAtLeast(0L),
                 clipEndMs = (window.endMs - lyricOffsetMs).coerceAtLeast(1_000L),
                 posterDir = posterDir,
@@ -1115,6 +1121,8 @@ internal object LyricMotionPosterEncoder {
         localTrackUri: String?,
         cloudSongId: Long?,
         repository: NetEaseDirectRepository?,
+        externalTrack: ExternalTrack? = null,
+        externalRepository: ExternalMusicRepository? = null,
         clipStartMs: Long,
         clipEndMs: Long,
         posterDir: File,
@@ -1197,7 +1205,34 @@ internal object LyricMotionPosterEncoder {
             }
         }
 
-        // Source 2: NetEase cloud track fallback (try Standard -> Higher -> ExHigh)
+        // Source 2: External aggregated music track (QQ / Kugou / Kuwo / Migu / NetEase mirror)
+        if (externalTrack != null && externalRepository != null) {
+            val candidateUrls = LinkedHashSet<String>()
+            if (externalTrack.directStreamUrl.startsWith("http")) {
+                candidateUrls.add(externalTrack.directStreamUrl.trim())
+            }
+            for (q in listOf(NetEaseQuality.EXHIGH, NetEaseQuality.STANDARD)) {
+                val resolved = runCatching { externalRepository.resolveStreamAudio(externalTrack, q)?.url }.getOrNull()
+                if (!resolved.isNullOrBlank() && resolved.startsWith("http")) {
+                    candidateUrls.add(resolved.trim())
+                }
+                if (candidateUrls.size >= 2) break
+            }
+            for (url in candidateUrls) {
+                val downloaded = downloadTempAudio(url, posterDir) ?: continue
+                try {
+                    val res = decodeFromExtractor { ex ->
+                        ex.setDataSource(downloaded.absolutePath)
+                        true
+                    }
+                    if (res != null && res.packets.isNotEmpty()) return@withContext res
+                } finally {
+                    runCatching { downloaded.delete() }
+                }
+            }
+        }
+
+        // Source 3: NetEase cloud track fallback (try Standard -> ExHigh)
         if (cloudSongId != null && cloudSongId > 0L && repository != null) {
             val qualities = listOf(NetEaseQuality.STANDARD, NetEaseQuality.EXHIGH)
             for (q in qualities) {
@@ -1238,7 +1273,17 @@ internal object LyricMotionPosterEncoder {
                 connectTimeout = 12_000
                 readTimeout = 20_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+                when {
+                    urlStr.contains("qq.com", ignoreCase = true) || urlStr.contains("y.gtimg.cn", ignoreCase = true) ->
+                        setRequestProperty("Referer", "https://y.qq.com/")
+                    urlStr.contains("kuwo.cn", ignoreCase = true) ->
+                        setRequestProperty("Referer", "https://www.kuwo.cn/")
+                    urlStr.contains("migu.cn", ignoreCase = true) ->
+                        setRequestProperty("Referer", "https://music.migu.cn/")
+                    urlStr.contains("126.net", ignoreCase = true) ->
+                        setRequestProperty("Referer", "https://music.163.com/")
+                }
             }
             if (conn.responseCode !in 200..299) return null
             var total = 0L
