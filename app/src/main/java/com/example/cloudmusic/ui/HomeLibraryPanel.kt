@@ -20,6 +20,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -288,10 +290,27 @@ internal fun HomeLibraryPanel(
             selectedGroupName != null -> selectedGroupName = null
         }
     }
+    var selectedInitial by rememberSaveable { mutableStateOf<String?>(null) }
     val localGroups = remember(visibleLocalSongs, groupTab) { buildLocalSongGroups(visibleLocalSongs, groupTab) }
-    val groupedFiltered = remember(filtered, groupTab, selectedGroupName, localGroups) {
-        if (groupTab == LocalLibraryGroupTab.ALL || selectedGroupName == null) filtered
+    val availableInitials = remember(filtered) {
+        filtered.map { songInitialLetter(it.title) }.distinct().sortedWith(
+            compareBy<String> { if (it == "#") 1 else 0 }.thenBy { it },
+        )
+    }
+    LaunchedEffect(availableInitials) {
+        if (selectedInitial != null && selectedInitial !in availableInitials) {
+            selectedInitial = null
+        }
+    }
+    val groupedFiltered = remember(filtered, groupTab, selectedGroupName, localGroups, selectedInitial) {
+        val base = if (groupTab == LocalLibraryGroupTab.ALL || selectedGroupName == null) filtered
         else localGroups.firstOrNull { it.title == selectedGroupName }?.songs ?: filtered
+        val init = selectedInitial
+        if (groupTab == LocalLibraryGroupTab.ALL && init != null) {
+            base.filter { songInitialLetter(it.title) == init }
+        } else {
+            base
+        }
     }
     val headerTitle = if (cloud) remote.source.displayName else "资料库"
     val countText = if (cloud) "${remote.queue.size} 首队列" else "${songs.size} 首曲目"
@@ -759,6 +778,60 @@ internal fun HomeLibraryPanel(
                                     libPrefs.edit().putBoolean("hide_short_audio", nextVal).apply()
                                 },
                             )
+                        }
+                        if (groupTab == LocalLibraryGroupTab.ALL && availableInitials.size >= 3) {
+                            item(key = "local-pinyin-index") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val allSel = selectedInitial == null
+                                    Box(
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(
+                                                if (allSel) MaterialTheme.colorScheme.primaryContainer
+                                                else Color.White.copy(alpha = 0.08f),
+                                            )
+                                            .clickable { selectedInitial = null }
+                                            .padding(horizontal = 9.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            "全",
+                                            fontSize = 11.sp,
+                                            fontWeight = if (allSel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (allSel) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
+                                        )
+                                    }
+                                    availableInitials.forEach { letter ->
+                                        val isSel = selectedInitial == letter
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSel) MaterialTheme.colorScheme.primaryContainer
+                                                    else Color.White.copy(alpha = 0.08f),
+                                                )
+                                                .clickable { selectedInitial = if (isSel) null else letter },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                letter,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if (groupTab != LocalLibraryGroupTab.ALL && selectedGroupName == null && !searching && !selectionMode) {
@@ -1472,4 +1545,40 @@ internal fun SongRow(
             NowPlayingEqualizer(playing = isPlaying, color = Accent)
         }
     }
+}
+
+
+private val GB2312_PINYIN_BOUNDS = intArrayOf(
+    1601, 1637, 1833, 2078, 2274, 2302, 2433, 2594, 2787,
+    3106, 3212, 3472, 3635, 3722, 3730, 3858, 4027, 4086,
+    4390, 4558, 4684, 4925, 5249, 5590,
+)
+private val GB2312_PINYIN_LETTERS = charArrayOf(
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J',
+    'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
+    'T', 'W', 'X', 'Y', 'Z',
+)
+
+internal fun songInitialLetter(title: String): String {
+    val trimmed = title.trim()
+    if (trimmed.isEmpty()) return "#"
+    val ch = trimmed[0]
+    if (ch in 'a'..'z') return ch.uppercaseChar().toString()
+    if (ch in 'A'..'Z') return ch.toString()
+    return runCatching {
+        val bytes = ch.toString().toByteArray(java.nio.charset.Charset.forName("GB2312"))
+        if (bytes.size >= 2) {
+            val b0 = (bytes[0].toInt() and 0xFF) - 160
+            val b1 = (bytes[1].toInt() and 0xFF) - 160
+            val code = b0 * 100 + b1
+            if (code in 1601..5589) {
+                for (i in GB2312_PINYIN_LETTERS.indices) {
+                    if (code >= GB2312_PINYIN_BOUNDS[i] && code < GB2312_PINYIN_BOUNDS[i + 1]) {
+                        return@runCatching GB2312_PINYIN_LETTERS[i].toString()
+                    }
+                }
+            }
+        }
+        "#"
+    }.getOrDefault("#")
 }

@@ -35,9 +35,19 @@ internal object FestivalPosterRenderer {
         AndroidColor.argb(alpha.coerceIn(0, 255), AndroidColor.red(color), AndroidColor.green(color), AndroidColor.blue(color))
 
     private fun isWesternOrTicketTheme(theme: FestivalThemeSpec): Boolean =
-        theme.motif == "PINE_SNOW_STAR" || theme.motif == "DAWN_NEW_YEAR" ||
+        theme.motif in setOf(
+            "PINE_SNOW_STAR",
+            "DAWN_NEW_YEAR",
+            "VELVET_ROSE_TICKET",
+            "SUNLIT_RECORD_TICKET",
+            "MIDNIGHT_LANTERN_FILM",
+            "COUNTDOWN_FIREWORK_TICKET",
+        ) ||
             theme.id.contains("christmas", ignoreCase = true) ||
-            theme.id.contains("new_year", ignoreCase = true)
+            theme.id.contains("new_year", ignoreCase = true) ||
+            theme.id.contains("valentine", ignoreCase = true) ||
+            theme.id.contains("halloween", ignoreCase = true) ||
+            theme.id.contains("labor", ignoreCase = true)
 
     private fun fineStroke(color: Int, widthPx: Float, alpha: Int): Paint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -57,6 +67,7 @@ internal object FestivalPosterRenderer {
         lyricsTopY: Float = height * 0.24f,
         lyricsBottomY: Float = height * 0.68f,
         footerTopY: Float = height - 216f * scale,
+        zodiac: ZodiacYearTheme? = null,
     ) {
         val cTop = parseColorSafe(theme.bgTopHex, AndroidColor.rgb(246, 241, 230))
         val cMid = parseColorSafe(theme.bgMidHex, AndroidColor.rgb(239, 232, 217))
@@ -113,7 +124,11 @@ internal object FestivalPosterRenderer {
             lyricsTopY = lyricsTopY,
             lyricsBottomY = lyricsBottomY,
             footerTopY = footerTopY,
+            zodiac = zodiac,
         )
+
+        // 5. Lyric-Zone Soft Contrast Protection: gentle tonal scrim ensures lyrics always stay razor-sharp
+        drawLyricContrastScrim(canvas, width, lyricsTopY, lyricsBottomY, scale, cMid, theme.isLight)
     }
 
     /**
@@ -129,6 +144,7 @@ internal object FestivalPosterRenderer {
         lyricsTopY: Float = height * 0.24f,
         lyricsBottomY: Float = height * 0.68f,
         footerTopY: Float = height - 216f * scale,
+        zodiac: ZodiacYearTheme? = null,
     ) {
         val accent = parseColorSafe(theme.accentHex, AndroidColor.rgb(201, 164, 97))
         val accent2 = parseColorSafe(theme.secondaryAccentHex, AndroidColor.rgb(184, 59, 50))
@@ -141,18 +157,38 @@ internal object FestivalPosterRenderer {
             // Western / Modern Collectible Ticket & Cinema Bokeh System
             "PINE_SNOW_STAR" -> drawChristmasCinemaBokeh(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "DAWN_NEW_YEAR" -> drawNewYearVintageTicket(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
+            "VELVET_ROSE_TICKET" -> drawValentinesRoseFilm(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
+            "SUNLIT_RECORD_TICKET" -> drawLaborDaySunlitVinyl(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
+            "MIDNIGHT_LANTERN_FILM" -> drawHalloweenMidnightFilm(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
+            "COUNTDOWN_FIREWORK_TICKET" -> drawNewYearsEveCountdownTicket(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
 
             // Chinese Traditional New-Chinese Ink-Wash & Gold-Fleck Xuan System
+            "KITCHEN_WARM_GLOW" -> drawMinorNewYearGlow(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "SPRING_CLOUD_ZODIAC" -> drawSpringNewChineseGoldXuan(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "LANTERN_PALACE" -> drawChuxiWarmLanternGlow(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "UPPER_LANTERN_MOON" -> drawLanternNightMoonGlow(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "FULL_MOON_OSMANTHUS" -> drawMidAutumnInkMoon(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
+            "NATIONAL_SILK_GOLD" -> drawNationalDaySilkMountains(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "WILLOW_RAIN" -> drawQingmingInkMist(canvas, width, height, scale, inkLine, accent, stageTop, stageBottom)
             "BAMBOO_WAVES" -> drawDragonBoatInkWaves(canvas, width, height, scale, inkLine, accent, stageTop, stageBottom)
             "STAR_RIVER_MAGPIE" -> drawQixiNightGalaxy(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
             "CHRYSANTHEMUM_MOUNTAIN" -> drawDoubleNinthInkPeaks(canvas, width, height, scale, inkLine, accent, accent2, stageTop, stageBottom)
             "PLUM_SNOW" -> drawWinterSolsticeInkPlum(canvas, width, height, scale, inkLine, accent, accent2, stageTop, stageBottom)
             else -> drawNewYearVintageTicket(canvas, width, height, scale, accent, accent2, stageTop, stageBottom)
+        }
+
+        // Annual 12-Zodiac cut-paper / seal emblem watermark in the lower-right showcase stage for lunar new-year themes
+        if (theme.includeZodiacBadge && zodiac != null && stageBottom - stageTop >= 68f * scale) {
+            drawZodiacAnnualEmblem(
+                canvas = canvas,
+                cx = width * 0.80f,
+                cy = stageTop + (stageBottom - stageTop) * 0.48f,
+                radius = ((stageBottom - stageTop) * 0.34f).coerceIn(26f * scale, 48f * scale),
+                zodiac = zodiac,
+                gold = accent,
+                crimson = accent2,
+                scale = scale,
+            )
         }
     }
 
@@ -242,7 +278,14 @@ internal object FestivalPosterRenderer {
             canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accent, 22) })
             canvas.drawCircle(cx, cy, r, fineStroke(accent, 1.4f * scale, 165))
             canvas.drawCircle(cx, cy, r - 4.5f * scale, fineStroke(accent, 0.9f * scale, 110))
-            val dateCode = if (theme.motif == "PINE_SNOW_STAR") "DEC 25" else "JAN 01"
+            val dateCode = when (theme.motif) {
+                "PINE_SNOW_STAR" -> "DEC 25"
+                "VELVET_ROSE_TICKET" -> "FEB 14"
+                "SUNLIT_RECORD_TICKET" -> "MAY 01"
+                "MIDNIGHT_LANTERN_FILM" -> "OCT 31"
+                "COUNTDOWN_FIREWORK_TICKET" -> "DEC 31"
+                else -> "JAN 01"
+            }
             val p1 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 color = withAlpha(accent, 235)
                 textSize = 13.5f * scale
@@ -800,4 +843,304 @@ internal object FestivalPosterRenderer {
         val fm = p.fontMetrics
         canvas.drawText("福", cx, cy - (fm.ascent + fm.descent) / 2f, p)
     }
+
+    /** Soft tonal readability scrim over the lyric band so text contrast remains effortless. */
+    private fun drawLyricContrastScrim(
+        canvas: Canvas,
+        width: Int,
+        lyricsTopY: Float,
+        lyricsBottomY: Float,
+        scale: Float,
+        baseMidColor: Int,
+        isLight: Boolean,
+    ) {
+        val top = (lyricsTopY - 28f * scale).coerceAtLeast(0f)
+        val bottom = (lyricsBottomY + 24f * scale).coerceAtLeast(top + 40f * scale)
+        val centerAlpha = if (isLight) 72 else 88
+        val scrim = Paint().apply {
+            shader = LinearGradient(
+                0f, top, 0f, bottom,
+                intArrayOf(
+                    AndroidColor.TRANSPARENT,
+                    withAlpha(baseMidColor, centerAlpha),
+                    withAlpha(baseMidColor, centerAlpha),
+                    AndroidColor.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.14f, 0.86f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, top, width.toFloat(), bottom, scrim)
+    }
+
+    /**
+     * Minimalist Oriental cut-paper / seal medallion with distinct geometric-emblem motif for all 12 zodiacs
+     * (鼠牛虎兔龙蛇马羊猴鸡狗猪), automatically switching each lunar year.
+     */
+    private fun drawZodiacAnnualEmblem(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        zodiac: ZodiacYearTheme,
+        gold: Int,
+        crimson: Int,
+        scale: Float,
+    ) {
+        // Subtle radial aura
+        canvas.drawCircle(
+            cx, cy, radius * 1.45f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    cx, cy, radius * 1.45f,
+                    intArrayOf(withAlpha(gold, 42), AndroidColor.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        // Outer double lotus-petal / coin ring
+        canvas.drawCircle(cx, cy, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(crimson, 44) })
+        canvas.drawCircle(cx, cy, radius, fineStroke(gold, 1.5f * scale, 148))
+        canvas.drawCircle(cx, cy, radius * 0.84f, fineStroke(gold, 0.9f * scale, 96))
+
+        // 8 delicate cardinal & diagonal cut-paper notches around the medallion rim
+        val tickPaint = fineStroke(gold, 1.2f * scale, 128)
+        for (i in 0 until 8) {
+            val a = i * (PI / 4.0)
+            canvas.drawLine(
+                cx + cos(a).toFloat() * radius * 0.86f,
+                cy + sin(a).toFloat() * radius * 0.86f,
+                cx + cos(a).toFloat() * radius * 1.04f,
+                cy + sin(a).toFloat() * radius * 1.04f,
+                tickPaint,
+            )
+        }
+
+        // Zodiac-specific minimalist line motif inside upper medallion arc
+        val motifPaint = fineStroke(gold, 1.45f * scale, 162)
+        val mr = radius * 0.50f
+        when (zodiac.animal) {
+            "鼠" -> { // Twin round ears + whiskered arc
+                canvas.drawCircle(cx - mr * 0.42f, cy - mr * 0.46f, mr * 0.22f, motifPaint)
+                canvas.drawCircle(cx + mr * 0.42f, cy - mr * 0.46f, mr * 0.22f, motifPaint)
+                canvas.drawArc(RectF(cx - mr * 0.55f, cy - mr * 0.35f, cx + mr * 0.55f, cy + mr * 0.55f), 20f, 140f, false, motifPaint)
+            }
+            "牛" -> { // Crescent ox horns
+                val p = Path().apply {
+                    moveTo(cx - mr * 0.72f, cy - mr * 0.42f)
+                    quadTo(cx, cy + mr * 0.05f, cx + mr * 0.72f, cy - mr * 0.42f)
+                }
+                canvas.drawPath(p, motifPaint)
+            }
+            "虎" -> { // Royal "王" forehead mark
+                canvas.drawLine(cx - mr * 0.45f, cy - mr * 0.52f, cx + mr * 0.45f, cy - mr * 0.52f, motifPaint)
+                canvas.drawLine(cx - mr * 0.32f, cy - mr * 0.30f, cx + mr * 0.32f, cy - mr * 0.30f, motifPaint)
+                canvas.drawLine(cx, cy - mr * 0.54f, cx, cy - mr * 0.14f, motifPaint)
+            }
+            "兔" -> { // Twin upright jade-rabbit ears
+                canvas.drawOval(RectF(cx - mr * 0.40f, cy - mr * 0.78f, cx - mr * 0.10f, cy - mr * 0.18f), motifPaint)
+                canvas.drawOval(RectF(cx + mr * 0.10f, cy - mr * 0.78f, cx + mr * 0.40f, cy - mr * 0.18f), motifPaint)
+            }
+            "龙" -> { // Sinuous cloud-dragon wave + pearl
+                val p = Path().apply {
+                    moveTo(cx - mr * 0.72f, cy - mr * 0.28f)
+                    cubicTo(cx - mr * 0.25f, cy - mr * 0.75f, cx + mr * 0.25f, cy - mr * 0.05f, cx + mr * 0.72f, cy - mr * 0.48f)
+                }
+                canvas.drawPath(p, motifPaint)
+                canvas.drawCircle(cx, cy - mr * 0.58f, mr * 0.11f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(gold, 190) })
+            }
+            "蛇" -> { // Coiled jade serpent S-curve
+                val p = Path().apply {
+                    moveTo(cx - mr * 0.55f, cy - mr * 0.52f)
+                    cubicTo(cx + mr * 0.45f, cy - mr * 0.62f, cx - mr * 0.45f, cy - mr * 0.12f, cx + mr * 0.55f, cy - mr * 0.22f)
+                }
+                canvas.drawPath(p, motifPaint)
+            }
+            "马" -> { // Galloping mane sweep & flowing wind lines
+                val p = Path().apply {
+                    moveTo(cx - mr * 0.65f, cy - mr * 0.22f)
+                    quadTo(cx - mr * 0.10f, cy - mr * 0.75f, cx + mr * 0.62f, cy - mr * 0.42f)
+                }
+                canvas.drawPath(p, motifPaint)
+                canvas.drawLine(cx - mr * 0.48f, cy - mr * 0.44f, cx + mr * 0.18f, cy - mr * 0.58f, fineStroke(gold, 1.0f * scale, 115))
+            }
+            "羊" -> { // Graceful curling ram horns (三阳开泰)
+                canvas.drawArc(RectF(cx - mr * 0.72f, cy - mr * 0.64f, cx - mr * 0.02f, cy - mr * 0.14f), 140f, 220f, false, motifPaint)
+                canvas.drawArc(RectF(cx + mr * 0.02f, cy - mr * 0.64f, cx + mr * 0.72f, cy - mr * 0.14f), 180f, 220f, false, motifPaint)
+            }
+            "猴" -> { // Playful curled peach-tail spiral
+                canvas.drawArc(RectF(cx - mr * 0.52f, cy - mr * 0.62f, cx + mr * 0.52f, cy - mr * 0.08f), 200f, 240f, false, motifPaint)
+                canvas.drawCircle(cx + mr * 0.34f, cy - mr * 0.38f, mr * 0.10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(gold, 175) })
+            }
+            "鸡" -> { // Crowned rooster comb 3-peak arc
+                val p = Path().apply {
+                    moveTo(cx - mr * 0.52f, cy - mr * 0.26f)
+                    lineTo(cx - mr * 0.28f, cy - mr * 0.58f)
+                    lineTo(cx, cy - mr * 0.36f)
+                    lineTo(cx + mr * 0.28f, cy - mr * 0.62f)
+                    lineTo(cx + mr * 0.52f, cy - mr * 0.26f)
+                }
+                canvas.drawPath(p, motifPaint)
+            }
+            "狗" -> { // Loyal upright ear silhouette + collar diamond
+                val p = Path().apply {
+                    moveTo(cx - mr * 0.56f, cy - mr * 0.26f)
+                    lineTo(cx - mr * 0.32f, cy - mr * 0.62f)
+                    lineTo(cx - mr * 0.08f, cy - mr * 0.36f)
+                    lineTo(cx + mr * 0.08f, cy - mr * 0.36f)
+                    lineTo(cx + mr * 0.32f, cy - mr * 0.62f)
+                    lineTo(cx + mr * 0.56f, cy - mr * 0.26f)
+                }
+                canvas.drawPath(p, motifPaint)
+            }
+            else -> { // 猪: Rounded auspicious cloud ears
+                canvas.drawArc(RectF(cx - mr * 0.62f, cy - mr * 0.58f, cx + mr * 0.62f, cy - mr * 0.08f), 190f, 160f, false, motifPaint)
+                canvas.drawCircle(cx - mr * 0.18f, cy - mr * 0.30f, mr * 0.08f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(gold, 160) })
+                canvas.drawCircle(cx + mr * 0.18f, cy - mr * 0.30f, mr * 0.08f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(gold, 160) })
+            }
+        }
+
+        // Bold calligraphy zodiac character centered slightly lower inside medallion
+        val charPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = withAlpha(gold, 218)
+            textSize = radius * 0.72f
+            typeface = Typeface.SERIF
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = charPaint.fontMetrics
+        canvas.drawText(zodiac.animal, cx, cy + radius * 0.16f - (fm.ascent + fm.descent) / 2f, charPaint)
+
+        // Subtle stem-branch caption below medallion
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = withAlpha(gold, 155)
+            textSize = (10.5f * scale).coerceAtLeast(9f)
+            typeface = Typeface.SERIF
+            textAlign = Paint.Align.CENTER
+            letterSpacing = 0.10f
+        }
+        canvas.drawText("${zodiac.stemBranch} · ${zodiac.animal}年", cx, cy + radius + 16f * scale, subPaint)
+    }
+
+    /** 小年 · 灶糖暖火：暖橙灯晕 + 剪纸窗花 + 洒金星点 */
+    private fun drawMinorNewYearGlow(
+        canvas: Canvas, w: Int, h: Int, scale: Float, gold: Int, warmRed: Int, stageTop: Float, stageBottom: Float,
+    ) {
+        drawGoldFoilFlecks(canvas, w, h, scale, gold, stageTop, stageBottom, count = 24)
+        drawBokehOrb(canvas, w * 0.22f, stageTop + (stageBottom - stageTop) * 0.45f, 54f * scale, gold, scale)
+        drawBokehOrb(canvas, w * 0.34f, stageBottom - 20f * scale, 34f * scale, warmRed, scale)
+        drawSubtleWindowLattice(canvas, w * 0.06f, stageTop + 6f * scale, 64f * scale, gold, scale, alpha = 68)
+        drawDelicatePlumSprig(canvas, w * 0.05f, stageBottom - 10f * scale, w * 0.42f, stageTop + 16f * scale, gold, warmRed, scale)
+    }
+
+    /** 国庆 · 锦绣山河：朱砂底金云远山 + 华灯金芒 + 洒金质感 */
+    private fun drawNationalDaySilkMountains(
+        canvas: Canvas, w: Int, h: Int, scale: Float, gold: Int, crimson: Int, stageTop: Float, stageBottom: Float,
+    ) {
+        drawGoldFoilFlecks(canvas, w, h, scale, gold, stageTop, stageBottom, count = 34)
+        // Golden silk sunrise aura
+        drawBokehOrb(canvas, w * 0.78f, stageTop + (stageBottom - stageTop) * 0.32f, 66f * scale, gold, scale)
+        // Layered golden-ink mountain ridges across the lower stage
+        drawSoftInkMountainWash(canvas, w, stageTop + 14f * scale, stageBottom, gold, crimson, scale)
+        // Delicate celebratory starburst rays in upper-right stage corner
+        val sx = w * 0.80f
+        val sy = stageTop + (stageBottom - stageTop) * 0.34f
+        val rayPaint = fineStroke(gold, 1.3f * scale, 130)
+        for (i in 0 until 12) {
+            val a = i * (PI / 6.0)
+            val r1 = 10f * scale
+            val r2 = if (i % 2 == 0) 32f * scale else 20f * scale
+            canvas.drawLine(sx + cos(a).toFloat() * r1, sy + sin(a).toFloat() * r1, sx + cos(a).toFloat() * r2, sy + sin(a).toFloat() * r2, rayPaint)
+        }
+    }
+
+    /** 情人节 · 丝绒玫瑰胶片：暖粉散景光斑 + 复古电影票根锯齿线 */
+    private fun drawValentinesRoseFilm(
+        canvas: Canvas, w: Int, h: Int, scale: Float, roseGold: Int, blush: Int, stageTop: Float, stageBottom: Float,
+    ) {
+        drawBokehOrb(canvas, w * 0.20f, stageTop + (stageBottom - stageTop) * 0.42f, 56f * scale, blush, scale)
+        drawBokehOrb(canvas, w * 0.78f, stageTop + (stageBottom - stageTop) * 0.38f, 48f * scale, roseGold, scale)
+        drawBokehOrb(canvas, w * 0.56f, stageBottom - 16f * scale, 32f * scale, roseGold, scale)
+        // Minimalist continuous-line rose bud + dashed ticket stub line
+        val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(roseGold, 92)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f * scale
+            pathEffect = DashPathEffect(floatArrayOf(6f * scale, 6f * scale), 0f)
+        }
+        canvas.drawLine(w * 0.09f, stageTop + 10f * scale, w * 0.91f, stageTop + 10f * scale, dash)
+        val cx = w * 0.78f
+        val cy = stageTop + (stageBottom - stageTop) * 0.54f
+        val rp = fineStroke(roseGold, 1.4f * scale, 148)
+        canvas.drawCircle(cx, cy, 18f * scale, rp)
+        canvas.drawArc(RectF(cx - 11f * scale, cy - 11f * scale, cx + 11f * scale, cy + 11f * scale), 30f, 250f, false, rp)
+        canvas.drawArc(RectF(cx - 5f * scale, cy - 5f * scale, cx + 5f * scale, cy + 5f * scale), 120f, 220f, false, rp)
+    }
+
+    /** 劳动节 · 假日留声票根：半露黑胶唱片纹路 + 暖阳金晕 */
+    private fun drawLaborDaySunlitVinyl(
+        canvas: Canvas, w: Int, h: Int, scale: Float, amber: Int, teal: Int, stageTop: Float, stageBottom: Float,
+    ) {
+        drawBokehOrb(canvas, w * 0.24f, stageTop + (stageBottom - stageTop) * 0.46f, 52f * scale, teal, scale)
+        drawBokehOrb(canvas, w * 0.76f, stageTop + (stageBottom - stageTop) * 0.44f, 60f * scale, amber, scale)
+        // Half-visible vintage vinyl groove arcs peeking from lower right
+        val vx = w * 0.80f
+        val vy = stageBottom - 4f * scale
+        for (i in 1..5) {
+            val r = (18f + i * 10f) * scale
+            canvas.drawArc(RectF(vx - r, vy - r, vx + r, vy + r), 185f, 170f, false, fineStroke(amber, 1.1f * scale, 125 - i * 14))
+        }
+        canvas.drawCircle(vx, vy, 11f * scale, fineStroke(amber, 1.4f * scale, 155))
+    }
+
+    /** 万圣夜 · 午夜胶片：琥珀南瓜光斑 + 弦月暗影 */
+    private fun drawHalloweenMidnightFilm(
+        canvas: Canvas, w: Int, h: Int, scale: Float, pumpkin: Int, violet: Int, stageTop: Float, stageBottom: Float,
+    ) {
+        drawBokehOrb(canvas, w * 0.22f, stageTop + (stageBottom - stageTop) * 0.50f, 54f * scale, pumpkin, scale)
+        drawBokehOrb(canvas, w * 0.74f, stageTop + (stageBottom - stageTop) * 0.42f, 62f * scale, violet, scale)
+        drawBokehOrb(canvas, w * 0.52f, stageBottom - 14f * scale, 30f * scale, pumpkin, scale)
+        // Crescent moon & tiny floating starlight dots
+        val mx = w * 0.79f
+        val my = stageTop + (stageBottom - stageTop) * 0.44f
+        val mr = 22f * scale
+        canvas.drawArc(RectF(mx - mr, my - mr, mx + mr, my + mr), -50f, 230f, false, fineStroke(pumpkin, 1.8f * scale, 175))
+        canvas.drawCircle(mx - mr * 1.4f, my - mr * 0.4f, 2.2f * scale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(pumpkin, 180) })
+        canvas.drawCircle(mx + mr * 1.2f, my - mr * 0.7f, 1.8f * scale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(violet, 195) })
+    }
+
+    /** 跨年夜 · 零点烟火票根：放射星芒烟火 + 零点刻度线 */
+    private fun drawNewYearsEveCountdownTicket(
+        canvas: Canvas, w: Int, h: Int, scale: Float, gold: Int, rose: Int, stageTop: Float, stageBottom: Float,
+    ) {
+        drawBokehOrb(canvas, w * 0.24f, stageTop + (stageBottom - stageTop) * 0.45f, 52f * scale, rose, scale)
+        drawBokehOrb(canvas, w * 0.76f, stageTop + (stageBottom - stageTop) * 0.40f, 64f * scale, gold, scale)
+        // Delicate firework starbursts
+        val bursts = listOf(
+            Triple(w * 0.78f, stageTop + (stageBottom - stageTop) * 0.42f, 32f * scale),
+            Triple(w * 0.62f, stageTop + (stageBottom - stageTop) * 0.64f, 18f * scale),
+        )
+        for ((bx, by, br) in bursts) {
+            for (i in 0 until 16) {
+                val a = i * (PI / 8.0)
+                val inner = br * 0.28f
+                val outer = if (i % 2 == 0) br else br * 0.68f
+                canvas.drawLine(
+                    bx + cos(a).toFloat() * inner, by + sin(a).toFloat() * inner,
+                    bx + cos(a).toFloat() * outer, by + sin(a).toFloat() * outer,
+                    fineStroke(gold, 1.2f * scale, 145),
+                )
+            }
+        }
+        // Ticket countdown perforation line
+        val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(gold, 86)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.15f * scale
+            pathEffect = DashPathEffect(floatArrayOf(5f * scale, 5f * scale), 0f)
+        }
+        canvas.drawLine(w * 0.09f, stageTop + 8f * scale, w * 0.91f, stageTop + 8f * scale, dash)
+    }
+
 }

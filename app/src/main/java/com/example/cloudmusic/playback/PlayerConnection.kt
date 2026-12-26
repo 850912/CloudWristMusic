@@ -221,6 +221,11 @@ class PlayerConnection(context: Context) : Player.Listener {
         return NetEasePlaybackHost.playNext(track)
     }
 
+    fun playNextExternal(track: ExternalTrack): Boolean {
+        if (released) return false
+        return ExternalPlaybackHost.playNext(track)
+    }
+
     fun playExternalUri(uri: android.net.Uri, title: String) {
         if (released) return
         val uriStr = uri.toString()

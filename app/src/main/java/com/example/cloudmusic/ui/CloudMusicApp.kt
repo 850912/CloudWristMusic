@@ -331,6 +331,12 @@ fun CloudMusicApp(
     var coverRefreshNonce by remember { mutableIntStateOf(0) }
     var refreshingCovers by remember { mutableStateOf(false) }
     var playerOverlay by rememberSaveable { mutableStateOf(PlayerOverlay.NONE) }
+    var pendingPosterInitialStyle by remember { mutableStateOf<PosterBackgroundStyle?>(null) }
+    var activeGreetingFestival by remember { mutableStateOf<com.cloudwrist.music.data.FestivalThemeSpec?>(null) }
+    var activeGreetingZodiac by remember { mutableStateOf<com.cloudwrist.music.data.ZodiacYearTheme?>(null) }
+    var greetingIsManualPreview by remember { mutableStateOf(false) }
+    var showWearBtReminder by remember { mutableStateOf(false) }
+    var wearBtReminderDismissed by remember { mutableStateOf(false) }
     var aodMinimalMode by rememberSaveable { mutableStateOf(false) }
     val handoffPeers by PlaybackHandoffManager.peers.collectAsStateWithLifecycle()
     var progressFromOptions by rememberSaveable { mutableStateOf(false) }
@@ -1519,6 +1525,10 @@ fun CloudMusicApp(
                                         homePage = 1
                                         navController.popBackStack("home", false)
                                     },
+                                    onPlayNextTrack = { track ->
+                                        recentExternalTracks = recentExternalTracks + (track.mediaId to track)
+                                        playerConnection.playNextExternal(track)
+                                    },
                                     onDownloaded = { scope.launch { reload() } },
                                 )
                             }
@@ -1713,6 +1723,23 @@ fun CloudMusicApp(
                             AboutPage(
                                 openDeveloperCode = { navController.navigate("about/dev_qr") },
                                 openLicenses = { navController.navigate("about/licenses") },
+                                onPreviewFestivalGreeting = {
+                                    com.cloudwrist.music.data.FestivalThemeManager.ensureCacheLoaded(context)
+                                    val cat = com.cloudwrist.music.data.FestivalThemeManager.state.value
+                                    val cal = java.util.Calendar.getInstance()
+                                    val y = cal.get(java.util.Calendar.YEAR)
+                                    val m = cal.get(java.util.Calendar.MONTH) + 1
+                                    val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
+                                    val fest = com.cloudwrist.music.data.FestivalPosterEngine.resolveActiveFestival(cat.themes, y, m, d)
+                                        ?: cat.themes.firstOrNull { it.id == "spring_festival" }
+                                        ?: cat.themes.firstOrNull()
+                                    if (fest != null) {
+                                        activeGreetingFestival = fest
+                                        activeGreetingZodiac = com.cloudwrist.music.data.FestivalPosterEngine.resolveDisplayZodiac(fest, y, m, d, cat.yearlyOverrides)
+                                        greetingIsManualPreview = true
+                                        navController.popBackStack("home", false)
+                                    }
+                                },
                             )
                                                     }
                         }
@@ -2258,6 +2285,7 @@ fun CloudMusicApp(
                                                 lyricOffsetMs = remember(title, artist, lyricOffset, songLyricOffsetNonce) {
                                                     songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000).toLong()
                                                 },
+                                                initialStyle = pendingPosterInitialStyle,
                                             )
                                         }
                                         PlayerOverlay.COMMENTS -> {
@@ -2412,6 +2440,78 @@ fun CloudMusicApp(
                                 if (isRemote) CloudSessionBridge.next() else playerConnection.next()
                             },
                             onExit = { aodMinimalMode = false },
+                        )
+                    }
+                    LaunchedEffect(showOnboarding, showStartupDisclaimer) {
+                        if (showOnboarding || showStartupDisclaimer) return@LaunchedEffect
+                        com.cloudwrist.music.data.FestivalThemeManager.ensureCacheLoaded(context)
+                        com.cloudwrist.music.data.FestivalThemeManager.syncHotUpdate(context, force = false)
+                        val cat = com.cloudwrist.music.data.FestivalThemeManager.state.value
+                        val cal = java.util.Calendar.getInstance()
+                        val y = cal.get(java.util.Calendar.YEAR)
+                        val m = cal.get(java.util.Calendar.MONTH) + 1
+                        val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
+                        val todayFest = com.cloudwrist.music.data.FestivalPosterEngine.resolveActiveFestival(cat.themes, y, m, d)
+                        if (todayFest != null && !com.cloudwrist.music.data.FestivalGreetingPrefs.hasShown(context, todayFest.id, y)) {
+                            activeGreetingFestival = todayFest
+                            activeGreetingZodiac = com.cloudwrist.music.data.FestivalPosterEngine.resolveDisplayZodiac(todayFest, y, m, d, cat.yearlyOverrides)
+                            greetingIsManualPreview = false
+                        }
+                    }
+                    var prevLocalPlayingForBt by remember { mutableStateOf(false) }
+                    LaunchedEffect(local.playing, isPhone, isRemote) {
+                        val startedNow = local.playing && !prevLocalPlayingForBt
+                        prevLocalPlayingForBt = local.playing
+                        if (startedNow && !isPhone && !isRemote && !wearBtReminderDismissed) {
+                            if (!hasWearExternalAudioOutput(context)) {
+                                showWearBtReminder = true
+                            }
+                        }
+                    }
+                    val greetingFest = activeGreetingFestival
+                    if (greetingFest != null && !showOnboarding && !showStartupDisclaimer && currentRoute == "home") {
+                        FestivalLaunchGreetingOverlay(
+                            isPhone = isPhone,
+                            festival = greetingFest,
+                            zodiac = activeGreetingZodiac,
+                            artwork = themeArtwork,
+                            songTitle = title.takeIf { it.isNotBlank() && it != "选择一首歌" } ?: "云腕音乐",
+                            songArtist = artist.ifBlank { "云起指尖，声落腕间" },
+                            onTryPoster = {
+                                if (!greetingIsManualPreview) {
+                                    val y = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                                    com.cloudwrist.music.data.FestivalGreetingPrefs.markShown(context, greetingFest.id, y)
+                                }
+                                activeGreetingFestival = null
+                                pendingPosterInitialStyle = PosterBackgroundStyle.FESTIVAL
+                                homePage = 1
+                                playerOverlay = PlayerOverlay.LYRIC_POSTER
+                            },
+                            onDismiss = {
+                                if (!greetingIsManualPreview) {
+                                    val y = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                                    com.cloudwrist.music.data.FestivalGreetingPrefs.markShown(context, greetingFest.id, y)
+                                }
+                                activeGreetingFestival = null
+                            },
+                        )
+                    }
+                    if (showWearBtReminder && !isPhone && currentRoute == "home") {
+                        WearBluetoothReminderOverlay(
+                            onOpenBluetooth = {
+                                showWearBtReminder = false
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }
+                            },
+                            onContinueOnWatch = {
+                                wearBtReminderDismissed = true
+                                showWearBtReminder = false
+                            },
                         )
                     }
                     if (showOnboarding && currentRoute == "home") {
@@ -5636,6 +5736,254 @@ private fun TrackQualityPickerPage(
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 )
+            }
+        }
+    }
+}
+
+
+private fun hasWearExternalAudioOutput(context: Context): Boolean {
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return true
+    val outputs = audioManager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+    return outputs.any { dev ->
+        when (dev.type) {
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_USB_DEVICE -> true
+            else -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                dev.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    dev.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER
+            } else false
+        }
+    }
+}
+
+@Composable
+private fun FestivalLaunchGreetingOverlay(
+    isPhone: Boolean,
+    festival: com.cloudwrist.music.data.FestivalThemeSpec,
+    zodiac: com.cloudwrist.music.data.ZodiacYearTheme?,
+    artwork: Bitmap?,
+    songTitle: String,
+    songArtist: String,
+    onTryPoster: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var previewBmp by remember(festival.id, zodiac?.lunarYear) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(festival.id, zodiac?.lunarYear, artwork) {
+        val sampleLines = listOf(
+            com.cloudwrist.music.data.LyricLine(0L, festival.poeticTag.ifBlank { "云起指尖，声落腕间" }),
+            com.cloudwrist.music.data.LyricLine(4000L, "愿今宵每一段旋律，都伴你岁岁欢愉"),
+        )
+        val rendered = withContext(Dispatchers.Default) {
+            runCatching {
+                LyricSharePosterRenderer.render(
+                    context = context,
+                    title = songTitle,
+                    artist = songArtist,
+                    artwork = artwork,
+                    lines = sampleLines,
+                    style = PosterBackgroundStyle.FESTIVAL,
+                    festivalTheme = festival,
+                    zodiacYear = zodiac,
+                    includeTranslation = false,
+                    includeRomanization = false,
+                    aspectRatio = PosterAspectRatio.PORTRAIT_3_4,
+                    includeQrCode = false,
+                    cardShadow = true,
+                    songShareUrl = null,
+                    targetWidth = 720,
+                    qrFooterFeedbackHint = false,
+                )
+            }.getOrNull()
+        }
+        previewBmp = rendered
+    }
+
+    val accentColor = remember(festival.accentHex) {
+        Color(FestivalPosterRenderer.parseColorSafe(festival.accentHex, android.graphics.Color.rgb(232, 198, 123)))
+    }
+    val cardTopColor = remember(festival.bgTopHex) {
+        Color(FestivalPosterRenderer.parseColorSafe(festival.bgTopHex, android.graphics.Color.rgb(34, 24, 28)))
+    }
+    val cardBotColor = remember(festival.bgBottomHex) {
+        Color(FestivalPosterRenderer.parseColorSafe(festival.bgBottomHex, android.graphics.Color.rgb(18, 14, 18)))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(if (isPhone) 0.88f else 0.92f)
+                .widthIn(max = 390.dp)
+                .clip(RoundedCornerShape(if (isPhone) 28.dp else 22.dp))
+                .background(Brush.verticalGradient(listOf(cardTopColor, cardBotColor)))
+                .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(if (isPhone) 28.dp else 22.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (isPhone) 20.dp else 14.dp, vertical = if (isPhone) 18.dp else 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (isPhone) 10.dp else 6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.18f))
+                    .border(0.8.dp, accentColor.copy(alpha = 0.45f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = if (festival.includeZodiacBadge && zodiac != null) {
+                        "${festival.shortLabel}限定 · ${zodiac.stemBranch}${zodiac.animal}年"
+                    } else {
+                        "${festival.shortLabel}节日限定"
+                    },
+                    fontSize = if (isPhone) 11.sp else 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor,
+                )
+            }
+            Text(
+                text = festival.greetingTitle.ifBlank { festival.name },
+                fontSize = if (isPhone) 20.sp else 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (festival.isLight) Color(0xFF1F1C18) else Color.White,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = festival.greetingBody.ifBlank { festival.poeticTag },
+                fontSize = if (isPhone) 13.sp else 10.sp,
+                lineHeight = if (isPhone) 19.sp else 14.sp,
+                color = if (festival.isLight) Color(0xFF3E3830) else Color.White.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+            )
+            val bmp = previewBmp
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "节日限定海报预览",
+                    modifier = Modifier
+                        .fillMaxWidth(if (isPhone) 0.68f else 0.62f)
+                        .aspectRatio(3f / 4f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(if (isPhone) 0.68f else 0.62f)
+                        .aspectRatio(3f / 4f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("正在绘制限定预览…", fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
+                }
+            }
+            Button(
+                onClick = onTryPoster,
+                modifier = Modifier.fillMaxWidth().height(if (isPhone) 44.dp else 36.dp),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text(
+                    "体验节日限定海报",
+                    fontSize = if (isPhone) 14.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    "稍后再说",
+                    fontSize = if (isPhone) 12.sp else 10.sp,
+                    color = if (festival.isLight) Color(0xFF5A5248) else Color.White.copy(alpha = 0.68f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WearBluetoothReminderOverlay(
+    onOpenBluetooth: () -> Unit,
+    onContinueOnWatch: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.76f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onContinueOnWatch,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF1A1E28))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Rounded.BluetoothAudio,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                "未连接蓝牙耳机",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+            Text(
+                "连接蓝牙耳机可获得更佳音质并延长手表续航",
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                color = Color.White.copy(alpha = 0.78f),
+                textAlign = TextAlign.Center,
+            )
+            Button(
+                onClick = onOpenBluetooth,
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text("去连接蓝牙耳机", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onContinueOnWatch)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text("仍用手表播放", fontSize = 10.sp, color = Color.White.copy(alpha = 0.68f))
             }
         }
     }

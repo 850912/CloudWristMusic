@@ -97,6 +97,13 @@ enum class PosterCommentMode(val label: String) {
     CUSTOM("自己写"),
 }
 
+enum class PosterFontStyle(val label: String) {
+    MODERN_SANS("现代无衬线"),
+    EASTERN_SERIF("东方书卷"),
+    CINEMA_ITALIC("电影斜体"),
+}
+
+
 private const val MAX_POSTER_LYRIC_LINES = 20
 
 enum class PosterAspectRatio(
@@ -179,6 +186,16 @@ internal object LyricSharePosterRenderer {
         return bold
     }
 
+    internal fun resolveLyricTypeface(
+        context: Context,
+        fontStyle: PosterFontStyle,
+        bold: Boolean = true,
+    ): Typeface = when (fontStyle) {
+        PosterFontStyle.MODERN_SANS -> if (bold) harmonyBoldTypeface(context) else harmonyTypeface(context)
+        PosterFontStyle.EASTERN_SERIF -> Typeface.create(Typeface.SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        PosterFontStyle.CINEMA_ITALIC -> Typeface.create(Typeface.SERIF, if (bold) Typeface.BOLD_ITALIC else Typeface.ITALIC)
+    }
+
     fun render(
         context: Context,
         title: String,
@@ -198,6 +215,7 @@ internal object LyricSharePosterRenderer {
         topComment: NetEaseComment? = null,
         posterQuote: PosterQuote? = null,
         qrFooterFeedbackHint: Boolean = true,
+        fontStyle: PosterFontStyle = PosterFontStyle.MODERN_SANS,
     ): Bitmap {
         // Default 2160px (2x 1080p Ultra-HD) static poster with true-bold vector FILL typography (zero fake-bold stroke smear)
         val width = targetWidth.coerceIn(720, 2160)
@@ -226,21 +244,23 @@ internal object LyricSharePosterRenderer {
             else -> AndroidColor.argb(192, 255, 255, 255)
         }
         val harmonyBold = harmonyBoldTypeface(context)
+        val lyricBold = resolveLyricTypeface(context, fontStyle, bold = true)
+        val lyricRegular = resolveLyricTypeface(context, fontStyle, bold = false)
 
         val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
         val lyricPaint = TextPaint(crispFlags).apply {
             color = primaryText
             textSize = 56f * scale
-            typeface = harmonyBold
+            typeface = lyricBold
             this.style = Paint.Style.FILL
-            letterSpacing = 0.012f
+            letterSpacing = if (fontStyle == PosterFontStyle.EASTERN_SERIF) 0.04f else 0.012f
         }
         val transPaint = TextPaint(crispFlags).apply {
             color = secondaryText
             textSize = 34f * scale
-            typeface = harmonyBold
+            typeface = lyricRegular
             this.style = Paint.Style.FILL
-            letterSpacing = 0.005f
+            letterSpacing = 0.008f
         }
         val romanPaint = TextPaint(crispFlags).apply {
             color = if (isLight) AndroidColor.argb(145, 24, 24, 28) else AndroidColor.argb(165, 255, 255, 255)
@@ -534,6 +554,7 @@ internal object LyricSharePosterRenderer {
                 lyricsTopY = lyricsTopY,
                 lyricsBottomY = lyricsBottomY,
                 footerTopY = footerTopForArt,
+                zodiac = zodiacYear,
             )
         } else {
             drawBackground(canvas, width, height, artwork, style)
@@ -570,7 +591,7 @@ internal object LyricSharePosterRenderer {
                 val clipSave = canvas.save()
                 val cardClipPath = Path().apply { addRoundRect(cardRect, cardRadius, cardRadius, Path.Direction.CW) }
                 canvas.clipPath(cardClipPath)
-                FestivalPosterRenderer.drawFestivalArtworkOnly(canvas, width, height, scale, activeFestival, lyricsTopY, lyricsBottomY, footerTopForArt)
+                FestivalPosterRenderer.drawFestivalArtworkOnly(canvas, width, height, scale, activeFestival, lyricsTopY, lyricsBottomY, footerTopForArt, zodiac = zodiacYear)
                 canvas.restoreToCount(clipSave)
             }
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1152,6 +1173,7 @@ internal fun LyricSharePosterPage(
     externalRepository: ExternalMusicRepository? = null,
     simplifyTraditional: Boolean = false,
     lyricOffsetMs: Long = 0L,
+    initialStyle: PosterBackgroundStyle? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1192,9 +1214,14 @@ internal fun LyricSharePosterPage(
             else PosterExportMode.entries.firstOrNull { it.name == saved } ?: PosterExportMode.STATIC_IMAGE,
         )
     }
-    var bgStyle by remember {
+    var bgStyle by remember(initialStyle) {
         val saved = posterPrefs.getString("bg_style", PosterBackgroundStyle.BLUR_COVER.name)
-        mutableStateOf(PosterBackgroundStyle.entries.firstOrNull { it.name == saved } ?: PosterBackgroundStyle.BLUR_COVER)
+        val initial = initialStyle ?: PosterBackgroundStyle.entries.firstOrNull { it.name == saved } ?: PosterBackgroundStyle.BLUR_COVER
+        mutableStateOf(initial)
+    }
+    var fontStyle by remember {
+        val saved = posterPrefs.getString("font_style", PosterFontStyle.MODERN_SANS.name)
+        mutableStateOf(PosterFontStyle.entries.firstOrNull { it.name == saved } ?: PosterFontStyle.MODERN_SANS)
     }
     LaunchedEffect(Unit) {
         FestivalThemeManager.ensureCacheLoaded(context)
@@ -1261,7 +1288,7 @@ internal fun LyricSharePosterPage(
     var customCommentAuthor by remember { mutableStateOf(posterPrefs.getString("custom_comment_author", "").orEmpty()) }
 
     LaunchedEffect(
-        exportMode, bgStyle,
+        exportMode, bgStyle, fontStyle,
         activeFestivalTheme,
         activeZodiacYear,
         includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint,
@@ -1270,6 +1297,7 @@ internal fun LyricSharePosterPage(
         posterPrefs.edit()
             .putString("export_mode", exportMode.name)
             .putString("bg_style", bgStyle.name)
+            .putString("font_style", fontStyle.name)
             .putBoolean("include_translation", includeTranslation)
             .putBoolean("include_romanization", includeRomanization)
             .putString("aspect_ratio", aspectRatio.name)
@@ -1346,7 +1374,7 @@ internal fun LyricSharePosterPage(
             title, artist, artwork, selectedLines, bgStyle,
             selectedFestivalId, activeFestivalTheme, activeZodiacYear,
             includeTranslation, includeRomanization, aspectRatio, includeQr,
-            qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote,
+            qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote, fontStyle,
         ),
     ) {
         value = withContext(Dispatchers.Default) {
@@ -1370,6 +1398,7 @@ internal fun LyricSharePosterPage(
                 targetWidth = 1080,
                 posterQuote = activeQuote,
                 qrFooterFeedbackHint = qrFooterFeedbackHint,
+                fontStyle = fontStyle,
             )
         }
     }
@@ -1720,6 +1749,43 @@ internal fun LyricSharePosterPage(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "字体",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.65f),
+                    )
+                    PosterFontStyle.entries.forEach { fs ->
+                        val isSel = fs == fontStyle
+                        Box(
+                            Modifier
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isSel) MaterialTheme.colorScheme.secondaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                )
+                                .clickable { fontStyle = fs }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                fs.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSel) MaterialTheme.colorScheme.onSecondaryContainer else Color.White,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }

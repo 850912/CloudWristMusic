@@ -50,10 +50,12 @@ data class FestivalThemeSpec(
     val sealChars: String,
     val poeticTag: String,
     val includeZodiacBadge: Boolean = false,
+    val greetingTitle: String = "",
+    val greetingBody: String = "",
 )
 
 data class FestivalCatalogState(
-    val bundleVersion: String = "内置-2026.12",
+    val bundleVersion: String = "内置-2026.12-v3",
     val themes: List<FestivalThemeSpec> = FestivalPosterEngine.builtInThemes(),
     val yearlyOverrides: Map<Int, ZodiacYearTheme> = emptyMap(),
     val syncing: Boolean = false,
@@ -228,7 +230,7 @@ object FestivalPosterEngine {
     ): ZodiacYearTheme {
         val lunar = gregorianToLunar(year, month1Based, day)
         val displayLunarYear = when {
-            (theme.id == "chuxi" || theme.id == "spring_festival" || theme.id == "new_year") &&
+            (theme.id == "minor_new_year" || theme.id == "chuxi" || theme.id == "spring_festival" || theme.id == "new_year") &&
                 lunar.lunarMonth >= 11 -> lunar.lunarYear + 1
             else -> lunar.lunarYear
         }
@@ -261,6 +263,32 @@ object FestivalPosterEngine {
 
     fun builtInThemes(): List<FestivalThemeSpec> = listOf(
         FestivalThemeSpec(
+            id = "minor_new_year",
+            name = "小年 · 灶糖迎福",
+            shortLabel = "小年",
+            calendarType = "lunar",
+            month = 12,
+            day = 23,
+            windowBeforeDays = 3,
+            windowAfterDays = 2,
+            isLight = false,
+            bgTopHex = "#5E1E1B",
+            bgMidHex = "#451414",
+            bgBottomHex = "#2A0C0D",
+            accentHex = "#E8BE74",
+            secondaryAccentHex = "#D4694A",
+            primaryTextHex = "#FCF6EC",
+            secondaryTextHex = "#E8D4B8",
+            sealBgHex = "#C24030",
+            sealTextHex = "#FAF4E6",
+            motif = "KITCHEN_WARM_GLOW",
+            sealChars = "小年",
+            poeticTag = "灶火辞尘岁 · 糖甜待春归",
+            includeZodiacBadge = true,
+            greetingTitle = "小年纳福 · 归途有声",
+            greetingBody = "小年至，年味渐浓。云腕音乐已为你备好小年限定歌词海报与新岁生肖印章，挑一句暖心歌词定格归途吧。",
+        ),
+        FestivalThemeSpec(
             id = "chuxi",
             name = "除夕 · 守岁华灯",
             shortLabel = "除夕",
@@ -283,6 +311,8 @@ object FestivalPosterEngine {
             sealChars = "守岁",
             poeticTag = "岁除守灯火 · 旧岁辞千山",
             includeZodiacBadge = true,
+            greetingTitle = "除夕安康 · 万家灯火",
+            greetingBody = "一夜连双岁，五更分二年。愿今夜的每一段旋律都伴你守岁团圆，快来生成一张除夕限定生肖海报留念。",
         ),
         FestivalThemeSpec(
             id = "spring_festival",
@@ -307,6 +337,8 @@ object FestivalPosterEngine {
             sealChars = "岁朝",
             poeticTag = "屠苏迎暖岁 · 声落万家春",
             includeZodiacBadge = true,
+            greetingTitle = "新春大吉 · 岁朝清音",
+            greetingBody = "新岁启封，万象更新。云腕音乐携年度专属生肖窗花与洒金宣纸限定海报，祝你新年顺遂、好歌常伴。",
         ),
         FestivalThemeSpec(
             id = "lantern_festival",
@@ -331,6 +363,34 @@ object FestivalPosterEngine {
             sealChars = "上元",
             poeticTag = "东风夜放花千树 · 灯火照清音",
             includeZodiacBadge = true,
+            greetingTitle = "元宵喜乐 · 花灯映月",
+            greetingBody = "火树银花合，星桥铁锁开。上元限定花灯月影海报已点亮，愿月圆人安，耳畔皆是好风景。",
+        ),
+        FestivalThemeSpec(
+            id = "valentines_day",
+            name = "情人节 · 玫瑰胶片",
+            shortLabel = "情人",
+            calendarType = "solar",
+            month = 2,
+            day = 14,
+            windowBeforeDays = 4,
+            windowAfterDays = 1,
+            isLight = false,
+            bgTopHex = "#2E1520",
+            bgMidHex = "#211018",
+            bgBottomHex = "#150A10",
+            accentHex = "#F0B6C2",
+            secondaryAccentHex = "#D96B84",
+            primaryTextHex = "#FDF4F6",
+            secondaryTextHex = "#E4C5CE",
+            sealBgHex = "#B8445E",
+            sealTextHex = "#FDF4F6",
+            motif = "VELVET_ROSE_TICKET",
+            sealChars = "芳辰",
+            poeticTag = "丝绒胶片 · 寄一首情诗",
+            includeZodiacBadge = false,
+            greetingTitle = "芳辰有礼 · 以歌寄情",
+            greetingBody = "把心动藏进旋律里。情人节丝绒玫瑰胶片票根海报已上线，挑一句最想诉说的歌词送给在意的人吧。",
         ),
         FestivalThemeSpec(
             id = "qingming",
@@ -355,6 +415,34 @@ object FestivalPosterEngine {
             sealChars = "清明",
             poeticTag = "细雨润新柳 · 春山听清词",
             includeZodiacBadge = false,
+            greetingTitle = "清明时节 · 踏青听风",
+            greetingBody = "风和日暖，柳色青青。清明水墨烟雨限定海报已就绪，在春日微风里留下一段清雅的歌词书签。",
+        ),
+        FestivalThemeSpec(
+            id = "labor_day",
+            name = "劳动节 · 假日留声",
+            shortLabel = "五一",
+            calendarType = "solar",
+            month = 5,
+            day = 1,
+            windowBeforeDays = 4,
+            windowAfterDays = 3,
+            isLight = false,
+            bgTopHex = "#1A2930",
+            bgMidHex = "#152028",
+            bgBottomHex = "#0E161C",
+            accentHex = "#F2C57C",
+            secondaryAccentHex = "#5CA69A",
+            primaryTextHex = "#F8F6F0",
+            secondaryTextHex = "#CAD5D8",
+            sealBgHex = "#C97D38",
+            sealTextHex = "#FFF8EC",
+            motif = "SUNLIT_RECORD_TICKET",
+            sealChars = "假日",
+            poeticTag = "五月微风 · 赴一场音乐假日",
+            includeZodiacBadge = false,
+            greetingTitle = "五一快乐 · 致敬每一份热爱",
+            greetingBody = "辛苦了！趁着初夏假日放慢脚步，戴上耳机用限定复古留声票根海报记录旅途里的好听瞬间。",
         ),
         FestivalThemeSpec(
             id = "dragon_boat",
@@ -379,6 +467,8 @@ object FestivalPosterEngine {
             sealChars = "端阳",
             poeticTag = "青艾拂江风 · 碧波和弦歌",
             includeZodiacBadge = false,
+            greetingTitle = "端午安康 · 粽香伴清歌",
+            greetingBody = "艾叶青青，江风习习。云腕音乐为你准备了端阳青艾水墨限定海报，愿你仲夏顺意、岁岁安康。",
         ),
         FestivalThemeSpec(
             id = "qixi",
@@ -403,6 +493,8 @@ object FestivalPosterEngine {
             sealChars = "乞巧",
             poeticTag = "纤云弄巧 · 星汉寄清声",
             includeZodiacBadge = false,
+            greetingTitle = "七夕今宵 · 星河寄语",
+            greetingBody = "金风玉露一相逢，便胜却人间无数。七夕星汉流云限定海报已点亮，愿好歌替你诉说温柔心事。",
         ),
         FestivalThemeSpec(
             id = "mid_autumn",
@@ -425,8 +517,36 @@ object FestivalPosterEngine {
             sealTextHex = "#FAF4E8",
             motif = "FULL_MOON_OSMANTHUS",
             sealChars = "桂魄",
-            poeticTag = "明月照清桂 · 千里共此时",
-            includeZodiacBadge = true,
+            poeticTag = "清辉照万里 · 桂影入歌行",
+            includeZodiacBadge = false,
+            greetingTitle = "中秋团圆 · 明月共清音",
+            greetingBody = "但愿人长久，千里共婵娟。中秋桂魄蟾宫限定海报已为你备好，赏月听歌时不妨生成一张圆月书签。",
+        ),
+        FestivalThemeSpec(
+            id = "national_day",
+            name = "国庆 · 锦绣山河",
+            shortLabel = "国庆",
+            calendarType = "solar",
+            month = 10,
+            day = 1,
+            windowBeforeDays = 5,
+            windowAfterDays = 6,
+            isLight = false,
+            bgTopHex = "#7A161A",
+            bgMidHex = "#5A1014",
+            bgBottomHex = "#39090D",
+            accentHex = "#F2C978",
+            secondaryAccentHex = "#D4523A",
+            primaryTextHex = "#FFF8EE",
+            secondaryTextHex = "#EFD9B6",
+            sealBgHex = "#D9A84C",
+            sealTextHex = "#540E12",
+            motif = "NATIONAL_SILK_GOLD",
+            sealChars = "华诞",
+            poeticTag = "金秋绘山河 · 盛世共长歌",
+            includeZodiacBadge = false,
+            greetingTitle = "国庆欢愉 · 山河同声",
+            greetingBody = "金秋十月，锦绣山河。云腕音乐推出国庆朱砂描金限定海报，愿你假期自在欢畅，一路好歌随行。",
         ),
         FestivalThemeSpec(
             id = "double_ninth",
@@ -438,47 +558,77 @@ object FestivalPosterEngine {
             windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = true,
-            bgTopHex = "#F7EFE0",
-            bgMidHex = "#F0E4CE",
-            bgBottomHex = "#E6D5B8",
-            accentHex = "#B87A2B",
-            secondaryAccentHex = "#A84232",
-            primaryTextHex = "#2A2118",
-            secondaryTextHex = "#5E4D3B",
-            sealBgHex = "#AD3B2F",
-            sealTextHex = "#FAF3E6",
+            bgTopHex = "#F5EFE4",
+            bgMidHex = "#ECE2D0",
+            bgBottomHex = "#E2D5BE",
+            accentHex = "#B47A38",
+            secondaryAccentHex = "#9E4634",
+            primaryTextHex = "#2A2218",
+            secondaryTextHex = "#635442",
+            sealBgHex = "#A54332",
+            sealTextHex = "#FAF4EA",
             motif = "CHRYSANTHEMUM_MOUNTAIN",
-            sealChars = "重阳",
-            poeticTag = "秋菊映远山 · 登高听晚风",
-            includeZodiacBadge = true,
+            sealChars = "登高",
+            poeticTag = "秋菊映霜天 · 登高听远风",
+            includeZodiacBadge = false,
+            greetingTitle = "重阳安康 · 登高听秋",
+            greetingBody = "九九重阳，秋高气爽。重阳水墨远山秋菊限定海报已上线，在清朗秋色里收藏一段温暖词句。",
+        ),
+        FestivalThemeSpec(
+            id = "halloween",
+            name = "万圣夜 · 午夜胶片",
+            shortLabel = "万圣",
+            calendarType = "solar",
+            month = 10,
+            day = 31,
+            windowBeforeDays = 4,
+            windowAfterDays = 1,
+            isLight = false,
+            bgTopHex = "#1C1429",
+            bgMidHex = "#140E20",
+            bgBottomHex = "#0B0814",
+            accentHex = "#F09B4B",
+            secondaryAccentHex = "#9A6DD7",
+            primaryTextHex = "#FAF4EC",
+            secondaryTextHex = "#D2C4DF",
+            sealBgHex = "#D8732A",
+            sealTextHex = "#1B1126",
+            motif = "MIDNIGHT_LANTERN_FILM",
+            sealChars = "夜魅",
+            poeticTag = "午夜暗光 · 神秘胶片夜",
+            includeZodiacBadge = false,
+            greetingTitle = "万圣夜 · 午夜音轨",
+            greetingBody = "夜幕降临，南瓜暖灯亮起。万圣夜暗调胶片限定海报已就绪，来一张神秘电影感的午夜歌词海报吧。",
         ),
         FestivalThemeSpec(
             id = "winter_solstice",
-            name = "冬至 · 岁寒寒梅",
+            name = "冬至 · 寒梅映雪",
             shortLabel = "冬至",
             calendarType = "solar",
             month = 12,
-            day = 22,
-            windowBeforeDays = 5,
+            day = 21,
+            windowBeforeDays = 4,
             windowAfterDays = 1,
             isLight = true,
-            bgTopHex = "#F2F4F7",
-            bgMidHex = "#E8ECF1",
-            bgBottomHex = "#DCE2EA",
-            accentHex = "#B33C38",
-            secondaryAccentHex = "#6B7C93",
-            primaryTextHex = "#1E242B",
-            secondaryTextHex = "#525D6B",
-            sealBgHex = "#B33C38",
-            sealTextHex = "#F9F6F2",
+            bgTopHex = "#F3F5F7",
+            bgMidHex = "#E9EEF2",
+            bgBottomHex = "#DFE6EC",
+            accentHex = "#B34343",
+            secondaryAccentHex = "#5D7285",
+            primaryTextHex = "#1E252C",
+            secondaryTextHex = "#51606E",
+            sealBgHex = "#AD3B3B",
+            sealTextHex = "#FBF7F5",
             motif = "PLUM_SNOW",
             sealChars = "冬至",
-            poeticTag = "暗香浮动 · 岁寒一枝春",
+            poeticTag = "一阳来复时 · 踏雪听梅声",
             includeZodiacBadge = false,
+            greetingTitle = "冬至安暖 · 寒梅听雪",
+            greetingBody = "天时人事日相催，冬至阳生春又来。冬至寒梅映雪限定海报已备好，愿温暖旋律陪你度过长夜。",
         ),
         FestivalThemeSpec(
             id = "christmas",
-            name = "圣诞 · 冬夜星杉",
+            name = "圣诞 · 胶片冬夜",
             shortLabel = "圣诞",
             calendarType = "solar",
             month = 12,
@@ -486,19 +636,47 @@ object FestivalPosterEngine {
             windowBeforeDays = 5,
             windowAfterDays = 1,
             isLight = false,
-            bgTopHex = "#102820",
-            bgMidHex = "#153329",
-            bgBottomHex = "#0B1C16",
-            accentHex = "#E8C57B",
-            secondaryAccentHex = "#C2413B",
-            primaryTextHex = "#FBF8F1",
+            bgTopHex = "#132620",
+            bgMidHex = "#1A322A",
+            bgBottomHex = "#0E1C18",
+            accentHex = "#E8C67B",
+            secondaryAccentHex = "#C24646",
+            primaryTextHex = "#FAF6EE",
             secondaryTextHex = "#D2DDD6",
-            sealBgHex = "#B83A35",
-            sealTextHex = "#FCF7EE",
+            sealBgHex = "#B83B3B",
+            sealTextHex = "#FAF4EC",
             motif = "PINE_SNOW_STAR",
-            sealChars = "星夜",
-            poeticTag = "冬夜星杉 · 落雪听银铃",
+            sealChars = "冬夜",
+            poeticTag = "松烟冬夜 · 暖光落雪声",
             includeZodiacBadge = false,
+            greetingTitle = "圣诞快乐 · 暖光冬夜",
+            greetingBody = "冬夜飘雪，暖光微醺。圣诞 35mm 胶片散景限定海报已点亮，把你最爱的冬日旋律装进纪念票根里吧。",
+        ),
+        FestivalThemeSpec(
+            id = "new_years_eve",
+            name = "跨年夜 · 零点票根",
+            shortLabel = "跨年",
+            calendarType = "solar",
+            month = 12,
+            day = 31,
+            windowBeforeDays = 3,
+            windowAfterDays = 0,
+            isLight = false,
+            bgTopHex = "#11162B",
+            bgMidHex = "#1A1E3A",
+            bgBottomHex = "#0A0D1A",
+            accentHex = "#F4CE7C",
+            secondaryAccentHex = "#D67A8E",
+            primaryTextHex = "#FCF8F0",
+            secondaryTextHex = "#D0D4E6",
+            sealBgHex = "#C85A44",
+            sealTextHex = "#FFF8EC",
+            motif = "COUNTDOWN_FIREWORK_TICKET",
+            sealChars = "跨年",
+            poeticTag = "零点钟声 · 赴下一场山海",
+            includeZodiacBadge = false,
+            greetingTitle = "跨年快乐 · 零点共赴新章",
+            greetingBody = "告别这一年的喧嚣与温柔，跨年夜零点烟火纪念票根海报已解锁，选一首年度心头好迎接新年钟声吧。",
         ),
         FestivalThemeSpec(
             id = "new_year",
@@ -507,61 +685,32 @@ object FestivalPosterEngine {
             calendarType = "solar",
             month = 1,
             day = 1,
-            windowBeforeDays = 5,
+            windowBeforeDays = 3,
             windowAfterDays = 2,
             isLight = false,
-            bgTopHex = "#2A1B24",
-            bgMidHex = "#3A222B",
-            bgBottomHex = "#1C1319",
-            accentHex = "#F0C37C",
-            secondaryAccentHex = "#D46B54",
-            primaryTextHex = "#FDF7EE",
-            secondaryTextHex = "#E2CFC0",
-            sealBgHex = "#C24236",
-            sealTextHex = "#FDF7EE",
-            motif = "DAWN_SUNRISE",
-            sealChars = "岁启",
-            poeticTag = "晓色初开 · 岁启新声",
-            includeZodiacBadge = true,
+            bgTopHex = "#172038",
+            bgMidHex = "#1E2B48",
+            bgBottomHex = "#101728",
+            accentHex = "#F0C97A",
+            secondaryAccentHex = "#D46E4B",
+            primaryTextHex = "#FCF7EE",
+            secondaryTextHex = "#D3DBE8",
+            sealBgHex = "#C64538",
+            sealTextHex = "#FCF6EC",
+            motif = "DAWN_NEW_YEAR",
+            sealChars = "新元",
+            poeticTag = "新元初晓 · 万象听新声",
+            includeZodiacBadge = false,
+            greetingTitle = "元旦快乐 · 岁启新章",
+            greetingBody = "新年第一缕晨光已至。元旦限定纪念票根海报已为你开启，用第一首歌词定格全新的开始。",
         ),
     )
 
-    // --- Pure-Kotlin JSON parser for Hot-Update festival_themes.json ---
-
-    private fun unescapeJson(raw: String): String {
-        val sb = StringBuilder(raw.length)
-        var i = 0
-        while (i < raw.length) {
-            val c = raw[i]
-            if (c == '\\' && i + 1 < raw.length) {
-                when (val n = raw[i + 1]) {
-                    '"' -> { sb.append('"'); i += 2 }
-                    '\\' -> { sb.append('\\'); i += 2 }
-                    '/' -> { sb.append('/'); i += 2 }
-                    'n' -> { sb.append('\n'); i += 2 }
-                    'r' -> { sb.append('\r'); i += 2 }
-                    't' -> { sb.append('\t'); i += 2 }
-                    'u' -> {
-                        if (i + 5 < raw.length) {
-                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
-                            if (code != null) {
-                                sb.append(code.toChar())
-                                i += 6
-                                continue
-                            }
-                        }
-                        sb.append(c)
-                        i++
-                    }
-                    else -> { sb.append(n); i += 2 }
-                }
-            } else {
-                sb.append(c)
-                i++
-            }
-        }
-        return sb.toString()
-    }
+    private fun unescapeJson(raw: String): String = raw
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace("\\\"", "\"")
+        .replace("\\\\", "\\")
 
     private fun extractString(obj: String, key: String, default: String = ""): String {
         val m = Regex(""""${Regex.escape(key)}"\s*:\s*"((?:\\.|[^"\\])*)"""").find(obj) ?: return default
@@ -666,6 +815,8 @@ object FestivalPosterEngine {
                 sealChars = extractString(tObj, "sealChars", shortLabel.take(2)),
                 poeticTag = extractString(tObj, "poeticTag", ""),
                 includeZodiacBadge = extractBool(tObj, "includeZodiacBadge", false),
+                greetingTitle = extractString(tObj, "greetingTitle", ""),
+                greetingBody = extractString(tObj, "greetingBody", ""),
             )
         }
         if (remoteThemes.isEmpty()) return null
@@ -787,6 +938,38 @@ object DeveloperModePrefs {
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_DEV_MODE, enabled)
+            .apply()
+    }
+}
+
+
+/**
+ * Tracks whether the cold-launch Festival Greeting Card has been shown for a given festival & year,
+ * ensuring the user is greeted warmly once per festival per year without becoming intrusive.
+ */
+object FestivalGreetingPrefs {
+    private const val PREF_NAME = "cloudwrist_festival_greeting_prefs"
+
+    private fun keyFor(festivalId: String, year: Int): String = "shown_${festivalId}_$year"
+
+    fun hasShown(context: Context, festivalId: String, year: Int): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(keyFor(festivalId, year), false)
+
+    fun markShown(context: Context, festivalId: String, year: Int) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(keyFor(festivalId, year), true)
+            .apply()
+    }
+
+    fun resetAll(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
             .apply()
     }
 }

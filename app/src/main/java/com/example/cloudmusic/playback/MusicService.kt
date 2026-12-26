@@ -372,6 +372,11 @@ internal object ExternalPlaybackHost {
         }
     }
 
+    fun playNext(track: ExternalTrack): Boolean {
+        val target = service ?: return false
+        return target.insertExternalNext(track)
+    }
+
     fun hasQueue(): Boolean = service?.hasExternalQueue() == true
     fun step(delta: Int): Boolean = service?.stepExternal(delta) == true
     fun getQueue(): Pair<List<ExternalTrack>, Int> = service?.getExternalQueueSnapshot() ?: (emptyList<ExternalTrack>() to -1)
@@ -500,10 +505,20 @@ class MusicService : MediaSessionService() {
         }
             .setEnableAudioFloatOutput(allowFloatDirect)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val offloadEnabled = AudioOffloadPrefs.isEnabled(this) && !allowFloatDirect
         val trackSelector = DefaultTrackSelector(this).apply {
-            parameters = buildUponParameters()
+            val builder = buildUponParameters()
                 .setConstrainAudioChannelCountToDeviceCapabilities(false)
-                .build()
+            if (offloadEnabled) {
+                builder.setAudioOffloadPreferences(
+                    androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
+                        .setIsGaplessSupportRequired(false)
+                        .setIsSpeedChangeSupportRequired(false)
+                        .build(),
+                )
+            }
+            parameters = builder.build()
         }
         val cacheDataSourceFactory = MediaCacheManager.createDataSourceFactory(this)
         val player = ExoPlayer.Builder(this, renderersFactory)
@@ -1882,6 +1897,18 @@ class MusicService : MediaSessionService() {
         resolveAndPlayCurrentExternal()
     }
 
+    internal fun insertExternalNext(track: ExternalTrack): Boolean {
+        if (externalQueue.isEmpty()) {
+            playExternalQueue(track, listOf(track))
+            return true
+        }
+        val mutable = externalQueue.toMutableList()
+        val insertAt = (externalIndex + 1).coerceIn(0, mutable.size)
+        mutable.add(insertAt, track)
+        externalQueue = mutable
+        return true
+    }
+
     internal fun clearExternalQueue() {
         dispatchAppStats(appStatsTracker.flush())
         if (externalQueue.isNotEmpty()) {
@@ -2306,5 +2333,29 @@ class MusicService : MediaSessionService() {
                 }
             }
         }
+    }
+}
+
+
+/**
+ * Wear OS & mobile battery-saving Audio Offload preference.
+ * When enabled (and DSP/Hi-Res bit-perfect is off), ExoPlayer delegates audio decoding
+ * to the low-power hardware DSP to significantly extend watch battery life.
+ */
+object AudioOffloadPrefs {
+    private const val PREF_NAME = "cloudwrist_audio_offload_prefs"
+    private const val KEY_ENABLED = "audio_offload_enabled"
+
+    fun isEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .apply()
     }
 }

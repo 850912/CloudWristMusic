@@ -2179,6 +2179,120 @@ internal fun NetEaseDownloadsPage(
 
     WatchList(compact = !isPhone) { spec ->
         item { WatchPageHeader("已下载", SurfaceTransformation(spec), action = onRescanWatch) }
+        item {
+            var cacheRefreshNonce by remember { mutableIntStateOf(0) }
+            var offloadOn by remember { mutableStateOf(com.cloudwrist.music.playback.AudioOffloadPrefs.isEnabled(context)) }
+            val storageStats = remember(downloadedTracks.size, watchNetEaseSongs.size, cacheRefreshNonce) {
+                fun dirSize(f: java.io.File?): Long {
+                    if (f == null || !f.exists()) return 0L
+                    if (f.isFile) return f.length()
+                    return f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+                }
+                val dlBytes = runCatching {
+                    dirSize(java.io.File(context.filesDir, "netease_downloads")) +
+                        dirSize(context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC))
+                }.getOrDefault(0L)
+                val cacheBytes = runCatching { dirSize(context.cacheDir) }.getOrDefault(0L)
+                val stat = runCatching { android.os.StatFs(context.filesDir.absolutePath) }.getOrNull()
+                val freeBytes = stat?.availableBytes ?: 0L
+                val totalBytes = stat?.totalBytes?.coerceAtLeast(1L) ?: 1L
+                Triple(dlBytes, cacheBytes, freeBytes to totalBytes)
+            }
+            val dlMb = storageStats.first / (1024.0 * 1024.0)
+            val cacheMb = storageStats.second / (1024.0 * 1024.0)
+            val freeGb = storageStats.third.first / (1024.0 * 1024.0 * 1024.0)
+            val usedRatio = ((storageStats.first + storageStats.second).toDouble() / (storageStats.first + storageStats.second + storageStats.third.first).coerceAtLeast(1L)).toFloat().coerceIn(0.03f, 1f)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "音乐存储总览",
+                        fontSize = if (isPhone) 13.sp else 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Text(
+                        String.format("可用 %.1f GB", freeGb),
+                        fontSize = if (isPhone) 11.sp else 10.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.12f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(usedRatio)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+                Text(
+                    String.format("已下载 %.1f MB（%d 首） · 缓存 %.1f MB", dlMb, (downloadedTracks.size + watchNetEaseSongs.size), cacheMb),
+                    fontSize = if (isPhone) 11.sp else 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.CleaningServices,
+                        label = "清理缓存",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.tap()
+                            scope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    context.cacheDir.listFiles()?.forEach { child ->
+                                        if (child.name != "posters") child.deleteRecursively()
+                                    }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    cacheRefreshNonce++
+                                    Toast.makeText(context, "已清理临时音频与图片缓存", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                    )
+                    NetEaseQuickPill(
+                        icon = Icons.Rounded.BatterySaver,
+                        label = if (offloadOn) "省电卸载:开" else "省电卸载:关",
+                        active = offloadOn,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.tap()
+                            offloadOn = !offloadOn
+                            com.cloudwrist.music.playback.AudioOffloadPrefs.setEnabled(context, offloadOn)
+                            Toast.makeText(
+                                context,
+                                if (offloadOn) "已开启硬件音频卸载省电（下次切歌生效）" else "已关闭硬件音频卸载",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    )
+                }
+            }
+        }
         if (failedTasks.isNotEmpty()) {
             item {
                 Column(

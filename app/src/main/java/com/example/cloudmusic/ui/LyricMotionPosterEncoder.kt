@@ -199,6 +199,7 @@ internal object LyricMotionPosterEncoder {
         aspectRatio: PosterAspectRatio = PosterAspectRatio.AUTO,
         includeQrCode: Boolean,
         qrFooterFeedbackHint: Boolean = true,
+        fontStyle: PosterFontStyle = PosterFontStyle.MODERN_SANS,
         posterQuote: PosterQuote? = null,
         cardShadow: Boolean,
         songShareUrl: String?,
@@ -258,7 +259,8 @@ internal object LyricMotionPosterEncoder {
             isLight -> AndroidColor.argb(175, 24, 24, 28)
             else -> AndroidColor.argb(192, 255, 255, 255)
         }
-        val harmonyBold = LyricSharePosterRenderer.harmonyBoldTypeface(context)
+        val lyricBold = LyricSharePosterRenderer.resolveLyricTypeface(context, fontStyle, bold = true)
+        val lyricRegular = LyricSharePosterRenderer.resolveLyricTypeface(context, fontStyle, bold = false)
         val crispFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG
 
         data class WidthLayout(
@@ -277,16 +279,16 @@ internal object LyricMotionPosterEncoder {
             val lyricPaint = TextPaint(crispFlags).apply {
                 color = primaryText
                 textSize = 56f * scale
-                typeface = harmonyBold
+                typeface = lyricBold
                 this.style = Paint.Style.FILL
-                letterSpacing = 0.012f
+                letterSpacing = if (fontStyle == PosterFontStyle.EASTERN_SERIF) 0.04f else 0.012f
             }
             val transPaint = TextPaint(crispFlags).apply {
                 color = secondaryText
                 textSize = 34f * scale
-                typeface = harmonyBold
+                typeface = lyricRegular
                 this.style = Paint.Style.FILL
-                letterSpacing = 0.005f
+                letterSpacing = 0.008f
             }
 
             val topGap = 96f * scale

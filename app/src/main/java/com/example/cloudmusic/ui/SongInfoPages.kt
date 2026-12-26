@@ -734,7 +734,7 @@ internal fun SingleSongInfoPage(
 }
 
 @Composable
-internal fun AboutPage(openDeveloperCode: () -> Unit, openLicenses: () -> Unit = {}) {
+internal fun AboutPage(openDeveloperCode: () -> Unit, openLicenses: () -> Unit = {}, onPreviewFestivalGreeting: () -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     WatchList { spec ->
@@ -796,6 +796,22 @@ internal fun AboutPage(openDeveloperCode: () -> Unit, openLicenses: () -> Unit =
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 2.dp),
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f))
+                            .clickable { onPreviewFestivalGreeting() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "预览节日启动祝福卡",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
                 }
             }
         }

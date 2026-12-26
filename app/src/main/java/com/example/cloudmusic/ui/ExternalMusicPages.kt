@@ -13,6 +13,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -49,9 +51,11 @@ internal fun ExternalMusicSearchPage(
     lyricsRepository: LyricsRepository,
     activeMediaId: String?,
     onPlayTrack: (ExternalTrack, List<ExternalTrack>) -> Unit,
+    onPlayNextTrack: ((ExternalTrack) -> Unit)? = null,
     onDownloaded: () -> Unit = {},
 ) {
     val isPhone = LocalIsPhone.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -309,6 +313,27 @@ internal fun ExternalMusicSearchPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (onPlayNextTrack != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isPhone) 34.dp else 28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable(role = Role.Button) {
+                                    onPlayNextTrack(track)
+                                    Toast.makeText(context, "已添加到下一首播放：${track.title}", Toast.LENGTH_SHORT).show()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.QueuePlayNext,
+                                "下一首播放",
+                                Modifier.size(if (isPhone) 18.dp else 14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
                     }
                     val dlStatus = downloadStatuses[NetEaseDownloadRepository.externalTrackId(track.mediaId)]
                     Box(

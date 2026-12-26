@@ -50,6 +50,12 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.text.TextPaint
 import android.widget.Toast
+import java.util.Calendar
+import com.cloudwrist.music.data.ZodiacYearTheme
+import com.cloudwrist.music.data.FestivalThemeSpec
+import com.cloudwrist.music.data.FestivalThemeManager
+import com.cloudwrist.music.data.FestivalPosterEngine
+import com.cloudwrist.music.data.DeveloperModePrefs
 import com.cloudwrist.music.data.ListeningStatsSummary
 import com.cloudwrist.music.data.Song
 import com.cloudwrist.music.data.UnifiedFavoritesRepository
@@ -171,6 +177,59 @@ internal fun ListeningStatsPage(
 
         // One-tap 2K Listening Report Share Card
         item {
+            val festCatalog by FestivalThemeManager.state.collectAsState()
+            val todayCal = remember { Calendar.getInstance() }
+            val activeFest = remember(festCatalog.themes) {
+                FestivalPosterEngine.resolveActiveFestival(
+                    festCatalog.themes,
+                    todayCal.get(Calendar.YEAR),
+                    todayCal.get(Calendar.MONTH) + 1,
+                    todayCal.get(Calendar.DAY_OF_MONTH),
+                )
+            }
+            val devMode = remember(context) { DeveloperModePrefs.isDeveloperMode(context) }
+            val reportFestival = activeFest ?: if (devMode) festCatalog.themes.firstOrNull { it.id == "spring_festival" } ?: festCatalog.themes.firstOrNull() else null
+            val reportZodiac = remember(reportFestival, festCatalog.yearlyOverrides) {
+                reportFestival?.let {
+                    FestivalPosterEngine.resolveDisplayZodiac(
+                        it,
+                        todayCal.get(Calendar.YEAR),
+                        todayCal.get(Calendar.MONTH) + 1,
+                        todayCal.get(Calendar.DAY_OF_MONTH),
+                        festCatalog.yearlyOverrides,
+                    )
+                }
+            }
+            var useFestivalSkin by remember(reportFestival?.id) { mutableStateOf(activeFest != null) }
+            if (reportFestival != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (useFestivalSkin) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+                            else Color.White.copy(alpha = 0.06f),
+                        )
+                        .clickable { useFestivalSkin = !useFestivalSkin }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "战报节日限定皮肤 · ${reportFestival.shortLabel}",
+                        fontSize = if (isPhone) 12.sp else 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (useFestivalSkin) MaterialTheme.colorScheme.tertiary else Color.White.copy(alpha = 0.85f),
+                    )
+                    Text(
+                        if (useFestivalSkin) "已开启" else "点击开启",
+                        fontSize = if (isPhone) 11.sp else 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (useFestivalSkin) MaterialTheme.colorScheme.tertiary else Color.White.copy(alpha = 0.55f),
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -181,7 +240,7 @@ internal fun ListeningStatsPage(
                         exportingCard = true
                         scope.launch {
                             val ok = withContext(Dispatchers.Default) {
-                                val bmp = renderListeningReportCard(context, summary)
+                                val bmp = renderListeningReportCard(context, summary, festivalTheme = if (useFestivalSkin) reportFestival else null, zodiacYear = if (useFestivalSkin) reportZodiac else null)
                                 try {
                                     LyricSharePosterRenderer.saveToGallery(context, bmp, "CloudWrist_Report")
                                 } finally {
@@ -213,7 +272,7 @@ internal fun ListeningStatsPage(
                             exportingCard = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.Default) {
-                                    val bmp = renderListeningReportCard(context, summary)
+                                    val bmp = renderListeningReportCard(context, summary, festivalTheme = if (useFestivalSkin) reportFestival else null, zodiacYear = if (useFestivalSkin) reportZodiac else null)
                                     try {
                                         LyricSharePosterRenderer.sharePoster(context, bmp, "云腕音乐听歌报告")
                                     } finally {
@@ -762,6 +821,8 @@ internal fun renderListeningReportCard(
     context: Context,
     summary: ListeningStatsSummary,
     width: Int = 2160,
+    festivalTheme: FestivalThemeSpec? = null,
+    zodiacYear: ZodiacYearTheme? = null,
 ): Bitmap {
     val w = width.coerceIn(1080, 2160)
     val h = (w * 4) / 3
@@ -770,39 +831,76 @@ internal fun renderListeningReportCard(
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
 
-    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
-            0f, 0f, w.toFloat(), h.toFloat(),
-            intArrayOf(
-                AndroidColor.rgb(16, 18, 30),
-                AndroidColor.rgb(26, 20, 44),
-                AndroidColor.rgb(12, 14, 22),
-            ),
-            floatArrayOf(0f, 0.52f, 1f),
-            Shader.TileMode.CLAMP,
+    if (festivalTheme != null) {
+        FestivalPosterRenderer.drawFestivalBackground(
+            canvas = canvas,
+            width = w,
+            height = h,
+            scale = scale,
+            theme = festivalTheme,
+            lyricsTopY = h * 0.18f,
+            lyricsBottomY = h * 0.78f,
+            footerTopY = h - 140f * scale,
+            zodiac = zodiacYear,
         )
-    }
-    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+        // Ensure dark legibility veil when festival theme is light-paper so white report text pops cleanly
+        if (festivalTheme.isLight) {
+            canvas.drawColor(AndroidColor.argb(158, 18, 16, 22))
+        }
+        FestivalPosterRenderer.drawFestivalFrame(
+            canvas = canvas,
+            width = w,
+            height = h,
+            scale = scale,
+            theme = festivalTheme,
+            hasCardFrame = false,
+        )
+        if (zodiacYear != null) {
+            FestivalPosterRenderer.drawFestivalAndZodiacEmblem(
+                canvas = canvas,
+                width = w,
+                scale = scale,
+                theme = festivalTheme,
+                zodiac = zodiacYear,
+                harmonyBold = LyricSharePosterRenderer.harmonyBoldTypeface(context),
+                harmonyBase = LyricSharePosterRenderer.harmonyTypeface(context),
+            )
+        }
+    } else {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(
+                    AndroidColor.rgb(16, 18, 30),
+                    AndroidColor.rgb(26, 20, 44),
+                    AndroidColor.rgb(12, 14, 22),
+                ),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
 
-    val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = RadialGradient(
-            w * 0.82f, h * 0.16f, w * 0.65f,
-            intArrayOf(AndroidColor.argb(95, 250, 74, 110), AndroidColor.TRANSPARENT),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-    }
-    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glowPaint)
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                w * 0.82f, h * 0.16f, w * 0.65f,
+                intArrayOf(AndroidColor.argb(95, 250, 74, 110), AndroidColor.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glowPaint)
 
-    val glow2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = RadialGradient(
-            w * 0.18f, h * 0.82f, w * 0.60f,
-            intArrayOf(AndroidColor.argb(80, 92, 128, 255), AndroidColor.TRANSPARENT),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
+        val glow2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                w * 0.18f, h * 0.82f, w * 0.60f,
+                intArrayOf(AndroidColor.argb(80, 92, 128, 255), AndroidColor.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glow2)
     }
-    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glow2)
 
     val boldTf = LyricSharePosterRenderer.harmonyBoldTypeface(context)
     val regTf = LyricSharePosterRenderer.harmonyTypeface(context)
