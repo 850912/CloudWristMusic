@@ -161,6 +161,7 @@ import com.cloudwrist.music.remote.CloudSessionBridge
 import com.cloudwrist.music.remote.HandoffPayload
 import com.cloudwrist.music.remote.HandoffPeer
 import com.cloudwrist.music.remote.PlaybackHandoffManager
+import com.cloudwrist.music.remote.RemotePosterRequest
 import com.cloudwrist.music.remote.RemotePlayerState
 import com.cloudwrist.music.remote.RemoteSource
 import com.cloudwrist.music.remote.ShizukuNotificationAccess
@@ -308,6 +309,53 @@ private fun motionDuration(duration: Int): Int = if (LocalReducedMotion.current)
     else LocalUiCustomization.current.duration(duration)
 
 @android.annotation.SuppressLint("RestrictedApi")
+private data class RemotePosterResolvedTrack(
+    val title: String,
+    val artist: String,
+    val artwork: Bitmap?,
+    val lyrics: LyricsResult?,
+    val positionMs: Long,
+    val cloudSongId: Long?,
+    val localTrackUri: String?,
+    val externalTrack: ExternalTrack?,
+    val sourceLabel: String,
+)
+
+private fun normalizeRemoteMatchKey(raw: String): String =
+    raw.lowercase()
+        .replace(Regex("""[\s\p{Punct}（）()【】\[\]·・\-—_]+"""), "")
+        .trim()
+
+private fun loadRemoteCoverBitmap(context: Context, coverUrl: String?, localArtworkUri: String?): Bitmap? {
+    if (!localArtworkUri.isNullOrBlank()) {
+        val localBmp = runCatching {
+            context.contentResolver.openInputStream(android.net.Uri.parse(localArtworkUri))?.use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }
+        }.getOrNull()
+        if (localBmp != null) return localBmp
+    }
+    if (!coverUrl.isNullOrBlank()) {
+        val normalized = if (coverUrl.startsWith("http://")) "https://" + coverUrl.removePrefix("http://") else coverUrl
+        return runCatching {
+            val conn = (java.net.URL(normalized).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 6_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+            }
+            try {
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                } else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+    return null
+}
+
 @Composable
 fun CloudMusicApp(
     repository: LocalMusicRepository,
@@ -316,6 +364,8 @@ fun CloudMusicApp(
     requestPermission: () -> Unit,
     externalRoute: String? = null,
     onExternalRouteConsumed: () -> Unit = {},
+    externalRemotePoster: RemotePosterRequest? = null,
+    onExternalRemotePosterConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -332,6 +382,9 @@ fun CloudMusicApp(
     var refreshingCovers by remember { mutableStateOf(false) }
     var playerOverlay by rememberSaveable { mutableStateOf(PlayerOverlay.NONE) }
     var pendingPosterInitialStyle by remember { mutableStateOf<PosterBackgroundStyle?>(null) }
+    var activeRemotePosterRequest by remember { mutableStateOf<RemotePosterRequest?>(null) }
+    var remotePosterOverrideTrack by remember { mutableStateOf<RemotePosterResolvedTrack?>(null) }
+    val handledRemotePosterIds = remember { mutableSetOf<String>() }
     var activeGreetingFestival by remember { mutableStateOf<com.cloudwrist.music.data.FestivalThemeSpec?>(null) }
     var activeGreetingZodiac by remember { mutableStateOf<com.cloudwrist.music.data.ZodiacYearTheme?>(null) }
     var greetingIsManualPreview by remember { mutableStateOf(false) }
@@ -469,9 +522,199 @@ fun CloudMusicApp(
             customization = UiCustomization.load(preferences)
         }
     }
+    fun handleIncomingRemotePoster(req: RemotePosterRequest) {
+        if (!handledRemotePosterIds.add(req.requestId)) return
+        if (handledRemotePosterIds.size > 30) {
+            handledRemotePosterIds.iterator().let { it.next(); it.remove() }
+        }
+        Toast.makeText(context, "收到手表远控海报：${req.title}，正在匹配歌曲信息…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                val targetTitleKey = normalizeRemoteMatchKey(req.title)
+                val targetArtistKey = normalizeRemoteMatchKey(req.artist)
+
+                // Tier 1: Phone Local Library
+                val localPool = sourceSongs.ifEmpty { runCatching { repository.loadSongs() }.getOrDefault(emptyList()) }
+                val localMatch = localPool.firstOrNull { s ->
+                    normalizeRemoteMatchKey(s.title) == targetTitleKey &&
+                        (targetArtistKey.isBlank() || normalizeRemoteMatchKey(s.artist).contains(targetArtistKey) || targetArtistKey.contains(normalizeRemoteMatchKey(s.artist)))
+                } ?: localPool.firstOrNull { s ->
+                    normalizeRemoteMatchKey(s.title) == targetTitleKey
+                }
+
+                if (localMatch != null) {
+                    val bmp = loadRemoteCoverBitmap(context, req.coverUrl, localMatch.artworkUri)
+                    val lyr = runCatching {
+                        lyricsRepository.findLyrics(
+                            title = localMatch.title,
+                            artist = localMatch.artist,
+                            album = localMatch.album,
+                            durationMs = localMatch.durationMs,
+                            cloudSongId = localMatch.cloudId ?: req.cloudSongId.takeIf { it > 0L },
+                            localFilePath = localMatch.filePath,
+                            localContentUri = localMatch.contentUri,
+                        )
+                    }.getOrNull()
+                    return@withContext RemotePosterResolvedTrack(
+                        title = localMatch.title,
+                        artist = localMatch.artist,
+                        artwork = bmp,
+                        lyrics = lyr,
+                        positionMs = req.positionMs,
+                        cloudSongId = localMatch.cloudId ?: req.cloudSongId.takeIf { it > 0L },
+                        localTrackUri = localMatch.contentUri,
+                        externalTrack = null,
+                        sourceLabel = "手机本地曲库",
+                    )
+                }
+
+                // Tier 2: NetEase Cloud Music search + playable copyright verification
+                val query = listOf(req.title, req.artist).filter { it.isNotBlank() }.joinToString(" ").trim()
+                val netEaseCandidates = runCatching {
+                    netEaseDirect.searchTracks(query, limit = 12)
+                }.getOrDefault(emptyList())
+                val bestNe = netEaseCandidates.firstOrNull { t ->
+                    normalizeRemoteMatchKey(t.title) == targetTitleKey &&
+                        (targetArtistKey.isBlank() || normalizeRemoteMatchKey(t.artist).contains(targetArtistKey) || targetArtistKey.contains(normalizeRemoteMatchKey(t.artist)))
+                } ?: netEaseCandidates.firstOrNull { t ->
+                    normalizeRemoteMatchKey(t.title).contains(targetTitleKey) || targetTitleKey.contains(normalizeRemoteMatchKey(t.title))
+                } ?: netEaseCandidates.firstOrNull()
+
+                val neSongId = bestNe?.id ?: req.cloudSongId.takeIf { it > 0L }
+                val nePlayableUrl = if (neSongId != null && neSongId > 0L) {
+                    runCatching {
+                        netEaseDirect.resolveTrackUrl(
+                            songId = neSongId,
+                            rejectTrial = true,
+                            expectedDurationMs = bestNe?.durationMs ?: 0L,
+                        )
+                    }.getOrNull()
+                } else null
+
+                if (neSongId != null && !nePlayableUrl.isNullOrBlank()) {
+                    val neTitle = bestNe?.title?.ifBlank { req.title } ?: req.title
+                    val neArtist = bestNe?.artist?.ifBlank { req.artist } ?: req.artist
+                    val neAlbum = bestNe?.album.orEmpty().ifBlank { req.album }
+                    val neCover = bestNe?.coverUrl.orEmpty().ifBlank { req.coverUrl }
+                    val bmp = loadRemoteCoverBitmap(context, neCover, null)
+                    val lyr = runCatching {
+                        lyricsRepository.findLyrics(
+                            title = neTitle,
+                            artist = neArtist,
+                            album = neAlbum,
+                            durationMs = bestNe?.durationMs ?: 0L,
+                            cloudSongId = neSongId,
+                        )
+                    }.getOrNull()
+                    return@withContext RemotePosterResolvedTrack(
+                        title = neTitle,
+                        artist = neArtist,
+                        artwork = bmp,
+                        lyrics = lyr,
+                        positionMs = req.positionMs,
+                        cloudSongId = neSongId,
+                        localTrackUri = null,
+                        externalTrack = null,
+                        sourceLabel = "网易云音乐",
+                    )
+                }
+
+                // Tier 3: QQ Music Audio Source Fallback (when NetEase has no match or no playable copyright)
+                val qqCandidates = runCatching {
+                    externalMusic.search(query, source = ExternalMusicSource.QQ, limit = 12)
+                }.getOrDefault(emptyList())
+                val bestQq = qqCandidates.firstOrNull { t ->
+                    normalizeRemoteMatchKey(t.title) == targetTitleKey &&
+                        (targetArtistKey.isBlank() || normalizeRemoteMatchKey(t.artist).contains(targetArtistKey) || targetArtistKey.contains(normalizeRemoteMatchKey(t.artist)))
+                } ?: qqCandidates.firstOrNull { t ->
+                    normalizeRemoteMatchKey(t.title).contains(targetTitleKey) || targetTitleKey.contains(normalizeRemoteMatchKey(t.title))
+                } ?: qqCandidates.firstOrNull()
+
+                if (bestQq != null) {
+                    val qqCover = runCatching { externalMusic.resolveCoverUrl(bestQq) }.getOrDefault("")
+                        .ifBlank { bestQq.coverUrl }
+                        .ifBlank { bestNe?.coverUrl.orEmpty() }
+                        .ifBlank { req.coverUrl }
+                    val bmp = loadRemoteCoverBitmap(context, qqCover, null)
+                    val lyr = runCatching {
+                        lyricsRepository.findLyrics(
+                            title = bestQq.title.ifBlank { req.title },
+                            artist = bestQq.artist.ifBlank { req.artist },
+                            album = bestQq.album.ifBlank { req.album },
+                            durationMs = bestQq.durationMs,
+                            cloudSongId = neSongId,
+                        )
+                    }.getOrNull()
+                    return@withContext RemotePosterResolvedTrack(
+                        title = bestQq.title.ifBlank { req.title },
+                        artist = bestQq.artist.ifBlank { req.artist },
+                        artwork = bmp,
+                        lyrics = lyr,
+                        positionMs = req.positionMs,
+                        cloudSongId = neSongId,
+                        localTrackUri = null,
+                        externalTrack = bestQq,
+                        sourceLabel = "QQ 音乐音源",
+                    )
+                }
+
+                // Ultimate fallback: render using Watch-selected lyric lines directly
+                val syntheticLrc = if (req.selectedLineTexts.isNotEmpty()) {
+                    val textBody = req.selectedLineTexts.mapIndexed { idx, line ->
+                        val ms = req.selectedLineTimesMs.getOrNull(idx) ?: (idx * 4_000L)
+                        if (ms >= 0L) {
+                            val min = ms / 60_000
+                            val sec = (ms % 60_000) / 1000
+                            val cs = (ms % 1000) / 10
+                            String.format(java.util.Locale.US, "[%02d:%02d.%02d]%s", min, sec, cs, line)
+                        } else {
+                            line
+                        }
+                    }.joinToString("\n")
+                    LyricsResult(text = textBody, synced = true, source = LyricsSource.CLOUD_APP)
+                } else null
+                val fallbackBmp = loadRemoteCoverBitmap(context, bestNe?.coverUrl.orEmpty().ifBlank { req.coverUrl }, null)
+                RemotePosterResolvedTrack(
+                    title = req.title,
+                    artist = req.artist,
+                    artwork = fallbackBmp,
+                    lyrics = syntheticLrc,
+                    positionMs = req.positionMs,
+                    cloudSongId = neSongId,
+                    localTrackUri = null,
+                    externalTrack = null,
+                    sourceLabel = "手表同步信息",
+                )
+            }
+
+            remotePosterOverrideTrack = resolved
+            activeRemotePosterRequest = req
+            pendingPosterInitialStyle = PosterBackgroundStyle.entries.firstOrNull { it.name == req.bgStyle }
+            playerOverlay = PlayerOverlay.LYRIC_POSTER
+            Toast.makeText(context, "已通过${resolved.sourceLabel}获取歌曲，正在自动制作海报", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(externalRemotePoster?.requestId) {
+        val req = externalRemotePoster ?: return@LaunchedEffect
+        onExternalRemotePosterConsumed()
+        handleIncomingRemotePoster(req)
+    }
+
+    LaunchedEffect(playerOverlay) {
+        if (playerOverlay != PlayerOverlay.LYRIC_POSTER && remotePosterOverrideTrack != null) {
+            remotePosterOverrideTrack = null
+            activeRemotePosterRequest = null
+        }
+    }
+
     DisposableEffect(handoffIsPhone) {
         PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
             scope.launch(Dispatchers.Main) {
+                if (payload.remotePoster != null) {
+                    handleIncomingRemotePoster(payload.remotePoster)
+                    return@launch
+                }
                 if (payload.batchOfflineTracks.isNotEmpty()) {
                     val count = payload.batchOfflineTracks.size
                     Toast.makeText(context, "收到手机离线推送（$count 首），正在后台缓存…", Toast.LENGTH_SHORT).show()
@@ -2266,26 +2509,35 @@ fun CloudMusicApp(
                                             )
                                         }
                                         PlayerOverlay.LYRIC_POSTER -> {
-                                            val activeCloudId = (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
+                                            val remoteOverride = remotePosterOverrideTrack
+                                            val activeCloudId = remoteOverride?.cloudSongId
+                                                ?: (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
                                                 ?: activeCloudSongId?.takeIf { it > 0L }
-                                            val activeExtTrack = if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null
-                                            val useOnboardingPosterDemo = showOnboarding && effectiveLyric == null
+                                            val activeExtTrack = remoteOverride?.externalTrack
+                                                ?: if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null
+                                            val useOnboardingPosterDemo = remoteOverride == null && showOnboarding && effectiveLyric == null
+                                            val posterTitle = remoteOverride?.title
+                                                ?: if (useOnboardingPosterDemo && (title.isBlank() || title == "选择一首歌")) "云腕音乐" else title
+                                            val posterArtist = remoteOverride?.artist
+                                                ?: if (useOnboardingPosterDemo && artist.isBlank()) "歌词海报与实况演示" else artist
                                             LyricSharePosterPage(
-                                                title = if (useOnboardingPosterDemo && (title.isBlank() || title == "选择一首歌")) "云腕音乐" else title,
-                                                artist = if (useOnboardingPosterDemo && artist.isBlank()) "歌词海报与实况演示" else artist,
-                                                artwork = themeArtwork,
-                                                lyrics = if (useOnboardingPosterDemo) OnboardingDemoLyrics else effectiveLyric,
-                                                positionMs = if (useOnboardingPosterDemo) 8_000L else position.value,
+                                                title = posterTitle,
+                                                artist = posterArtist,
+                                                artwork = remoteOverride?.artwork ?: themeArtwork,
+                                                lyrics = remoteOverride?.lyrics ?: if (useOnboardingPosterDemo) OnboardingDemoLyrics else effectiveLyric,
+                                                positionMs = remoteOverride?.positionMs ?: if (useOnboardingPosterDemo) 8_000L else position.value,
                                                 cloudSongId = activeCloudId,
-                                                localTrackUri = if (isRemote) null else localTrackUri,
+                                                localTrackUri = remoteOverride?.localTrackUri ?: if (isRemote) null else localTrackUri,
                                                 repository = netEaseDirect,
                                                 externalTrack = activeExtTrack,
                                                 externalRepository = externalMusic,
                                                 simplifyTraditional = lyricSimplify,
-                                                lyricOffsetMs = remember(title, artist, lyricOffset, songLyricOffsetNonce) {
-                                                    songLyricOffsetPrefs.getInt("${title}_${artist}", lyricOffset).coerceIn(-10_000, 10_000).toLong()
+                                                lyricOffsetMs = remember(posterTitle, posterArtist, lyricOffset, songLyricOffsetNonce) {
+                                                    songLyricOffsetPrefs.getInt("${posterTitle}_${posterArtist}", lyricOffset).coerceIn(-10_000, 10_000).toLong()
                                                 },
                                                 initialStyle = pendingPosterInitialStyle,
+                                                remotePosterRequest = activeRemotePosterRequest,
+                                                onRemotePosterConsumed = { activeRemotePosterRequest = null },
                                             )
                                         }
                                         PlayerOverlay.COMMENTS -> {

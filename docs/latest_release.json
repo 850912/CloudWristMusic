@@ -10,11 +10,11 @@
     "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.2.0.0/CloudWristMusic-v1.2.0.0-b210-release.apk"
   },
   "prerelease": {
-    "tag_name": "v1.3.0.0beta5",
-    "version_code": 215,
-    "name": "云腕音乐 v1.3.0.0beta5 (b215)",
-    "body": "彻底修复检查新版本 HTTP 403 限流失败问题（升级多源免限流更新通道：GitHub Pages / jsDelivr CDN / Raw / Releases Atom，并支持 Beta 预发行版自动检测）；同步包含 17 款节日限定海报、12 生肖纹章、三档字体、反馈页节日限定样式与节日专属封面。",
-    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta5",
-    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta5/CloudWristMusic-v1.3.0.0beta5-b215-release.apk"
+    "tag_name": "v1.3.0.0beta6",
+    "version_code": 216,
+    "name": "云腕音乐 v1.3.0.0beta6 (b216)",
+    "body": "修复手表端制作歌词海报的字体选择显示错位问题；新增手表端「远控手机制作」功能，一键自动唤起手机端云腕音乐并制作手表所选海报内容（本地曲库无此歌时自动通过网易云搜索，网易云无版权自动切换 QQ 音乐音源）。",
+    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta6",
+    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta6/CloudWristMusic-v1.3.0.0beta6-b216-release.apk"
   }
 }

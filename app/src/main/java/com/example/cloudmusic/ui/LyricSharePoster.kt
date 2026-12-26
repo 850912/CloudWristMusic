@@ -97,10 +97,10 @@ enum class PosterCommentMode(val label: String) {
     CUSTOM("自己写"),
 }
 
-enum class PosterFontStyle(val label: String) {
-    MODERN_SANS("现代无衬线"),
-    EASTERN_SERIF("东方书卷"),
-    CINEMA_ITALIC("电影斜体"),
+enum class PosterFontStyle(val label: String, val shortLabel: String) {
+    MODERN_SANS("现代无衬线", "无衬线"),
+    EASTERN_SERIF("东方书卷", "书卷体"),
+    CINEMA_ITALIC("电影斜体", "电影体"),
 }
 
 
@@ -1196,6 +1196,8 @@ internal fun LyricSharePosterPage(
     simplifyTraditional: Boolean = false,
     lyricOffsetMs: Long = 0L,
     initialStyle: PosterBackgroundStyle? = null,
+    remotePosterRequest: com.cloudwrist.music.remote.RemotePosterRequest? = null,
+    onRemotePosterConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1308,6 +1310,62 @@ internal fun LyricSharePosterPage(
     var showHotCommentPicker by remember { mutableStateOf(false) }
     var customCommentText by remember { mutableStateOf(posterPrefs.getString("custom_comment_text", "").orEmpty()) }
     var customCommentAuthor by remember { mutableStateOf(posterPrefs.getString("custom_comment_author", "").orEmpty()) }
+    var pendingRemoteAutoSave by remember { mutableStateOf(false) }
+
+    LaunchedEffect(remotePosterRequest?.requestId, allLines.size) {
+        val req = remotePosterRequest ?: return@LaunchedEffect
+        PosterBackgroundStyle.entries.firstOrNull { it.name == req.bgStyle }?.let { style ->
+            if (style != PosterBackgroundStyle.FESTIVAL || showFestivalStyle) {
+                bgStyle = style
+            }
+        }
+        if (req.festivalId.isNotBlank() && festivalCatalog.themes.any { it.id == req.festivalId }) {
+            selectedFestivalId = req.festivalId
+        }
+        PosterFontStyle.entries.firstOrNull { it.name == req.fontStyle }?.let { fontStyle = it }
+        PosterAspectRatio.entries.firstOrNull { it.name == req.aspectRatio }?.let { aspectRatio = it }
+        if (isPhoneDevice) {
+            PosterExportMode.entries.firstOrNull { it.name == req.exportMode }?.let { exportMode = it }
+        }
+        includeTranslation = req.includeTranslation
+        includeRomanization = req.includeRomanization
+        includeQr = req.includeQr
+        cardShadow = req.cardShadow
+        if (allLines.isNotEmpty() && req.selectedLineTexts.isNotEmpty()) {
+            val matched = linkedSetOf<Int>()
+            val used = mutableSetOf<Int>()
+            req.selectedLineTexts.forEachIndexed { idx, rawText ->
+                val normTarget = rawText.trim().lowercase()
+                val targetTime = req.selectedLineTimesMs.getOrNull(idx) ?: -1L
+                var foundIdx = allLines.indexOfFirst { line ->
+                    line.text.trim().equals(rawText.trim(), ignoreCase = true)
+                }.takeIf { it >= 0 && it !in used }
+                if (foundIdx == null) {
+                    foundIdx = allLines.indices.firstOrNull { i ->
+                        i !in used && allLines[i].text.trim().lowercase().contains(normTarget)
+                    }
+                }
+                if (foundIdx == null && targetTime >= 0L) {
+                    foundIdx = allLines.indices
+                        .filter { it !in used && allLines[it].timeMs >= 0L }
+                        .minByOrNull { kotlin.math.abs(allLines[it].timeMs - targetTime) }
+                        ?.takeIf { kotlin.math.abs(allLines[it].timeMs - targetTime) <= 1_800L }
+                }
+                if (foundIdx != null) {
+                    matched.add(foundIdx)
+                    used.add(foundIdx)
+                }
+            }
+            if (matched.isNotEmpty()) {
+                selectedIndices = matched
+            }
+        }
+        onRemotePosterConsumed()
+        if (isPhoneDevice && req.autoSave) {
+            kotlinx.coroutines.delay(350)
+            pendingRemoteAutoSave = true
+        }
+    }
 
     LaunchedEffect(
         exportMode, bgStyle, fontStyle,
@@ -1545,9 +1603,8 @@ internal fun LyricSharePosterPage(
                                             artwork = artwork,
                                             lines = selectedLines,
                                             style = bgStyle,
-
+                                            fontStyle = fontStyle,
                                             festivalTheme = activeFestivalTheme,
-
                                             zodiacYear = activeZodiacYear,
                                             includeTranslation = includeTranslation,
                                             includeRomanization = includeRomanization,
@@ -1658,6 +1715,11 @@ internal fun LyricSharePosterPage(
             }
         }
 
+        if (pendingRemoteAutoSave && isPhoneDevice && !saving) {
+            pendingRemoteAutoSave = false
+            runExport(false)
+        }
+
         // Save & Share actions
         if (isPhone) {
             item {
@@ -1713,6 +1775,54 @@ internal fun LyricSharePosterPage(
                     title = if (saving) "正在生成…" else "保存${exportMode.label}",
                     subtitle = "保存到设备相册",
                     click = { runExport(false) },
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
+            item {
+                var sendingRemote by remember { mutableStateOf(false) }
+                val peers by com.cloudwrist.music.remote.PlaybackHandoffManager.peers.collectAsState()
+                val hasPhonePeer = peers.any { it.isPhone }
+                MenuRow(
+                    icon = Icons.Rounded.PhoneAndroid,
+                    title = if (sendingRemote) "正在唤起手机…" else "远控手机制作",
+                    subtitle = if (hasPhonePeer) "已发现手机 · 自动打开并制作" else "自动打开手机云腕音乐制作海报",
+                    click = {
+                        if (sendingRemote) return@MenuRow
+                        sendingRemote = true
+                        scope.launch {
+                            try {
+                                val picked = selectedIndices.sorted().mapNotNull { allLines.getOrNull(it) }
+                                val req = com.cloudwrist.music.remote.RemotePosterRequest(
+                                    title = title,
+                                    artist = artist,
+                                    cloudSongId = cloudSongId ?: 0L,
+                                    positionMs = effectivePosMs,
+                                    selectedLineTexts = picked.map { it.text }.take(MAX_POSTER_LYRIC_LINES),
+                                    selectedLineTimesMs = picked.map { it.timeMs }.take(MAX_POSTER_LYRIC_LINES),
+                                    bgStyle = bgStyle.name,
+                                    festivalId = selectedFestivalId,
+                                    fontStyle = fontStyle.name,
+                                    aspectRatio = aspectRatio.name,
+                                    exportMode = exportMode.name,
+                                    includeTranslation = includeTranslation,
+                                    includeRomanization = includeRomanization,
+                                    includeQr = includeQr,
+                                    cardShadow = cardShadow,
+                                    autoSave = true,
+                                )
+                                val res = com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterToPhone(context, req)
+                                val tip = when {
+                                    res.lanSent -> "已发送至手机云腕音乐，正在自动制作"
+                                    res.wearIntentSent -> "已发送唤起指令，请在手机端查看制作"
+                                    else -> "未检测到同 Wi-Fi 手机，请先打开手机端云腕音乐"
+                                }
+                                Toast.makeText(context, tip, Toast.LENGTH_LONG).show()
+                            } finally {
+                                sendingRemote = false
+                            }
+                        }
+                    },
                     modifier = Modifier.transformedHeight(this, spec),
                     transformation = SurfaceTransformation(spec),
                 )
@@ -1774,40 +1884,85 @@ internal fun LyricSharePosterPage(
                         }
                     }
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                if (!isPhoneDevice) {
                     Text(
-                        "字体",
+                        "海报字体",
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.65f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 1.dp),
                     )
-                    PosterFontStyle.entries.forEach { fs ->
-                        val isSel = fs == fontStyle
-                        Box(
-                            Modifier
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isSel) MaterialTheme.colorScheme.secondaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PosterFontStyle.entries.forEach { fs ->
+                            val isSel = fs == fontStyle
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isSel) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    )
+                                    .clickable { fontStyle = fs }
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    fs.shortLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) MaterialTheme.colorScheme.onSecondaryContainer else Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                .clickable { fontStyle = fs }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                fs.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSel) MaterialTheme.colorScheme.onSecondaryContainer else Color.White,
-                                maxLines = 1,
-                            )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "字体",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.65f),
+                        )
+                        PosterFontStyle.entries.forEach { fs ->
+                            val isSel = fs == fontStyle
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(
+                                        if (isSel) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    )
+                                    .clickable { fontStyle = fs }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    fs.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) MaterialTheme.colorScheme.onSecondaryContainer else Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

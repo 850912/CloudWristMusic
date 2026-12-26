@@ -1,7 +1,10 @@
 package com.cloudwrist.music.remote
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Uri
+import android.util.Base64
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -38,6 +41,121 @@ internal data class HandoffPeer(
     val lastSeenMs: Long,
 )
 
+data class RemotePosterRequest(
+    val requestId: String = UUID.randomUUID().toString(),
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val cloudSongId: Long = 0L,
+    val coverUrl: String = "",
+    val positionMs: Long = 0L,
+    val selectedLineTexts: List<String> = emptyList(),
+    val selectedLineTimesMs: List<Long> = emptyList(),
+    val bgStyle: String = "BLUR_COVER",
+    val festivalId: String = "spring_festival",
+    val fontStyle: String = "MODERN_SANS",
+    val aspectRatio: String = "AUTO",
+    val exportMode: String = "STATIC_IMAGE",
+    val includeTranslation: Boolean = true,
+    val includeRomanization: Boolean = false,
+    val includeQr: Boolean = true,
+    val cardShadow: Boolean = true,
+    val autoSave: Boolean = true,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("requestId", requestId)
+        .put("title", title)
+        .put("artist", artist)
+        .put("album", album)
+        .put("cloudSongId", cloudSongId)
+        .put("coverUrl", coverUrl)
+        .put("positionMs", positionMs)
+        .put("selectedLineTexts", org.json.JSONArray(selectedLineTexts.take(20)))
+        .put("selectedLineTimesMs", org.json.JSONArray(selectedLineTimesMs.take(20)))
+        .put("bgStyle", bgStyle)
+        .put("festivalId", festivalId)
+        .put("fontStyle", fontStyle)
+        .put("aspectRatio", aspectRatio)
+        .put("exportMode", exportMode)
+        .put("includeTranslation", includeTranslation)
+        .put("includeRomanization", includeRomanization)
+        .put("includeQr", includeQr)
+        .put("cardShadow", cardShadow)
+        .put("autoSave", autoSave)
+
+    fun toDeepLinkUriString(): String {
+        val raw = toJson().toString().toByteArray(Charsets.UTF_8)
+        val encoded = Base64.encodeToString(raw, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return "cloudwrist://remote_poster?p=$encoded"
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): RemotePosterRequest? {
+            if (obj == null) return null
+            val title = obj.optString("title").trim()
+            if (title.isBlank()) return null
+            val textsArr = obj.optJSONArray("selectedLineTexts")
+            val texts = buildList {
+                if (textsArr != null) {
+                    for (i in 0 until textsArr.length().coerceAtMost(20)) {
+                        val t = textsArr.optString(i).trim()
+                        if (t.isNotBlank()) add(t)
+                    }
+                }
+            }
+            val timesArr = obj.optJSONArray("selectedLineTimesMs")
+            val times = buildList {
+                if (timesArr != null) {
+                    for (i in 0 until timesArr.length().coerceAtMost(20)) {
+                        add(timesArr.optLong(i, -1L))
+                    }
+                }
+            }
+            return RemotePosterRequest(
+                requestId = obj.optString("requestId").trim().ifBlank { UUID.randomUUID().toString() },
+                title = title,
+                artist = obj.optString("artist").trim(),
+                album = obj.optString("album").trim(),
+                cloudSongId = obj.optLong("cloudSongId", 0L).coerceAtLeast(0L),
+                coverUrl = obj.optString("coverUrl").trim(),
+                positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                selectedLineTexts = texts,
+                selectedLineTimesMs = times,
+                bgStyle = obj.optString("bgStyle", "BLUR_COVER").ifBlank { "BLUR_COVER" },
+                festivalId = obj.optString("festivalId", "spring_festival").ifBlank { "spring_festival" },
+                fontStyle = obj.optString("fontStyle", "MODERN_SANS").ifBlank { "MODERN_SANS" },
+                aspectRatio = obj.optString("aspectRatio", "AUTO").ifBlank { "AUTO" },
+                exportMode = obj.optString("exportMode", "STATIC_IMAGE").ifBlank { "STATIC_IMAGE" },
+                includeTranslation = obj.optBoolean("includeTranslation", true),
+                includeRomanization = obj.optBoolean("includeRomanization", false),
+                includeQr = obj.optBoolean("includeQr", true),
+                cardShadow = obj.optBoolean("cardShadow", true),
+                autoSave = obj.optBoolean("autoSave", true),
+            )
+        }
+
+        fun fromDeepLinkPayload(encoded: String?): RemotePosterRequest? {
+            if (encoded.isNullOrBlank()) return null
+            return runCatching {
+                val bytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                fromJson(JSONObject(String(bytes, Charsets.UTF_8)))
+            }.getOrNull()
+        }
+
+        fun fromDeepLinkUri(uri: Uri?): RemotePosterRequest? {
+            if (uri == null) return null
+            if (!uri.scheme.equals("cloudwrist", ignoreCase = true)) return null
+            if (!uri.host.equals("remote_poster", ignoreCase = true)) return null
+            return fromDeepLinkPayload(uri.getQueryParameter("p"))
+        }
+    }
+}
+
+internal data class RemotePosterDispatchResult(
+    val lanSent: Boolean,
+    val wearIntentSent: Boolean,
+)
+
 internal data class HandoffPayload(
     val netEaseId: Long = 0L,
     val title: String,
@@ -47,6 +165,7 @@ internal data class HandoffPayload(
     val coverUrl: String = "",
     val positionMs: Long = 0L,
     val batchOfflineTracks: List<HandoffPayload> = emptyList(),
+    val remotePoster: RemotePosterRequest? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("netEaseId", netEaseId)
@@ -71,6 +190,9 @@ internal data class HandoffPayload(
                     )
                 }
                 put("batchOfflineTracks", arr)
+            }
+            if (remotePoster != null) {
+                put("remotePoster", remotePoster.toJson())
             }
         }
 
@@ -98,17 +220,19 @@ internal data class HandoffPayload(
                     }
                 }
             }
+            val remotePoster = RemotePosterRequest.fromJson(obj.optJSONObject("remotePoster"))
             val title = obj.optString("title").trim()
-            if (title.isBlank() && batch.isEmpty()) return null
+            if (title.isBlank() && batch.isEmpty() && remotePoster == null) return null
             return HandoffPayload(
                 netEaseId = obj.optLong("netEaseId", 0L).coerceAtLeast(0L),
-                title = title.ifBlank { "批量离线推送" },
-                artist = obj.optString("artist").trim(),
-                album = obj.optString("album").trim(),
+                title = title.ifBlank { remotePoster?.title ?: "批量离线推送" },
+                artist = obj.optString("artist").trim().ifBlank { remotePoster?.artist.orEmpty() },
+                album = obj.optString("album").trim().ifBlank { remotePoster?.album.orEmpty() },
                 durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
-                coverUrl = obj.optString("coverUrl").trim(),
+                coverUrl = obj.optString("coverUrl").trim().ifBlank { remotePoster?.coverUrl.orEmpty() },
                 positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
                 batchOfflineTracks = batch,
+                remotePoster = remotePoster,
             )
         }
     }
@@ -233,6 +357,54 @@ internal object PlaybackHandoffManager {
         }.getOrDefault(false)
     }
 
+    /**
+     * Dispatches a Watch-selected lyric poster request to the companion Phone:
+     * 1) Instant LAN TCP handoff if Phone peer is reachable on the same Wi-Fi.
+     * 2) Wear OS REMOTE_INTENT deep link (`cloudwrist://remote_poster?p=...`) so Phone auto-opens 云腕音乐
+     *    even when closed or connected only over Bluetooth.
+     */
+    suspend fun sendRemotePosterToPhone(
+        context: Context,
+        request: RemotePosterRequest,
+    ): RemotePosterDispatchResult = withContext(Dispatchers.IO) {
+        var phonePeer = _peers.value.firstOrNull { it.isPhone }
+        if (phonePeer == null && hasWifiOrLanInterface()) {
+            burstDiscoverNow()
+            delay(900)
+            phonePeer = _peers.value.firstOrNull { it.isPhone }
+        }
+        val lanSent = if (phonePeer != null) {
+            val payload = HandoffPayload(
+                netEaseId = request.cloudSongId,
+                title = request.title,
+                artist = request.artist,
+                album = request.album,
+                coverUrl = request.coverUrl,
+                positionMs = request.positionMs,
+                remotePoster = request,
+            )
+            sendHandoff(phonePeer, payload)
+        } else {
+            false
+        }
+
+        // Always also send Wear OS RemoteIntent deep link when LAN wasn't reached (or to wake a backgrounded Phone app)
+        val wearIntentSent = runCatching {
+            val deepLinkUri = Uri.parse(request.toDeepLinkUriString())
+            val phoneViewIntent = Intent(Intent.ACTION_VIEW, deepLinkUri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val remoteBroadcast = Intent("com.google.android.wearable.intent.action.REMOTE_INTENT").apply {
+                putExtra("com.google.android.wearable.intent.extra.INTENT", phoneViewIntent)
+            }
+            context.applicationContext.sendBroadcast(remoteBroadcast)
+            true
+        }.getOrDefault(false)
+
+        RemotePosterDispatchResult(lanSent = lanSent, wearIntentSent = wearIntentSent)
+    }
+
     private fun readBoundedLine(input: java.io.InputStream, maxBytes: Int = 128 * 1024): String? {
         val buf = java.io.ByteArrayOutputStream(256)
         while (buf.size() < maxBytes) {
@@ -259,6 +431,24 @@ internal object PlaybackHandoffManager {
                         if (!line.isNullOrBlank()) {
                             val payload = HandoffPayload.fromJson(JSONObject(line))
                             if (payload != null) {
+                                if (payload.remotePoster != null && selfIsPhone && !foregroundActive) {
+                                    appContextRef?.let { ctx ->
+                                        runCatching {
+                                            val launch = Intent(ctx, com.cloudwrist.music.MainActivity::class.java).apply {
+                                                addFlags(
+                                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
+                                                )
+                                                putExtra(
+                                                    com.cloudwrist.music.MainActivity.EXTRA_REMOTE_POSTER_JSON,
+                                                    payload.remotePoster.toJson().toString(),
+                                                )
+                                            }
+                                            ctx.startActivity(launch)
+                                        }
+                                    }
+                                }
                                 onIncomingHandoff?.invoke(payload)
                             }
                         }

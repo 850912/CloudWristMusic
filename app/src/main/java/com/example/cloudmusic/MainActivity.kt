@@ -20,13 +20,16 @@ import androidx.core.content.ContextCompat
 import com.cloudwrist.music.data.LocalMusicRepository
 import com.cloudwrist.music.playback.PlayerConnection
 import com.cloudwrist.music.remote.CloudSessionBridge
+import com.cloudwrist.music.remote.RemotePosterRequest
 import com.cloudwrist.music.ui.CloudMusicApp
+import org.json.JSONObject
 import com.cloudwrist.music.util.CrashLogManager
 import com.cloudwrist.music.util.XiaomiWatchCompat
 
 class MainActivity : ComponentActivity() {
     private lateinit var playerConnection: PlayerConnection
     private val pendingRouteState = mutableStateOf<String?>(null)
+    private val pendingRemotePosterState = mutableStateOf<RemotePosterRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLogManager.install(this)
@@ -39,6 +42,7 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
         pendingRouteState.value = intent?.getStringExtra(EXTRA_OPEN_ROUTE)?.takeIf { it.isNotBlank() }
+        handleRemotePosterIntent(intent)
         playerConnection = PlayerConnection(this)
         handleExternalAudioIntent(intent)
         if (isXiaomiWatch) {
@@ -73,6 +77,8 @@ class MainActivity : ComponentActivity() {
                 },
                 externalRoute = pendingRouteState.value,
                 onExternalRouteConsumed = { pendingRouteState.value = null },
+                externalRemotePoster = pendingRemotePosterState.value,
+                onExternalRemotePosterConsumed = { pendingRemotePosterState.value = null },
             )
         }
     }
@@ -83,12 +89,29 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(EXTRA_OPEN_ROUTE)?.takeIf { it.isNotBlank() }?.let {
             pendingRouteState.value = it
         }
+        handleRemotePosterIntent(intent)
         handleExternalAudioIntent(intent)
+    }
+
+    private fun handleRemotePosterIntent(intent: android.content.Intent?) {
+        if (intent == null) return
+        val rawJson = intent.getStringExtra(EXTRA_REMOTE_POSTER_JSON)
+        val parsed = if (!rawJson.isNullOrBlank()) {
+            runCatching { RemotePosterRequest.fromJson(JSONObject(rawJson)) }.getOrNull()
+        } else if (intent.action == android.content.Intent.ACTION_VIEW) {
+            RemotePosterRequest.fromDeepLinkUri(intent.data)
+        } else {
+            null
+        }
+        if (parsed != null) {
+            pendingRemotePosterState.value = parsed
+        }
     }
 
     private fun handleExternalAudioIntent(intent: android.content.Intent?) {
         if (intent?.action != android.content.Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
+        if (uri.scheme.equals("cloudwrist", ignoreCase = true)) return
         val displayName = runCatching {
             contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
@@ -103,6 +126,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_ROUTE = "open_route"
+        const val EXTRA_REMOTE_POSTER_JSON = "remote_poster_json"
     }
 
     override fun onDestroy() {
