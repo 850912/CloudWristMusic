@@ -144,6 +144,22 @@ internal data class MeasuredPosterQuote(
 internal fun sanitizePosterQuoteBody(raw: String): String =
     raw.trim().trim('“', '”', '"', '「', '」', '『', '』', '\'', '‘', '’').trim()
 
+internal fun buildPosterFeedbackQrUrl(
+    style: PosterBackgroundStyle,
+    festivalTheme: FestivalThemeSpec?,
+    zodiacYear: ZodiacYearTheme?,
+): String {
+    if (style == PosterBackgroundStyle.FESTIVAL && festivalTheme != null) {
+        val base = "$FEEDBACK_WEB_URL?festival=${festivalTheme.id}"
+        return if (festivalTheme.includeZodiacBadge && zodiacYear != null) {
+            "$base&year=${zodiacYear.lunarYear}"
+        } else {
+            base
+        }
+    }
+    return FEEDBACK_WEB_URL
+}
+
 internal object LyricSharePosterRenderer {
 
     @Volatile
@@ -658,7 +674,12 @@ internal object LyricSharePosterRenderer {
         val topGap = 96f * scale
         val coverSize = 148f * scale
         val coverRect = RectF(padH, topGap, padH + coverSize, topGap + coverSize)
-        if (artwork != null && !artwork.isRecycled) {
+        val festFallbackCover = if (activeFestival != null && (artwork == null || artwork.isRecycled)) {
+            runCatching { FestivalPosterRenderer.renderFestivalCoverArtwork(activeFestival, zodiacYear, sizePx = 360) }.getOrNull()
+        } else null
+        val effectiveCover = artwork?.takeIf { !it.isRecycled } ?: festFallbackCover
+        if (effectiveCover != null && !effectiveCover.isRecycled) {
+            val artwork = effectiveCover
             val safeArtwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && artwork.config == Bitmap.Config.HARDWARE) {
                 artwork.copy(Bitmap.Config.ARGB_8888, false)
             } else {
@@ -673,6 +694,7 @@ internal object LyricSharePosterRenderer {
                 canvas.restoreToCount(saveCount)
             } finally {
                 if (safeArtwork !== artwork && !safeArtwork.isRecycled) safeArtwork.recycle()
+                if (festFallbackCover != null && !festFallbackCover.isRecycled) festFallbackCover.recycle()
             }
         } else {
             val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -829,11 +851,11 @@ internal object LyricSharePosterRenderer {
             val qrOuterSize = (if (hasAnyFrame) 106f else 114f) * scale
             val qrPad = 6f * scale
             val qrInnerPx = (qrOuterSize - qrPad * 2f).toInt().coerceAtLeast(256)
-            val generatedSongQr = if (!qrFooterFeedbackHint) {
-                songShareUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                    runCatching { QrCodeBitmap.encode(url, quietZone = 2, targetPx = qrInnerPx * 2) }.getOrNull()
-                }
-            } else null
+            val resolvedFeedbackUrl = songShareUrl?.takeIf { it.isNotBlank() }
+                ?: buildPosterFeedbackQrUrl(style, activeFestival, zodiacYear)
+            val generatedSongQr = runCatching {
+                QrCodeBitmap.encode(resolvedFeedbackUrl, quietZone = 2, targetPx = qrInnerPx * 2)
+            }.getOrNull()
             val qrBmp = generatedSongQr ?: feedbackQrBitmap(context)
             if (qrBmp != null) {
                 val qrRight = width - padH
@@ -1364,8 +1386,8 @@ internal fun LyricSharePosterPage(
     val selectedLines = remember(allLines, selectedIndices) {
         selectedIndices.sorted().mapNotNull { allLines.getOrNull(it) }
     }
-    val songShareUrl = remember(cloudSongId) {
-        cloudSongId?.takeIf { it > 0L }?.let { "https://music.163.com/song?id=$it" }
+    val songShareUrl = remember(bgStyle, activeFestivalTheme?.id, activeFestivalTheme?.includeZodiacBadge, activeZodiacYear?.lunarYear) {
+        buildPosterFeedbackQrUrl(bgStyle, activeFestivalTheme, activeZodiacYear)
     }
 
     val previewBitmap by produceState<Bitmap?>(

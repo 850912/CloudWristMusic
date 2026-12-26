@@ -1143,4 +1143,136 @@ internal object FestivalPosterRenderer {
         canvas.drawLine(w * 0.09f, stageTop + 8f * scale, w * 0.91f, stageTop + 8f * scale, dash)
     }
 
+
+    /**
+     * Renders a bespoke square Festival Limited Edition cover artwork featuring the festival's
+     * aesthetic palette, material texture, and central festive/zodiac emblem — used on the
+     * Festival Launch Greeting Card preview and as the festive fallback cover.
+     */
+    fun renderFestivalCoverArtwork(
+        theme: FestivalThemeSpec,
+        zodiac: ZodiacYearTheme? = null,
+        sizePx: Int = 420,
+    ): android.graphics.Bitmap {
+        val s = sizePx.coerceIn(180, 720)
+        val sc = s.toFloat() / 360f
+        val bmp = android.graphics.Bitmap.createBitmap(s, s, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val cTop = parseColorSafe(theme.bgTopHex, AndroidColor.rgb(122, 22, 26))
+        val cMid = parseColorSafe(theme.bgMidHex, AndroidColor.rgb(90, 16, 20))
+        val cBot = parseColorSafe(theme.bgBottomHex, AndroidColor.rgb(58, 10, 14))
+        val accent = parseColorSafe(theme.accentHex, AndroidColor.rgb(236, 198, 120))
+        val accent2 = parseColorSafe(theme.secondaryAccentHex, AndroidColor.rgb(201, 74, 56))
+
+        // Base gradient
+        canvas.drawRect(
+            0f, 0f, s.toFloat(), s.toFloat(),
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, s.toFloat(), s.toFloat(),
+                    intArrayOf(cTop, cMid, cBot),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        // Center soft glow
+        canvas.drawCircle(
+            s * 0.5f, s * 0.46f, s * 0.48f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    s * 0.5f, s * 0.46f, s * 0.48f,
+                    intArrayOf(withAlpha(accent, if (theme.isLight) 42 else 68), AndroidColor.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        if (isWesternOrTicketTheme(theme)) {
+            drawFilmGrain(canvas, s, s, sc * 0.65f, accent)
+            drawBokehOrb(canvas, s * 0.22f, s * 0.24f, 44f * sc, accent2, sc)
+            drawBokehOrb(canvas, s * 0.78f, s * 0.76f, 52f * sc, accent, sc)
+            // Vintage vinyl groove rings + circular postmark
+            val cx = s * 0.5f
+            val cy = s * 0.48f
+            for (i in 1..4) {
+                canvas.drawCircle(cx, cy, (56f + i * 20f) * sc, fineStroke(accent, 1.1f * sc, 95 - i * 15))
+            }
+            canvas.drawCircle(cx, cy, 52f * sc, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accent2, 55) })
+            canvas.drawCircle(cx, cy, 52f * sc, fineStroke(accent, 2.0f * sc, 210))
+            val dateCode = when (theme.motif) {
+                "PINE_SNOW_STAR" -> "DEC 25"
+                "VELVET_ROSE_TICKET" -> "FEB 14"
+                "SUNLIT_RECORD_TICKET" -> "MAY 01"
+                "MIDNIGHT_LANTERN_FILM" -> "OCT 31"
+                "COUNTDOWN_FIREWORK_TICKET" -> "DEC 31"
+                else -> "JAN 01"
+            }
+            val p1 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                color = withAlpha(accent, 245)
+                textSize = 24f * sc
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = Paint.Align.CENTER
+                letterSpacing = 0.08f
+            }
+            val fm1 = p1.fontMetrics
+            canvas.drawText(dateCode, cx, cy - 4f * sc - (fm1.ascent + fm1.descent) / 2f, p1)
+            val p2 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                color = withAlpha(accent, 195)
+                textSize = 13f * sc
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = Paint.Align.CENTER
+                letterSpacing = 0.14f
+            }
+            val fm2 = p2.fontMetrics
+            canvas.drawText(theme.shortLabel, cx, cy + 22f * sc - (fm2.ascent + fm2.descent) / 2f, p2)
+        } else {
+            drawXuanPaperTexture(canvas, s, s, sc * 0.6f, theme.isLight, accent)
+            drawGoldFoilFlecks(canvas, s, s, sc * 0.7f, accent, s * 0.08f, s * 0.92f, count = 18)
+            // Delicate Song-dynasty double frame
+            val pad = 22f * sc
+            canvas.drawRoundRect(RectF(pad, pad, s - pad, s - pad), 22f * sc, 22f * sc, fineStroke(accent, 1.8f * sc, 150))
+            canvas.drawRoundRect(RectF(pad + 8f * sc, pad + 8f * sc, s - pad - 8f * sc, s - pad - 8f * sc), 16f * sc, 16f * sc, fineStroke(accent, 0.9f * sc, 85))
+
+            if (theme.includeZodiacBadge && zodiac != null) {
+                drawZodiacAnnualEmblem(
+                    canvas = canvas,
+                    cx = s * 0.5f,
+                    cy = s * 0.46f,
+                    radius = 84f * sc,
+                    zodiac = zodiac,
+                    gold = accent,
+                    crimson = accent2,
+                    scale = sc * 1.15f,
+                )
+            } else {
+                val cx = s * 0.5f
+                val cy = s * 0.46f
+                canvas.drawCircle(cx, cy, 74f * sc, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accent2, if (theme.isLight) 34 else 52) })
+                canvas.drawCircle(cx, cy, 74f * sc, fineStroke(accent, 2.0f * sc, 185))
+                canvas.drawCircle(cx, cy, 62f * sc, fineStroke(accent, 1.0f * sc, 115))
+                val chPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = withAlpha(if (theme.isLight) parseColorSafe(theme.primaryTextHex, AndroidColor.DKGRAY) else accent, 240)
+                    textSize = 48f * sc
+                    typeface = Typeface.SERIF
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.CENTER
+                }
+                val fm = chPaint.fontMetrics
+                canvas.drawText(theme.shortLabel.take(2), cx, cy - (fm.ascent + fm.descent) / 2f, chPaint)
+                val sub = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    color = withAlpha(accent, 195)
+                    textSize = 15f * sc
+                    typeface = Typeface.SERIF
+                    textAlign = Paint.Align.CENTER
+                    letterSpacing = 0.16f
+                }
+                canvas.drawText(theme.sealChars, cx, cy + 98f * sc, sub)
+            }
+        }
+        return bmp
+    }
+
 }

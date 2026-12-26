@@ -5781,24 +5781,33 @@ private fun FestivalLaunchGreetingOverlay(
         )
         val rendered = withContext(Dispatchers.Default) {
             runCatching {
-                LyricSharePosterRenderer.render(
-                    context = context,
-                    title = songTitle,
-                    artist = songArtist,
-                    artwork = artwork,
-                    lines = sampleLines,
-                    style = PosterBackgroundStyle.FESTIVAL,
-                    festivalTheme = festival,
-                    zodiacYear = zodiac,
-                    includeTranslation = false,
-                    includeRomanization = false,
-                    aspectRatio = PosterAspectRatio.PORTRAIT_3_4,
-                    includeQrCode = false,
-                    cardShadow = true,
-                    songShareUrl = null,
-                    targetWidth = 720,
-                    qrFooterFeedbackHint = false,
+                val festCover = FestivalPosterRenderer.renderFestivalCoverArtwork(
+                    theme = festival,
+                    zodiac = zodiac,
+                    sizePx = 360,
                 )
+                try {
+                    LyricSharePosterRenderer.render(
+                        context = context,
+                        title = songTitle,
+                        artist = songArtist,
+                        artwork = festCover,
+                        lines = sampleLines,
+                        style = PosterBackgroundStyle.FESTIVAL,
+                        festivalTheme = festival,
+                        zodiacYear = zodiac,
+                        includeTranslation = false,
+                        includeRomanization = false,
+                        aspectRatio = PosterAspectRatio.PORTRAIT_3_4,
+                        includeQrCode = false,
+                        cardShadow = true,
+                        songShareUrl = buildPosterFeedbackQrUrl(PosterBackgroundStyle.FESTIVAL, festival, zodiac),
+                        targetWidth = 720,
+                        qrFooterFeedbackHint = false,
+                    )
+                } finally {
+                    if (!festCover.isRecycled) festCover.recycle()
+                }
             }.getOrNull()
         }
         previewBmp = rendered

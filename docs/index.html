@@ -6,52 +6,240 @@
   <title>云腕音乐 CloudWrist Music · 官方网站与反馈中心</title>
   <style>
     :root {
-      --bg: #0b0e14;
-      --surface: rgba(23, 27, 37, 0.86);
-      --surface-solid: #171b25;
-      --surface-hover: #202736;
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #f3f5fa;
-      --muted: rgba(243, 245, 250, 0.66);
-      --accent: #7ea8ff;
-      --accent-soft: rgba(126, 168, 255, 0.14);
-      --mint: #4de0b2;
+      --bg-top: #0c1018;
+      --bg-mid: #101522;
+      --bg-bottom: #080b11;
+      --surface: rgba(22, 27, 38, 0.84);
+      --surface-solid: #171c28;
+      --surface-hover: #21293a;
+      --border: rgba(255, 255, 255, 0.10);
+      --text: #f4f6fb;
+      --muted: rgba(244, 246, 251, 0.68);
+      --accent: #82adff;
+      --accent-2: #52e2b7;
+      --accent-soft: rgba(130, 173, 255, 0.15);
+      --seal-bg: #b83b32;
+      --seal-text: #faf4e8;
+      --cta-fg: #09111f;
       --coolapk: #11ab60;
       --douyin: #fe2c55;
+      --frame-color: transparent;
+      --font-display: -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
     body {
       min-height: 100vh;
       font-family: -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background:
-        radial-gradient(circle at 18% 0%, rgba(126, 168, 255, 0.2), transparent 44%),
-        radial-gradient(circle at 86% 24%, rgba(77, 224, 178, 0.13), transparent 42%),
-        radial-gradient(circle at 50% 100%, rgba(254, 44, 85, 0.1), transparent 45%),
-        var(--bg);
+      background: linear-gradient(160deg, var(--bg-top) 0%, var(--bg-mid) 52%, var(--bg-bottom) 100%);
       color: var(--text);
-      padding: 28px 16px 40px;
-      line-height: 1.55;
+      padding: 28px 16px 48px;
+      line-height: 1.58;
+      position: relative;
+      overflow-x: hidden;
+      transition: background 0.35s ease, color 0.35s ease;
     }
+
+    /* Ambient atmospheric layer */
+    .ambient-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      overflow: hidden;
+    }
+    .orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(56px);
+      opacity: 0.32;
+      transition: background 0.4s ease, opacity 0.4s ease;
+    }
+    .orb-1 { width: 340px; height: 340px; top: -80px; left: -60px; background: var(--accent); }
+    .orb-2 { width: 300px; height: 300px; top: 24%; right: -80px; background: var(--accent-2); opacity: 0.24; }
+    .orb-3 { width: 280px; height: 280px; bottom: -90px; left: 32%; background: var(--accent); opacity: 0.18; }
+
+    /* Chinese Xuan paper subtle grain & gold flecks in Chinese festival mode */
+    body.fest-chinese .ambient-layer::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        repeating-linear-gradient(0deg, rgba(255, 240, 210, 0.025) 0 1px, transparent 1px 11px),
+        radial-gradient(circle at 18% 22%, rgba(236, 198, 120, 0.22) 0 1.5px, transparent 2px),
+        radial-gradient(circle at 82% 16%, rgba(236, 198, 120, 0.26) 0 2px, transparent 2.5px),
+        radial-gradient(circle at 74% 72%, rgba(236, 198, 120, 0.20) 0 1.5px, transparent 2px),
+        radial-gradient(circle at 26% 84%, rgba(236, 198, 120, 0.18) 0 2px, transparent 2.5px);
+      opacity: 0.9;
+    }
+
+    /* Western / Ticket 35mm cinema bokeh circles */
+    body.fest-western .ambient-layer::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        radial-gradient(circle at 16% 18%, rgba(255, 224, 160, 0.16) 0 28px, transparent 48px),
+        radial-gradient(circle at 84% 24%, rgba(255, 200, 170, 0.14) 0 38px, transparent 64px),
+        radial-gradient(circle at 78% 76%, rgba(255, 232, 180, 0.12) 0 22px, transparent 42px),
+        radial-gradient(circle at 22% 82%, rgba(255, 190, 190, 0.12) 0 30px, transparent 52px);
+    }
+
     .container {
+      position: relative;
+      z-index: 1;
       width: 100%;
-      max-width: 780px;
+      max-width: 800px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
       gap: 18px;
     }
+
     .card {
+      position: relative;
       background: var(--surface);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
       border: 1px solid var(--border);
       border-radius: 26px;
       padding: 26px 24px;
-      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42);
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.32);
+      transition: background 0.35s ease, border-color 0.35s ease;
     }
+
+    body.fest-chinese .card {
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.24), inset 0 0 0 1px rgba(236, 198, 120, 0.16);
+    }
+    body.fest-light .card {
+      box-shadow: 0 14px 36px rgba(32, 42, 38, 0.10), inset 0 0 0 1px rgba(90, 132, 118, 0.16);
+    }
+
+    /* Vintage ticket stub notches for Western festival hero */
+    body.fest-western .hero::before,
+    body.fest-western .hero::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--bg-mid);
+      border: 1px solid var(--border);
+      transform: translateY(-50%);
+    }
+    body.fest-western .hero::before { left: -12px; }
+    body.fest-western .hero::after { right: -12px; }
+
+    /* Festival Limited Banner inside Hero */
+    .festival-banner {
+      display: none;
+      margin-bottom: 18px;
+      padding: 16px 18px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
+      border: 1px solid var(--border);
+      text-align: left;
+      position: relative;
+      overflow: hidden;
+    }
+    body.fest-light .festival-banner {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.35));
+    }
+    body.fest-active .festival-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .fest-banner-main { min-width: 0; flex: 1; }
+    .fest-pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .fest-seal {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      background: var(--seal-bg);
+      color: var(--seal-text);
+    }
+    .fest-zodiac-tag {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.04em;
+    }
+    .fest-greeting-title {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 750;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+    .fest-greeting-body {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.62;
+    }
+    .fest-poetic {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--accent);
+      letter-spacing: 0.06em;
+    }
+    .fest-emblem-box {
+      width: 72px;
+      height: 72px;
+      border-radius: 18px;
+      border: 1.5px solid var(--accent);
+      background: rgba(0, 0, 0, 0.16);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      text-align: center;
+      padding: 4px;
+    }
+    body.fest-light .fest-emblem-box {
+      background: rgba(255, 255, 255, 0.55);
+    }
+    body.fest-western .fest-emblem-box {
+      border-radius: 50%;
+      transform: rotate(-8deg);
+    }
+    .fest-emblem-main {
+      font-family: "Songti SC", "Noto Serif SC", Georgia, serif;
+      font-size: 26px;
+      font-weight: 800;
+      line-height: 1.1;
+      color: var(--accent);
+    }
+    body.fest-western .fest-emblem-main {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+    }
+    .fest-emblem-sub {
+      font-size: 9.5px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      margin-top: 2px;
+    }
+
     .hero {
       text-align: center;
-      padding: 32px 24px 28px;
+      padding: 30px 24px 26px;
     }
     .badges {
       display: flex;
@@ -68,27 +256,42 @@
       font-weight: 600;
       color: var(--accent);
       background: var(--accent-soft);
-      border: 1px solid rgba(126, 168, 255, 0.22);
+      border: 1px solid var(--border);
       padding: 4px 12px;
       border-radius: 999px;
     }
     .badge.version {
-      color: var(--mint);
-      background: rgba(77, 224, 178, 0.12);
-      border-color: rgba(77, 224, 178, 0.24);
+      color: var(--accent-2);
     }
+    .badge.reset-btn {
+      cursor: pointer;
+      display: none;
+    }
+    body.fest-active .badge.reset-btn {
+      display: inline-flex;
+    }
+
     h1 {
-      font-size: clamp(25px, 4.5vw, 34px);
-      font-weight: 750;
-      letter-spacing: 0.015em;
-      margin-bottom: 10px;
+      font-family: var(--font-display);
+      font-size: clamp(25px, 4.6vw, 35px);
+      font-weight: 780;
+      letter-spacing: 0.02em;
+      margin-bottom: 6px;
+    }
+    .slogan {
+      font-size: 13px;
+      letter-spacing: 0.18em;
+      color: var(--accent);
+      margin-bottom: 12px;
+      font-weight: 600;
     }
     .hero-sub {
-      max-width: 560px;
+      max-width: 580px;
       margin: 0 auto 22px;
-      font-size: 14px;
+      font-size: 13.8px;
       color: var(--muted);
     }
+
     .cta-row {
       display: flex;
       flex-wrap: wrap;
@@ -101,7 +304,7 @@
       justify-content: center;
       gap: 8px;
       text-decoration: none;
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 650;
       padding: 11px 20px;
       border-radius: 14px;
@@ -109,8 +312,8 @@
     }
     .cta:active { transform: scale(0.97); }
     .cta.primary {
-      color: #09111f;
-      background: linear-gradient(135deg, #9cc0ff, #65e3be);
+      color: var(--cta-fg);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
     }
     .cta.primary:hover { opacity: 0.92; }
     .cta.secondary {
@@ -120,8 +323,9 @@
     }
     .cta.secondary:hover {
       background: var(--surface-hover);
-      border-color: rgba(126, 168, 255, 0.42);
+      border-color: var(--accent);
     }
+
     .section-title {
       font-size: 16px;
       font-weight: 700;
@@ -136,6 +340,7 @@
       font-weight: 500;
       color: var(--muted);
     }
+
     .grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -143,21 +348,113 @@
     }
     .feat {
       background: rgba(255, 255, 255, 0.035);
-      border: 1px solid rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
       border-radius: 18px;
       padding: 15px 16px;
+    }
+    body.fest-light .feat {
+      background: rgba(255, 255, 255, 0.56);
     }
     .feat-title {
       font-size: 14.5px;
       font-weight: 650;
       margin-bottom: 5px;
-      color: #ffffff;
+      color: var(--text);
     }
     .feat-desc {
       font-size: 12.5px;
       color: var(--muted);
-      line-height: 1.6;
+      line-height: 1.62;
     }
+
+    /* Quick Feedback Composer */
+    .fb-composer {
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    body.fest-light .fb-composer {
+      background: rgba(255, 255, 255, 0.58);
+    }
+    .fb-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .fb-chip {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .fb-chip.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .fb-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .fb-input, .fb-textarea {
+      width: 100%;
+      background: rgba(0, 0, 0, 0.22);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 9px 12px;
+      outline: none;
+      transition: border-color 0.16s ease;
+    }
+    body.fest-light .fb-input,
+    body.fest-light .fb-textarea {
+      background: rgba(255, 255, 255, 0.78);
+    }
+    .fb-input:focus, .fb-textarea:focus {
+      border-color: var(--accent);
+    }
+    .fb-textarea {
+      min-height: 76px;
+      resize: vertical;
+    }
+    .fb-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fb-btn {
+      border: none;
+      border-radius: 12px;
+      padding: 9px 16px;
+      font-size: 12.5px;
+      font-weight: 650;
+      cursor: pointer;
+      transition: opacity 0.15s ease, transform 0.15s ease;
+    }
+    .fb-btn:active { transform: scale(0.97); }
+    .fb-btn.primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: var(--cta-fg);
+    }
+    .fb-btn.ghost {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--border);
+    }
+
     .links {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -178,8 +475,8 @@
     }
     .btn:active { transform: scale(0.98); }
     .btn:hover { background: var(--surface-hover); }
-    .btn.coolapk:hover { border-color: rgba(17, 171, 96, 0.55); }
-    .btn.douyin:hover { border-color: rgba(254, 44, 85, 0.55); }
+    .btn.coolapk:hover { border-color: rgba(17, 171, 96, 0.65); }
+    .btn.douyin:hover { border-color: rgba(254, 44, 85, 0.65); }
     .btn-left {
       display: flex;
       align-items: center;
@@ -214,6 +511,7 @@
       color: var(--muted);
       margin-left: 8px;
     }
+
     .copy-bar {
       display: flex;
       align-items: center;
@@ -239,86 +537,128 @@
       flex-shrink: 0;
     }
     .copy-btn:active { opacity: 0.75; }
+
     .notice {
       font-size: 12px;
       line-height: 1.68;
-      color: rgba(243, 245, 250, 0.54);
+      color: var(--muted);
       background: rgba(255, 255, 255, 0.03);
       border-radius: 14px;
       padding: 12px 14px;
     }
-    .notice strong { color: rgba(243, 245, 250, 0.82); font-weight: 600; }
+    body.fest-light .notice {
+      background: rgba(255, 255, 255, 0.48);
+    }
+    .notice strong { color: var(--text); font-weight: 650; }
+
     @media (max-width: 640px) {
-      .grid, .links { grid-template-columns: 1fr; }
+      .grid, .links, .fb-row { grid-template-columns: 1fr; }
       .card { padding: 22px 18px; }
-      .hero { padding: 26px 18px 22px; }
+      .hero { padding: 24px 18px 22px; }
+      body.fest-active .festival-banner { flex-direction: column; text-align: center; }
+      .fest-pill-row { justify-content: center; }
     }
   </style>
 </head>
 <body>
+  <div class="ambient-layer" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
   <main class="container">
     <section class="card hero">
+      <div class="festival-banner" id="festivalBanner">
+        <div class="fest-banner-main">
+          <div class="fest-pill-row">
+            <span class="fest-seal" id="festSeal">限定</span>
+            <span class="fest-zodiac-tag" id="festZodiacTag">节日限定纪念页</span>
+          </div>
+          <div class="fest-greeting-title" id="festTitle">岁朝清音 · 节日限定</div>
+          <div class="fest-greeting-body" id="festBody">来自云腕音乐节日限定歌词海报的专属页面，愿好歌常伴你左右。</div>
+          <div class="fest-poetic" id="festPoetic">云起指尖 · 声落腕间</div>
+        </div>
+        <div class="fest-emblem-box">
+          <div class="fest-emblem-main" id="festEmblemMain">岁朝</div>
+          <div class="fest-emblem-sub" id="festEmblemSub">LIMITED</div>
+        </div>
+      </div>
+
       <div class="badges">
         <span class="badge">Android Phone + Wear OS 通用版</span>
-        <span class="badge version">v1.2.0.0 · Build 210</span>
+        <span class="badge version">v1.3.0.0beta4 · Build 214</span>
+        <button class="badge reset-btn" id="resetThemeBtn" type="button">切换标准样式</button>
       </div>
       <h1>云腕音乐 · CloudWrist Music</h1>
+      <div class="slogan">「云起指尖，声落腕间」</div>
       <p class="hero-sub">
-        基于 Jetpack Compose &amp; Material 3 Expressive 构建的跨端音乐播放器。单安装包覆盖手机大屏与圆形智能手表，融合 AMLL 逐字物理歌词、AGSL 流光莫奈主题与专业音频 DSP。
+        基于 Jetpack Compose &amp; Material 3 Expressive 构建的跨端音乐播放器。单安装包覆盖手机大屏与圆形智能手表，融合 AMLL 逐字物理歌词、AGSL 流光莫奈主题、17 款节日限定海报与专业音频 DSP。
       </p>
       <div class="cta-row">
         <a class="cta primary" href="https://github.com/850912/CloudWristMusic/releases" target="_blank" rel="noopener noreferrer">前往 Releases 下载</a>
         <a class="cta secondary" href="https://github.com/850912/CloudWristMusic" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a>
-        <a class="cta secondary" href="https://github.com/850912/CloudWristMusic/issues" target="_blank" rel="noopener noreferrer">提交 Issue</a>
-        <article class="feat">
-          <div class="feat-title">1.2.0.0 多源刮削、标签内嵌与全量同步</div>
-          <p class="feat-desc">统一「歌曲信息与歌词获取」多线程入口，支持仿音乐标签 4 源自由勾选、MP3/FLAC 封面歌词内嵌写入、手机→手表局域网同步及取消 20 首同步上限。</p>
-        </article>
-        <article class="feat">
-          <div class="feat-title">1.2.0.0 原声直出防爆音引擎 &amp; 丝滑歌词</div>
-          <p class="feat-desc">默认 100% 原声无染色直出，接入 Android 原生 DynamicsProcessing 10 段均衡与自动前级防爆音限幅彻底解决 DJ 破音；修复手表歌词重复点亮/抽动与流体背景无缝循环。</p>
-        </article>
+        <a class="cta secondary" href="#feedbackSection">快速提交反馈</a>
       </div>
     </section>
 
     <section class="card">
       <div class="section-title">
         <span>核心亮点</span>
-        <span class="section-tag">近期更新至 1.2.0.0</span>
+        <span class="section-tag">同步更新至 1.3.0.0beta4</span>
       </div>
       <div class="grid">
         <article class="feat">
+          <div class="feat-title">17 款节日限定海报 &amp; 12 生肖纹章</div>
+          <p class="feat-desc">中国传统节日采用新中式水墨留白与洒金宣纸，内置 12 生肖年度剪纸纹章；西方与跨年节日采用 35mm 胶片散景与复古票根邮戳，支持三档字体切换与实况动态视频导出。</p>
+        </article>
+        <article class="feat">
           <div class="feat-title">AMLL 二阶物理逐字歌词</div>
-          <p class="feat-desc">内置经典平滑、果冻阶梯、波浪浮起、弹簧瀑布、电影浮现 5 款动效，速度保持非取消弹簧引擎，支持 0.05s 精度逐曲歌词偏移与双语/音译显示。</p>
+          <p class="feat-desc">内置 5 款逐字动效与速度保持非取消弹簧引擎，支持 0.05s 精度逐曲偏移、双语/音译显示与智能词曲制作信息过滤，带来极致跟唱观感。</p>
         </article>
         <article class="feat">
-          <div class="feat-title">手表端零重组 AGSL 与原生表圈音量</div>
-          <p class="feat-desc">手表端单通道 AGSL 流光背景、0ms 切歌响应与 64 项莫奈 LRU 缓存；三星 Galaxy Watch 虚拟表圈接入系统原生曲面音量条，并兼容国行手表表冠触觉。</p>
+          <div class="feat-title">全网聚合搜歌 &amp; 本地拼音索引</div>
+          <p class="feat-desc">智能搜索优先 QQ 音乐、网易云与酷狗，支持一键「下一首播放」与离线下载；本地曲库支持全部/歌手/专辑/文件夹分类及中文拼音 A–Z 快捷索引。</p>
         </article>
         <article class="feat">
-          <div class="feat-title">交互式聚光灯新手引导</div>
-          <p class="feat-desc">首次启动结合真实页面挖孔聚焦实操（曲库切换、液态玻璃 Dock 导航），完成操作即触发鼓励语与彩带粒子动效，支持在设置中随时重看。</p>
+          <div class="feat-title">Wear OS 手表深度优化</div>
+          <p class="feat-desc">手表端单通道 AGSL 流光背景、蓝牙耳机未连接智能提醒、音乐存储总览与硬件音频卸载省电开关，兼顾流畅动效与长续航。</p>
         </article>
         <article class="feat">
-          <div class="feat-title">空载壁纸/表盘莫奈取色</div>
-          <p class="feat-desc">未播放音乐时展示云腕音乐图标封面，并自动同步当前手机壁纸或手表表盘的 Material You 主题色；播放时平滑过渡为封面莫奈动态色。</p>
+          <div class="feat-title">原声直出防爆音 &amp; 10 段 DSP</div>
+          <p class="feat-desc">默认 100% 原声无染色直出，支持 Android 原生 DynamicsProcessing 10 段均衡、AutoEQ 耳机预设、Sing 伴唱人声衰减与响度均衡。</p>
         </article>
         <article class="feat">
-          <div class="feat-title">10 段 DSP / AutoEQ 与人声衰减</div>
-          <p class="feat-desc">自研 MasterAudioDspProcessor 支持 10 段均衡器、AutoEQ 耳机频响预设、Sing 伴唱人声衰减、响度均衡与三星/vivo/华为/索尼蓝牙耳机控制。</p>
-        </article>
-        <article class="feat">
-          <div class="feat-title">网易云直连与实况海报分享</div>
-          <p class="feat-desc">支持歌单管理、NCBL v3 听歌打卡、Wi-Fi 传歌与本地备份；支持 2160px 超清歌词海报及 Motion Photo / 三星 SEF 实况动态照片导出。</p>
+          <div class="feat-title">网易云直连 &amp; 2K 听歌战报</div>
+          <p class="feat-desc">支持网易云歌单管理、NCBL v3 听歌打卡、手机→手表局域网传歌与 2K 听歌战报图（支持一键切换节日限定皮肤）。</p>
         </article>
       </div>
     </section>
 
-    <section class="card">
+    <section class="card" id="feedbackSection">
       <div class="section-title">
-        <span>反馈与联系</span>
+        <span>反馈与许愿池</span>
         <span class="section-tag">开发者：黑白君</span>
       </div>
+
+      <div class="fb-composer">
+        <div class="fb-chips" id="fbChips">
+          <button type="button" class="fb-chip active" data-cat="Bug 反馈">Bug 反馈</button>
+          <button type="button" class="fb-chip" data-cat="功能建议">功能建议</button>
+          <button type="button" class="fb-chip" data-cat="节日海报许愿">节日海报许愿</button>
+          <button type="button" class="fb-chip" data-cat="手表/设备适配">手表/设备适配</button>
+        </div>
+        <div class="fb-row">
+          <input class="fb-input" id="fbDevice" type="text" placeholder="设备型号（如 Galaxy Watch 7 / 小米 15）" />
+          <input class="fb-input" id="fbVersion" type="text" placeholder="App 版本（默认 1.3.0.0beta4）" value="1.3.0.0beta4" />
+        </div>
+        <textarea class="fb-textarea" id="fbMessage" placeholder="请描述遇到的问题、复现步骤，或希望新增的节日海报与功能…"></textarea>
+        <div class="fb-actions">
+          <button type="button" class="fb-btn primary" id="submitGithubBtn">前往 GitHub 提交 Issue</button>
+          <button type="button" class="fb-btn ghost" id="copyFeedbackBtn">复制反馈内容（发酷安/抖音）</button>
+        </div>
+      </div>
+
       <div class="links">
         <a class="btn coolapk" href="https://www.coolapk.com/u/22532694" target="_blank" rel="noopener noreferrer">
           <div class="btn-left">
@@ -349,31 +689,174 @@
       </div>
 
       <footer class="notice">
-        <strong>说明：</strong>云腕音乐为个人技术学习交流与自用开源项目（GPL-3.0），完全免费且不含商业收费。如您在使用过程中遇到问题，或发现任何涉及版权与合法权益的内容，欢迎通过上方渠道或 GitHub Issues 联系开发者，核实后将第一时间配合处理。
+        <strong>说明：</strong>云腕音乐为个人技术学习交流与自用开源项目（GPL-3.0），完全免费且不含商业收费。如您在使用过程中遇到问题，或发现任何涉及版权与合法权益的内容，欢迎通过上方快速反馈、酷安/抖音或 GitHub Issues 联系开发者，核实后将第一时间配合处理。
       </footer>
     </section>
   </main>
 
   <script>
-    document.getElementById("copyBtn").addEventListener("click", function () {
-      var btn = this;
-      var text = "heibaijunbenjun";
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          btn.textContent = "已复制";
-          setTimeout(function () { btn.textContent = "复制抖音号"; }, 1800);
-        });
-      } else {
-        var input = document.createElement("input");
-        input.value = text;
-        document.body.appendChild(input);
-        input.select();
-        document.execCommand("copy");
-        document.body.removeChild(input);
-        btn.textContent = "已复制";
-        setTimeout(function () { btn.textContent = "复制抖音号"; }, 1800);
+    (function () {
+      var STEMS = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+      var BRANCHES = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"];
+      var ZODIACS = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"];
+      var ZODIAC_PHRASES = {
+        "鼠": "子鼠开天 · 丰年纳吉", "牛": "瑞牛耕春 · 敦厚致远", "虎": "寅虎生风 · 瑞气盈门",
+        "兔": "玉兔呈祥 · 清辉满庭", "龙": "青龙行云 · 泽润山河", "蛇": "灵蛇衔珠 · 岁和年丰",
+        "马": "骏影踏春 · 骥步生风", "羊": "三阳开泰 · 温润呈祥", "猴": "金猴献瑞 · 灵动安康",
+        "鸡": "金鸡报晓 · 锦绣华年", "狗": "瑞犬迎春 · 岁守平安", "猪": "瑞豕纳福 · 诸事顺遂"
+      };
+
+      var FESTIVALS = {
+        minor_new_year: { name: "小年 · 灶糖迎福", shortLabel: "小年", western: false, isLight: false, bgTop: "#5E1E1B", bgMid: "#451414", bgBottom: "#2A0C0D", accent: "#E8BE74", accent2: "#D4694A", text: "#FCF6EC", muted: "rgba(232,212,184,0.82)", sealBg: "#C24030", sealText: "#FAF4E6", sealChars: "小年", poetic: "灶火辞尘岁 · 糖甜待春归", zodiac: true, title: "小年纳福 · 归途有声", body: "小年至，年味渐浓。感谢扫码来到云腕音乐小年限定反馈页，愿归途有好歌相伴。" },
+        chuxi: { name: "除夕 · 守岁华灯", shortLabel: "除夕", western: false, isLight: false, bgTop: "#5A1215", bgMid: "#3E0D11", bgBottom: "#25080B", accent: "#E4B96E", accent2: "#C94A38", text: "#FCF6EA", muted: "rgba(232,213,181,0.82)", sealBg: "#C43C2E", sealText: "#FAF4E6", sealChars: "守岁", poetic: "岁除守灯火 · 旧岁辞千山", zodiac: true, title: "除夕安康 · 万家灯火", body: "一夜连双岁，五更分二年。愿今夜的每一段旋律都伴你守岁团圆。" },
+        spring_festival: { name: "春节 · 岁朝迎春", shortLabel: "春节", western: false, isLight: false, bgTop: "#8E1E20", bgMid: "#6E1518", bgBottom: "#4B0E12", accent: "#ECC678", accent2: "#D9664A", text: "#FFF8EC", muted: "rgba(240,220,186,0.84)", sealBg: "#D8A64A", sealText: "#5C1214", sealChars: "岁朝", poetic: "屠苏迎暖岁 · 声落万家春", zodiac: true, title: "新春大吉 · 岁朝清音", body: "新岁启封，万象更新。云腕音乐携年度专属生肖限定页，祝你新年顺遂、好歌常伴。" },
+        lantern_festival: { name: "元宵 · 上元花灯", shortLabel: "元宵", western: false, isLight: false, bgTop: "#162138", bgMid: "#1C2944", bgBottom: "#101726", accent: "#F3C776", accent2: "#D97B48", text: "#FAF5E8", muted: "rgba(215,204,184,0.82)", sealBg: "#B83B32", sealText: "#FAF4E8", sealChars: "上元", poetic: "东风夜放花千树 · 灯火照清音", zodiac: true, title: "元宵喜乐 · 花灯映月", body: "火树银花合，星桥铁锁开。愿月圆人安，耳畔皆是好风景。" },
+        valentines_day: { name: "情人节 · 玫瑰胶片", shortLabel: "情人", western: true, dateCode: "FEB 14", isLight: false, bgTop: "#2E1520", bgMid: "#211018", bgBottom: "#150A10", accent: "#F0B6C2", accent2: "#D96B84", text: "#FDF4F6", muted: "rgba(228,197,206,0.82)", sealBg: "#B8445E", sealText: "#FDF4F6", sealChars: "芳辰", poetic: "丝绒胶片 · 寄一首情诗", zodiac: false, title: "芳辰有礼 · 以歌寄情", body: "把心动藏进旋律里，欢迎来到情人节丝绒胶片限定纪念页。" },
+        qingming: { name: "清明 · 烟雨杏花", shortLabel: "清明", western: false, isLight: true, bgTop: "#EEF3F0", bgMid: "#E4ECE7", bgBottom: "#D9E4DE", accent: "#3E6B5C", accent2: "#B87A6E", text: "#1F2925", muted: "rgba(56,74,66,0.78)", sealBg: "#5A8476", sealText: "#F6FAF8", sealChars: "清明", poetic: "细雨润新柳 · 春山听清词", zodiac: false, title: "清明时节 · 踏青听风", body: "风和日暖，柳色青青。在春日微风里，愿清雅词句伴你同行。" },
+        labor_day: { name: "劳动节 · 假日留声", shortLabel: "五一", western: true, dateCode: "MAY 01", isLight: false, bgTop: "#1A2930", bgMid: "#152028", bgBottom: "#0E161C", accent: "#F2C57C", accent2: "#5CA69A", text: "#F8F6F0", muted: "rgba(202,213,216,0.82)", sealBg: "#C97D38", sealText: "#FFF8EC", sealChars: "假日", poetic: "五月微风 · 赴一场音乐假日", zodiac: false, title: "五一快乐 · 致敬每一份热爱", body: "辛苦了！趁着初夏假日放慢脚步，让好听的旋律陪伴旅途每一程。" },
+        dragon_boat: { name: "端午 · 青艾江波", shortLabel: "端午", western: false, isLight: true, bgTop: "#F1F4EC", bgMid: "#E6EDE0", bgBottom: "#DBE5D4", accent: "#345E47", accent2: "#A88042", text: "#1D2A22", muted: "rgba(58,82,66,0.78)", sealBg: "#3B6A50", sealText: "#F6F9F2", sealChars: "端阳", poetic: "青艾拂江风 · 碧波和弦歌", zodiac: false, title: "端午安康 · 粽香伴清歌", body: "艾叶青青，江风习习。愿你仲夏顺意、岁岁安康。" },
+        qixi: { name: "七夕 · 星汉流云", shortLabel: "七夕", western: false, isLight: false, bgTop: "#1B1E38", bgMid: "#242246", bgBottom: "#141528", accent: "#E8C88B", accent2: "#C78DA8", text: "#FBF6F0", muted: "rgba(215,204,224,0.82)", sealBg: "#B54A58", sealText: "#FDF5F0", sealChars: "乞巧", poetic: "纤云弄巧 · 星汉寄清声", zodiac: false, title: "七夕今宵 · 星河寄语", body: "金风玉露一相逢，便胜却人间无数。愿好歌替你诉说温柔心事。" },
+        mid_autumn: { name: "中秋 · 桂魄蟾宫", shortLabel: "中秋", western: false, isLight: false, bgTop: "#162033", bgMid: "#1D2A42", bgBottom: "#111827", accent: "#F2D18A", accent2: "#C49A52", text: "#FCF7EC", muted: "rgba(217,206,186,0.82)", sealBg: "#B63D34", sealText: "#FAF4E8", sealChars: "桂魄", poetic: "清辉照万里 · 桂影入歌行", zodiac: false, title: "中秋团圆 · 明月共清音", body: "但愿人长久，千里共婵娟。赏月听歌时，愿这份桂影清辉常伴。" },
+        national_day: { name: "国庆 · 锦绣山河", shortLabel: "国庆", western: false, isLight: false, bgTop: "#7A161A", bgMid: "#5A1014", bgBottom: "#39090D", accent: "#F2C978", accent2: "#D4523A", text: "#FFF8EE", muted: "rgba(239,217,182,0.84)", sealBg: "#D9A84C", sealText: "#540E12", sealChars: "华诞", poetic: "金秋绘山河 · 盛世共长歌", zodiac: false, title: "国庆欢愉 · 山河同声", body: "金秋十月，锦绣山河。愿你假期自在欢畅，一路好歌随行。" },
+        double_ninth: { name: "重阳 · 登高秋菊", shortLabel: "重阳", western: false, isLight: true, bgTop: "#F5EFE4", bgMid: "#ECE2D0", bgBottom: "#E2D5BE", accent: "#9B6428", accent2: "#9E4634", text: "#2A2218", muted: "rgba(99,84,66,0.80)", sealBg: "#A54332", sealText: "#FAF4EA", sealChars: "登高", poetic: "秋菊映霜天 · 登高听远风", zodiac: false, title: "重阳安康 · 登高听秋", body: "九九重阳，秋高气爽。在清朗秋色里收藏一段温暖词句。" },
+        halloween: { name: "万圣夜 · 午夜胶片", shortLabel: "万圣", western: true, dateCode: "OCT 31", isLight: false, bgTop: "#1C1429", bgMid: "#140E20", bgBottom: "#0B0814", accent: "#F09B4B", accent2: "#9A6DD7", text: "#FAF4EC", muted: "rgba(210,196,223,0.82)", sealBg: "#D8732A", sealText: "#1B1126", sealChars: "夜魅", poetic: "午夜暗光 · 神秘胶片夜", zodiac: false, title: "万圣夜 · 午夜音轨", body: "夜幕降临，南瓜暖灯亮起。欢迎来到万圣夜 35mm 午夜胶片限定页。" },
+        winter_solstice: { name: "冬至 · 寒梅映雪", shortLabel: "冬至", western: false, isLight: true, bgTop: "#F3F5F7", bgMid: "#E9EEF2", bgBottom: "#DFE6EC", accent: "#A83B3B", accent2: "#52697D", text: "#1E252C", muted: "rgba(81,96,110,0.80)", sealBg: "#AD3B3B", sealText: "#FBF7F5", sealChars: "冬至", poetic: "一阳来复时 · 踏雪听梅声", zodiac: false, title: "冬至安暖 · 寒梅听雪", body: "天时人事日相催，冬至阳生春又来。愿温暖旋律陪你度过长夜。" },
+        christmas: { name: "圣诞 · 胶片冬夜", shortLabel: "圣诞", western: true, dateCode: "DEC 25", isLight: false, bgTop: "#132620", bgMid: "#1A322A", bgBottom: "#0E1C18", accent: "#E8C67B", accent2: "#C24646", text: "#FAF6EE", muted: "rgba(210,221,214,0.82)", sealBg: "#B83B3B", sealText: "#FAF4EC", sealChars: "冬夜", poetic: "松烟冬夜 · 暖光落雪声", zodiac: false, title: "圣诞快乐 · 暖光冬夜", body: "冬夜飘雪，暖光微醺。欢迎来到圣诞 35mm 胶片限定纪念页。" },
+        new_years_eve: { name: "跨年夜 · 零点票根", shortLabel: "跨年", western: true, dateCode: "DEC 31", isLight: false, bgTop: "#11162B", bgMid: "#1A1E3A", bgBottom: "#0A0D1A", accent: "#F4CE7C", accent2: "#D67A8E", text: "#FCF8F0", muted: "rgba(208,212,230,0.82)", sealBg: "#C85A44", sealText: "#FFF8EC", sealChars: "跨年", poetic: "零点钟声 · 赴下一场山海", zodiac: false, title: "跨年快乐 · 零点共赴新章", body: "告别这一年的喧嚣与温柔，与云腕音乐共赴下一场山海。" },
+        new_year: { name: "元旦 · 岁启新章", shortLabel: "元旦", western: true, dateCode: "JAN 01", isLight: false, bgTop: "#172038", bgMid: "#1E2B48", bgBottom: "#101728", accent: "#F0C97A", accent2: "#D46E4B", text: "#FCF7EE", muted: "rgba(211,219,232,0.82)", sealBg: "#C64538", sealText: "#FCF6EC", sealChars: "新元", poetic: "新元初晓 · 万象听新声", zodiac: false, title: "元旦快乐 · 岁启新章", body: "新年第一缕晨光已至，愿第一首歌为你开启全新的美好一年。" }
+      };
+
+      function zodiacForYear(y) {
+        var idx = ((y - 4) % 60 + 60) % 60;
+        var animal = ZODIACS[idx % 12];
+        return {
+          stemBranch: STEMS[idx % 10] + BRANCHES[idx % 12],
+          animal: animal,
+          phrase: ZODIAC_PHRASES[animal] || "岁序更新 · 万象呈祥"
+        };
       }
-    });
+
+      function applyFestivalTheme(festId, yearParam) {
+        var f = FESTIVALS[festId];
+        if (!f) return;
+        var root = document.documentElement;
+        root.style.setProperty("--bg-top", f.bgTop);
+        root.style.setProperty("--bg-mid", f.bgMid);
+        root.style.setProperty("--bg-bottom", f.bgBottom);
+        root.style.setProperty("--accent", f.accent);
+        root.style.setProperty("--accent-2", f.accent2);
+        root.style.setProperty("--text", f.text);
+        root.style.setProperty("--muted", f.muted);
+        root.style.setProperty("--seal-bg", f.sealBg);
+        root.style.setProperty("--seal-text", f.sealText);
+        if (f.isLight) {
+          root.style.setProperty("--surface", "rgba(255, 255, 255, 0.72)");
+          root.style.setProperty("--surface-solid", "rgba(255, 255, 255, 0.86)");
+          root.style.setProperty("--surface-hover", "rgba(255, 255, 255, 0.96)");
+          root.style.setProperty("--border", "rgba(40, 52, 46, 0.14)");
+          root.style.setProperty("--accent-soft", "rgba(62, 107, 92, 0.14)");
+          root.style.setProperty("--cta-fg", "#ffffff");
+        } else {
+          root.style.setProperty("--surface", "rgba(18, 14, 18, 0.56)");
+          root.style.setProperty("--surface-solid", "rgba(255, 255, 255, 0.08)");
+          root.style.setProperty("--surface-hover", "rgba(255, 255, 255, 0.14)");
+          root.style.setProperty("--border", "rgba(255, 240, 210, 0.18)");
+          root.style.setProperty("--accent-soft", "rgba(236, 198, 120, 0.16)");
+          root.style.setProperty("--cta-fg", "#1a120c");
+        }
+        if (!f.western) {
+          root.style.setProperty("--font-display", '"Songti SC", "Noto Serif SC", "STSong", Georgia, serif');
+        }
+
+        document.body.classList.add("fest-active");
+        document.body.classList.add(f.western ? "fest-western" : "fest-chinese");
+        if (f.isLight) document.body.classList.add("fest-light");
+
+        document.title = f.name + " · 云腕音乐限定反馈页";
+        document.getElementById("festSeal").textContent = f.sealChars;
+        document.getElementById("festTitle").textContent = f.title;
+        document.getElementById("festBody").textContent = f.body;
+        document.getElementById("festPoetic").textContent = f.poetic;
+
+        var parsedYear = parseInt(yearParam, 10) || new Date().getFullYear();
+        if (f.zodiac) {
+          var z = zodiacForYear(parsedYear);
+          document.getElementById("festZodiacTag").textContent = z.stemBranch + z.animal + "年 · " + z.phrase;
+          document.getElementById("festEmblemMain").textContent = z.animal;
+          document.getElementById("festEmblemSub").textContent = z.stemBranch + "年";
+        } else if (f.western) {
+          document.getElementById("festZodiacTag").textContent = f.name + " · 限定票根";
+          document.getElementById("festEmblemMain").textContent = f.dateCode || "LIMITED";
+          document.getElementById("festEmblemSub").textContent = "LIMITED";
+        } else {
+          document.getElementById("festZodiacTag").textContent = f.name + " · 限定版";
+          document.getElementById("festEmblemMain").textContent = f.shortLabel;
+          document.getElementById("festEmblemSub").textContent = "限定纪念";
+        }
+      }
+
+      var params = new URLSearchParams(window.location.search);
+      var festParam = params.get("festival");
+      if (festParam && FESTIVALS[festParam]) {
+        applyFestivalTheme(festParam, params.get("year"));
+      }
+
+      document.getElementById("resetThemeBtn").addEventListener("click", function () {
+        var cleanUrl = window.location.origin + window.location.pathname;
+        window.location.href = cleanUrl;
+      });
+
+      // Feedback category selector
+      var selectedCat = "Bug 反馈";
+      var chips = document.querySelectorAll("#fbChips .fb-chip");
+      chips.forEach(function (chip) {
+        chip.addEventListener("click", function () {
+          chips.forEach(function (c) { c.classList.remove("active"); });
+          chip.classList.add("active");
+          selectedCat = chip.getAttribute("data-cat") || "反馈";
+        });
+      });
+
+      function buildFeedbackText() {
+        var dev = (document.getElementById("fbDevice").value || "未填写").trim();
+        var ver = (document.getElementById("fbVersion").value || "1.3.0.0beta4").trim();
+        var msg = (document.getElementById("fbMessage").value || "").trim();
+        var festNote = festParam && FESTIVALS[festParam] ? ("\n来源海报：" + FESTIVALS[festParam].name) : "";
+        return "【云腕音乐反馈 - " + selectedCat + "】\n设备：" + dev + "\n版本：" + ver + festNote + "\n\n详细说明：\n" + (msg || "（请补充详细说明）");
+      }
+
+      document.getElementById("submitGithubBtn").addEventListener("click", function () {
+        var title = encodeURIComponent("[" + selectedCat + "] " + ((document.getElementById("fbMessage").value || "").trim().slice(0, 32) || "用户反馈"));
+        var body = encodeURIComponent(buildFeedbackText());
+        window.open("https://github.com/850912/CloudWristMusic/issues/new?title=" + title + "&body=" + body, "_blank", "noopener,noreferrer");
+      });
+
+      function copyText(text, btn, defaultLabel) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            btn.textContent = "已复制";
+            setTimeout(function () { btn.textContent = defaultLabel; }, 1800);
+          });
+        } else {
+          var input = document.createElement("textarea");
+          input.value = text;
+          document.body.appendChild(input);
+          input.select();
+          document.execCommand("copy");
+          document.body.removeChild(input);
+          btn.textContent = "已复制";
+          setTimeout(function () { btn.textContent = defaultLabel; }, 1800);
+        }
+      }
+
+      document.getElementById("copyFeedbackBtn").addEventListener("click", function () {
+        copyText(buildFeedbackText(), this, "复制反馈内容（发酷安/抖音）");
+      });
+
+      document.getElementById("copyBtn").addEventListener("click", function () {
+        copyText("heibaijunbenjun", this, "复制抖音号");
+      });
+    })();
   </script>
 </body>
 </html>
