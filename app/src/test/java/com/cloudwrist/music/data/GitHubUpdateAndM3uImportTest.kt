@@ -60,4 +60,44 @@ class GitHubUpdateAndM3uImportTest {
         assertEquals(2, matched.size)
         assertEquals(listOf(1L, 2L), matched.map { it.id })
     }
+
+    @Test
+    fun compareVersionsHandlesBetaProgressionAndStablePrecedence() {
+        assertTrue(GitHubUpdateChecker.compareVersions("1.3.0.0beta3", "v1.3.0.0beta5") > 0)
+        assertTrue(GitHubUpdateChecker.compareVersions("1.3.0.0beta4", "v1.3.0.0") > 0)
+        assertTrue(GitHubUpdateChecker.compareVersions("1.3.0.0", "v1.3.0.0beta4") < 0)
+        assertEquals(0, GitHubUpdateChecker.compareVersions("1.3.0.0beta5", "v1.3.0.0beta5"))
+    }
+
+    @Test
+    fun parseStaticManifestSelectsPrereleaseForBetaUsersAndStableForStableUsers() {
+        val manifest = """
+            {
+              "stable": {
+                "tag_name": "v1.2.0.0",
+                "version_code": 210,
+                "name": "v1.2.0.0 (b210)",
+                "body": "稳定版",
+                "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.2.0.0",
+                "apk_url": "https://example.com/stable.apk"
+              },
+              "prerelease": {
+                "tag_name": "v1.3.0.0beta5",
+                "version_code": 215,
+                "name": "v1.3.0.0beta5 (b215)",
+                "body": "预发行版",
+                "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta5",
+                "apk_url": "https://example.com/beta5.apk"
+              }
+            }
+        """.trimIndent()
+        val betaRes = GitHubUpdateChecker.parseStaticManifestJson(manifest, "1.3.0.0beta3", 213L)!!
+        assertTrue(betaRes.hasUpdate)
+        assertEquals("v1.3.0.0beta5", betaRes.latestTag)
+        assertEquals("https://example.com/beta5.apk", betaRes.apkDownloadUrl)
+
+        val stableRes = GitHubUpdateChecker.parseStaticManifestJson(manifest, "1.2.0.0", 210L)!!
+        assertFalse(stableRes.hasUpdate)
+        assertEquals("v1.2.0.0", stableRes.latestTag)
+    }
 }

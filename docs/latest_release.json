@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-26",
+  "stable": {
+    "tag_name": "v1.2.0.0",
+    "version_code": 210,
+    "name": "云腕音乐 v1.2.0.0 (b210)",
+    "body": "正式版：多源刮削、原声直出防爆音、2160px 歌词海报与实况动态照片、聚合搜歌提速与开发者模式。",
+    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.2.0.0",
+    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.2.0.0/CloudWristMusic-v1.2.0.0-b210-release.apk"
+  },
+  "prerelease": {
+    "tag_name": "v1.3.0.0beta5",
+    "version_code": 215,
+    "name": "云腕音乐 v1.3.0.0beta5 (b215)",
+    "body": "彻底修复检查新版本 HTTP 403 限流失败问题（升级多源免限流更新通道：GitHub Pages / jsDelivr CDN / Raw / Releases Atom，并支持 Beta 预发行版自动检测）；同步包含 17 款节日限定海报、12 生肖纹章、三档字体、反馈页节日限定样式与节日专属封面。",
+    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta5",
+    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta5/CloudWristMusic-v1.3.0.0beta5-b215-release.apk"
+  }
+}

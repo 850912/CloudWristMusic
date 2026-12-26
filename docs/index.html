@@ -587,7 +587,7 @@
 
       <div class="badges">
         <span class="badge">Android Phone + Wear OS 通用版</span>
-        <span class="badge version">v1.3.0.0beta4 · Build 214</span>
+        <span class="badge version">v1.3.0.0beta5 · Build 215</span>
         <button class="badge reset-btn" id="resetThemeBtn" type="button">切换标准样式</button>
       </div>
       <h1>云腕音乐 · CloudWrist Music</h1>
@@ -605,7 +605,7 @@
     <section class="card">
       <div class="section-title">
         <span>核心亮点</span>
-        <span class="section-tag">同步更新至 1.3.0.0beta4</span>
+        <span class="section-tag">同步更新至 1.3.0.0beta5</span>
       </div>
       <div class="grid">
         <article class="feat">
@@ -650,7 +650,7 @@
         </div>
         <div class="fb-row">
           <input class="fb-input" id="fbDevice" type="text" placeholder="设备型号（如 Galaxy Watch 7 / 小米 15）" />
-          <input class="fb-input" id="fbVersion" type="text" placeholder="App 版本（默认 1.3.0.0beta4）" value="1.3.0.0beta4" />
+          <input class="fb-input" id="fbVersion" type="text" placeholder="App 版本（默认 1.3.0.0beta5）" value="1.3.0.0beta5" />
         </div>
         <textarea class="fb-textarea" id="fbMessage" placeholder="请描述遇到的问题、复现步骤，或希望新增的节日海报与功能…"></textarea>
         <div class="fb-actions">
@@ -819,7 +819,7 @@
 
       function buildFeedbackText() {
         var dev = (document.getElementById("fbDevice").value || "未填写").trim();
-        var ver = (document.getElementById("fbVersion").value || "1.3.0.0beta4").trim();
+        var ver = (document.getElementById("fbVersion").value || "1.3.0.0beta5").trim();
         var msg = (document.getElementById("fbMessage").value || "").trim();
         var festNote = festParam && FESTIVALS[festParam] ? ("\n来源海报：" + FESTIVALS[festParam].name) : "";
         return "【云腕音乐反馈 - " + selectedCat + "】\n设备：" + dev + "\n版本：" + ver + festNote + "\n\n详细说明：\n" + (msg || "（请补充详细说明）");
