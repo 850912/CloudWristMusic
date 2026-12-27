@@ -13,7 +13,7 @@
     "tag_name": "v1.3.0.0beta9",
     "version_code": 219,
     "name": "云腕音乐 v1.3.0.0beta9 (b219)",
-    "body": "新增统一多平台直连中心：支持酷狗正式版 & 酷狗概念版（双模式切换、扫码/验证码登录、手动领取每日免费 VIP、KRC 逐字歌词）与 QQ 音乐（微信/手机 QQ 扫码登录、歌单/我喜欢/雷达推荐），支持手机一键同步登录态到手表并复用 24 小时红心防丢失机制。",
+    "body": "在「设置 → 在线音乐平台」中选择默认平台（网易云 / 酷狗·概念版 / QQ 音乐），手机与手表资料库保留原设计并点击直接进入所选平台；支持酷狗概念版手动每日领 VIP、QQ 音乐微信/QQ 扫码登录及手机一键同步登录态到手表。",
     "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta9",
     "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta9/CloudWristMusic-v1.3.0.0beta9-b219-release.apk"
   }

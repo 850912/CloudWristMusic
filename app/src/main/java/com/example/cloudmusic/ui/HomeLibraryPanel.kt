@@ -467,10 +467,11 @@ internal fun HomeLibraryPanel(
                     }
                 }
                 item {
+                    val activePlatform = LocalActiveStreamingPlatform.current
                     SourceModeTogglePill(
                         isNetEase = cloud,
-                        label = if (cloud) "网易云 · 联动" else "本地音乐",
-                        subtitle = if (cloud) "点击切到本地音乐" else "点击切到网易云音乐",
+                        label = if (cloud) "${activePlatform.shortLabel} · 联动" else "本地音乐",
+                        subtitle = if (cloud) "点击切到本地音乐" else "点击切到${activePlatform.libraryTabLabel()}",
                         liveDot = netEaseLoggedIn || RemoteSource.NETEASE in remote.availableSources,
                         modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                         transformation = SurfaceTransformation(spec),

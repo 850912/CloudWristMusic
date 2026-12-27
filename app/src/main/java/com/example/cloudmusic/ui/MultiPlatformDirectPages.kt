@@ -48,6 +48,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal val LocalActiveStreamingPlatform = compositionLocalOf { StreamingPlatform.NETEASE }
+
+internal fun StreamingPlatform.libraryTabLabel(): String = when (this) {
+    StreamingPlatform.NETEASE -> "网易云音乐"
+    StreamingPlatform.KUGOU -> "酷狗音乐"
+    StreamingPlatform.QQ -> "QQ 音乐"
+}
+
 /**
  * Compact 3-way online streaming platform switcher pill bar:
  * NetEase Cloud Music | Kugou / Concept Edition | QQ Music.

@@ -232,6 +232,8 @@ internal fun CloudConnectionPage(
 internal fun SettingsRootPage(
     lyricsRepository: LyricsRepository,
     customization: UiCustomization,
+    activeStreamingPlatform: StreamingPlatform = StreamingPlatform.NETEASE,
+    onSelectStreamingPlatform: (StreamingPlatform) -> Unit = {},
     openSection: (SettingsSection) -> Unit,
     openSongInfo: () -> Unit,
     openStats: () -> Unit,
@@ -249,6 +251,7 @@ internal fun SettingsRootPage(
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var cacheCleared by remember { mutableStateOf(false) }
     var showMoreSettings by rememberSaveable { mutableStateOf(false) }
+    var showPlatformPicker by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         cacheBytes = withContext(Dispatchers.IO) {
             ArtworkRepository.diskCacheBytes(context) + lyricsRepository.diskCacheBytes()
@@ -286,6 +289,38 @@ internal fun SettingsRootPage(
                 modifier = Modifier.transformedHeight(this, spec),
                 transformation = SurfaceTransformation(spec),
             )
+        }
+        item {
+            MenuRow(
+                icon = Icons.Rounded.CloudQueue,
+                title = "在线音乐平台",
+                subtitle = "当前：${activeStreamingPlatform.label}（在资料库点击切换）",
+                click = { showPlatformPicker = !showPlatformPicker },
+                selected = showPlatformPicker,
+                modifier = Modifier.transformedHeight(this, spec),
+                transformation = SurfaceTransformation(spec),
+            )
+        }
+        if (showPlatformPicker) {
+            items(StreamingPlatform.entries, key = { "platform_${it.id}" }) { platform ->
+                val selected = platform == activeStreamingPlatform
+                MenuRow(
+                    icon = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    title = platform.label,
+                    subtitle = when (platform) {
+                        StreamingPlatform.NETEASE -> "扫码/手机号登录 · 云盘 · 心动模式 · 杜比全景声"
+                        StreamingPlatform.KUGOU -> "酷狗概念版/正式版双模式 · 手动每日领 VIP · KRC 逐字"
+                        StreamingPlatform.QQ -> "微信/手机 QQ 扫码登录 · 我喜欢 · 雷达推荐"
+                    },
+                    selected = selected,
+                    click = {
+                        onSelectStreamingPlatform(platform)
+                        showPlatformPicker = false
+                    },
+                    modifier = Modifier.transformedHeight(this, spec),
+                    transformation = SurfaceTransformation(spec),
+                )
+            }
         }
         item { SectionTitle("关于与反馈") }
         item {
