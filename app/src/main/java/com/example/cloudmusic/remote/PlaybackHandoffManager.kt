@@ -207,6 +207,7 @@ internal data class HandoffPayload(
     val queueTracks: List<HandoffPayload> = emptyList(),
     val remotePoster: RemotePosterRequest? = null,
     val remotePosterAck: RemotePosterAck? = null,
+    val syncCredentialJson: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("netEaseId", netEaseId)
@@ -253,6 +254,9 @@ internal data class HandoffPayload(
             if (remotePosterAck != null) {
                 put("remotePosterAck", remotePosterAck.toJson())
             }
+            if (syncCredentialJson.isNotBlank()) {
+                put("syncCredentialJson", syncCredentialJson)
+            }
         }
 
     companion object {
@@ -282,11 +286,12 @@ internal data class HandoffPayload(
             val queue = parseTrackList(obj.optJSONArray("queueTracks"), 20, requireId = false)
             val remotePoster = RemotePosterRequest.fromJson(obj.optJSONObject("remotePoster"))
             val remotePosterAck = RemotePosterAck.fromJson(obj.optJSONObject("remotePosterAck"))
+            val syncCred = obj.optString("syncCredentialJson").trim()
             val title = obj.optString("title").trim()
-            if (title.isBlank() && batch.isEmpty() && remotePoster == null && remotePosterAck == null) return null
+            if (title.isBlank() && batch.isEmpty() && remotePoster == null && remotePosterAck == null && syncCred.isBlank()) return null
             return HandoffPayload(
                 netEaseId = obj.optLong("netEaseId", 0L).coerceAtLeast(0L),
-                title = title.ifBlank { remotePoster?.title ?: remotePosterAck?.title ?: "批量离线推送" },
+                title = title.ifBlank { remotePoster?.title ?: remotePosterAck?.title ?: if (syncCred.isNotBlank()) "账号凭证同步" else "批量离线推送" },
                 artist = obj.optString("artist").trim().ifBlank { remotePoster?.artist.orEmpty() },
                 album = obj.optString("album").trim().ifBlank { remotePoster?.album.orEmpty() },
                 durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
@@ -296,6 +301,7 @@ internal data class HandoffPayload(
                 queueTracks = queue,
                 remotePoster = remotePoster,
                 remotePosterAck = remotePosterAck,
+                syncCredentialJson = syncCred,
             )
         }
     }
@@ -474,6 +480,17 @@ internal object PlaybackHandoffManager {
             title = ack.title.ifBlank { "海报制作回执" },
             artist = "云腕音乐",
             remotePosterAck = ack,
+        )
+        sendHandoff(watchPeer, payload)
+    }
+
+    suspend fun sendPlatformCredentialToWatch(credentialJson: String): Boolean = withContext(Dispatchers.IO) {
+        if (credentialJson.isBlank()) return@withContext false
+        val watchPeer = _peers.value.firstOrNull { !it.isPhone } ?: return@withContext false
+        val payload = HandoffPayload(
+            title = "账号凭证同步",
+            artist = "云腕音乐",
+            syncCredentialJson = credentialJson,
         )
         sendHandoff(watchPeer, payload)
     }

@@ -10,11 +10,11 @@
     "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.2.0.0/CloudWristMusic-v1.2.0.0-b210-release.apk"
   },
   "prerelease": {
-    "tag_name": "v1.3.0.0beta8",
-    "version_code": 218,
-    "name": "云腕音乐 v1.3.0.0beta8 (b218)",
-    "body": "全面重做 1.2.0.0 → 1.3.0.0 Beta 本版更新指南与双端实景导览；根治网易云红心收藏丢失问题（歌单直写 + 持久化防回滚 + 自动补同步）；修复动态海报漏传三档字体；新增手表远控制作双向回执、1:1 表盘海报回传手表相册、海报自定义印章落款与接力播放 20 首队列同步。",
-    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta8",
-    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta8/CloudWristMusic-v1.3.0.0beta8-b218-release.apk"
+    "tag_name": "v1.3.0.0beta9",
+    "version_code": 219,
+    "name": "云腕音乐 v1.3.0.0beta9 (b219)",
+    "body": "新增统一多平台直连中心：支持酷狗正式版 & 酷狗概念版（双模式切换、扫码/验证码登录、手动领取每日免费 VIP、KRC 逐字歌词）与 QQ 音乐（微信/手机 QQ 扫码登录、歌单/我喜欢/雷达推荐），支持手机一键同步登录态到手表并复用 24 小时红心防丢失机制。",
+    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta9",
+    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta9/CloudWristMusic-v1.3.0.0beta9-b219-release.apk"
   }
 }

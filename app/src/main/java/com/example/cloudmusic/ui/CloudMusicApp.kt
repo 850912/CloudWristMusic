@@ -427,6 +427,9 @@ fun CloudMusicApp(
 
     val lyricsRepository = remember { LyricsRepository(context) }
     val netEaseDirect = remember { NetEaseDirectRepository.getInstance(context) }
+    val kugouDirect = remember { KugouDirectRepository(context) }
+    val qqMusicDirect = remember { QqMusicDirectRepository(context) }
+    var activeStreamingPlatform by remember { mutableStateOf(StreamingPlatformPrefs.getActivePlatform(context)) }
     val externalMusic = remember { ExternalMusicRepository() }
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
     val listeningStats = remember(context) { ListeningStatsRepository.getInstance(context) }
@@ -711,6 +714,26 @@ fun CloudMusicApp(
     DisposableEffect(handoffIsPhone) {
         PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
             scope.launch(Dispatchers.Main) {
+                if (payload.syncCredentialJson.isNotBlank()) {
+                    val raw = payload.syncCredentialJson
+                    val platformId = runCatching { org.json.JSONObject(raw).optString("platform") }.getOrDefault("")
+                    val imported = when (platformId) {
+                        StreamingPlatform.KUGOU.id -> kugouDirect.importSyncCredentialJson(raw)
+                        StreamingPlatform.QQ.id -> qqMusicDirect.importSyncCredentialJson(raw)
+                        else -> false
+                    }
+                    val label = when (platformId) {
+                        StreamingPlatform.KUGOU.id -> "酷狗账号"
+                        StreamingPlatform.QQ.id -> "QQ 音乐账号"
+                        else -> "在线账号"
+                    }
+                    Toast.makeText(
+                        context,
+                        if (imported) "已从手机同步${label}登录态" else "同步${label}凭据失败",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@launch
+                }
                 if (payload.remotePosterAck != null) {
                     val ack = payload.remotePosterAck
                     runCatching {
@@ -1501,33 +1524,66 @@ fun CloudMusicApp(
                                 libraryNetEaseMode = libraryNetEaseMode,
                                 netEasePanelContent = { panelVisible ->
                                     val watchNetEaseCount = remember(songs) { songs.count { it.origin == SongOrigin.WATCH_NETEASE } }
-                                    NetEaseDirectRootPage(
-                                        repository = netEaseDirect,
-                                        downloadRepository = netEaseDownloads,
-                                        watchNetEaseCount = watchNetEaseCount,
-                                        onOpenQrLogin = { navController.navigate("netease/qr") },
-                                        onOpenPhoneLogin = { navController.navigate("netease/phone") },
-                                        onOpenDaily = { navController.navigate("netease/daily") },
-                                        onOpenHeartbeat = { navController.navigate("netease/heartbeat") },
-                                        onOpenToplists = { navController.navigate("netease/toplists") },
-                                        onOpenProfile = { navController.navigate("netease/profile") },
-                                        onOpenDownloads = { navController.navigate("netease/downloads") },
-                                        onOpenCloudDrive = { navController.navigate("netease/cloud_drive") },
-                                        onOpenPlaylist = { pl ->
-                                            val encoded = Uri.encode(pl.name)
-                                            navController.navigate("netease/playlist/${pl.id}/$encoded")
-                                        },
-                                        onOpenSearch = { q ->
-                                            navController.navigate("netease/search/${Uri.encode(q)}")
-                                        },
-                                        onSwitchToLocal = { libraryNetEaseMode = false },
-                                        onSwitchToRemoteSync = {
-                                            CloudSessionBridge.selectSource(context, RemoteSource.NETEASE)
-                                            cloudActive = true
-                                            navController.navigate("cloud_home")
-                                        },
-                                        pageVisible = panelVisible,
-                                    )
+                                    Column(Modifier.fillMaxSize()) {
+                                        StreamingPlatformSwitcherBar(
+                                            activePlatform = activeStreamingPlatform,
+                                            onSelect = { p ->
+                                                activeStreamingPlatform = p
+                                                StreamingPlatformPrefs.setActivePlatform(context, p)
+                                            },
+                                        )
+                                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                                            when (activeStreamingPlatform) {
+                                                StreamingPlatform.NETEASE -> NetEaseDirectRootPage(
+                                                    repository = netEaseDirect,
+                                                    downloadRepository = netEaseDownloads,
+                                                    watchNetEaseCount = watchNetEaseCount,
+                                                    onOpenQrLogin = { navController.navigate("netease/qr") },
+                                                    onOpenPhoneLogin = { navController.navigate("netease/phone") },
+                                                    onOpenDaily = { navController.navigate("netease/daily") },
+                                                    onOpenHeartbeat = { navController.navigate("netease/heartbeat") },
+                                                    onOpenToplists = { navController.navigate("netease/toplists") },
+                                                    onOpenProfile = { navController.navigate("netease/profile") },
+                                                    onOpenDownloads = { navController.navigate("netease/downloads") },
+                                                    onOpenCloudDrive = { navController.navigate("netease/cloud_drive") },
+                                                    onOpenPlaylist = { pl ->
+                                                        val encoded = Uri.encode(pl.name)
+                                                        navController.navigate("netease/playlist/${pl.id}/$encoded")
+                                                    },
+                                                    onOpenSearch = { q ->
+                                                        navController.navigate("netease/search/${Uri.encode(q)}")
+                                                    },
+                                                    onSwitchToLocal = { libraryNetEaseMode = false },
+                                                    onSwitchToRemoteSync = {
+                                                        CloudSessionBridge.selectSource(context, RemoteSource.NETEASE)
+                                                        cloudActive = true
+                                                        navController.navigate("cloud_home")
+                                                    },
+                                                    pageVisible = panelVisible,
+                                                )
+                                                StreamingPlatform.KUGOU -> KugouDirectRootPage(
+                                                    repository = kugouDirect,
+                                                    onPlayTrack = { track, queue ->
+                                                        val ext = track.toExternalTrack()
+                                                        val extQueue = queue.map { it.toExternalTrack() }
+                                                        playerConnection.playExternal(ext, extQueue)
+                                                        homePage = 1
+                                                    },
+                                                    onSwitchToLocal = { libraryNetEaseMode = false },
+                                                )
+                                                StreamingPlatform.QQ -> QqMusicDirectRootPage(
+                                                    repository = qqMusicDirect,
+                                                    onPlayTrack = { track, queue ->
+                                                        val ext = track.toExternalTrack()
+                                                        val extQueue = queue.map { it.toExternalTrack() }
+                                                        playerConnection.playExternal(ext, extQueue)
+                                                        homePage = 1
+                                                    },
+                                                    onSwitchToLocal = { libraryNetEaseMode = false },
+                                                )
+                                            }
+                                        }
+                                    }
                                 },
                             )
                                                     }

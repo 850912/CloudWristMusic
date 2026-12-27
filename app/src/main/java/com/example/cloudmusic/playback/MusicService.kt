@@ -407,6 +407,8 @@ class MusicService : MediaSessionService() {
     private var spatializerStateCleanup: (() -> Unit)? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var netEaseRepository: NetEaseDirectRepository
+    private lateinit var kugouDirectRepository: com.cloudwrist.music.data.KugouDirectRepository
+    private lateinit var qqMusicDirectRepository: com.cloudwrist.music.data.QqMusicDirectRepository
     private lateinit var netEaseDownloadRepository: NetEaseDownloadRepository
     private lateinit var statsRepository: ListeningStatsRepository
     private lateinit var favoritesRepository: UnifiedFavoritesRepository
@@ -444,6 +446,8 @@ class MusicService : MediaSessionService() {
         super.onCreate()
         com.cloudwrist.music.util.CrashLogManager.install(this)
         netEaseRepository = NetEaseDirectRepository.getInstance(this)
+        kugouDirectRepository = com.cloudwrist.music.data.KugouDirectRepository(this)
+        qqMusicDirectRepository = com.cloudwrist.music.data.QqMusicDirectRepository(this)
         netEaseDownloadRepository = NetEaseDownloadRepository.getInstance(this)
         statsRepository = ListeningStatsRepository.getInstance(this)
         favoritesRepository = UnifiedFavoritesRepository.getInstance(this)
@@ -2014,15 +2018,24 @@ class MusicService : MediaSessionService() {
                 } else null
             } else null
 
-            val resolvedAudio = if (directNetEaseDolby != null) {
-                ResolvedExternalAudio(
+            val directAuthenticated = when (resolvedTrack.source) {
+                ExternalMusicSource.KUGOU -> runCatching {
+                    kugouDirectRepository.resolveTrackAudio(resolvedTrack, targetQuality)
+                }.getOrNull()
+                ExternalMusicSource.QQ -> runCatching {
+                    qqMusicDirectRepository.resolveTrackAudio(resolvedTrack, targetQuality)
+                }.getOrNull()
+                else -> null
+            }
+            val resolvedAudio = when {
+                directNetEaseDolby != null -> ResolvedExternalAudio(
                     url = directNetEaseDolby.url,
                     qualityLabel = "杜比全景声",
                     isDolbyAtmos = true,
                     isLossless = false,
                 )
-            } else {
-                externalRepository.resolveStreamAudio(resolvedTrack, targetQuality)
+                directAuthenticated != null && directAuthenticated.url.isNotBlank() -> directAuthenticated
+                else -> externalRepository.resolveStreamAudio(resolvedTrack, targetQuality)
             }
             val streamUrl = resolvedAudio?.url
             if (streamUrl.isNullOrBlank()) {
