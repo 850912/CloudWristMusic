@@ -309,7 +309,8 @@ internal fun SettingsRootPage(
                     title = platform.label,
                     subtitle = when (platform) {
                         StreamingPlatform.NETEASE -> "扫码/手机号登录 · 云盘 · 心动模式 · 杜比全景声"
-                        StreamingPlatform.KUGOU -> "酷狗概念版/正式版双模式 · 手动每日领 VIP · KRC 逐字"
+                        StreamingPlatform.KUGOU_CONCEPT -> "扫码/手机号登录 · 手动每日领 VIP · KRC 逐字歌词"
+                        StreamingPlatform.KUGOU_STANDARD -> "扫码/手机号登录 · 正式版曲库与歌单 · KRC 逐字歌词"
                         StreamingPlatform.QQ -> "微信/手机 QQ 扫码登录 · 我喜欢 · 雷达推荐"
                     },
                     selected = selected,

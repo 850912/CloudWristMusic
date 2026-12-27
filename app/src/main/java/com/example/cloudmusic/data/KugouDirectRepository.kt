@@ -20,6 +20,7 @@ import java.util.UUID
 data class KugouQrSession(
     val key: String,
     val qrUrl: String,
+    val qrImageBase64: String = "",
 )
 
 enum class KugouQrState { EXPIRED, WAITING, SCANNED, CONFIRMED, ERROR }
@@ -74,6 +75,8 @@ class KugouDirectRepository(context: Context) {
 
     private fun currentToken(): String = prefs.getString(KEY_TOKEN, null).orEmpty()
     private fun currentUserId(): String = prefs.getString(KEY_USER_ID, null).orEmpty()
+    private fun currentPlatform(): StreamingPlatform =
+        if (_edition.value == KugouEdition.CONCEPT) StreamingPlatform.KUGOU_CONCEPT else StreamingPlatform.KUGOU_STANDARD
 
     fun isLoggedIn(): Boolean = currentToken().isNotBlank() && currentUserId().isNotBlank()
 
@@ -106,7 +109,7 @@ class KugouDirectRepository(context: Context) {
         if (!isLoggedIn()) return null
         val acc = _account.value
         return JSONObject()
-            .put("platform", StreamingPlatform.KUGOU.id)
+            .put("platform", currentPlatform().id)
             .put("edition", _edition.value.id)
             .put("userid", currentUserId())
             .put("token", currentToken())
@@ -166,7 +169,7 @@ class KugouDirectRepository(context: Context) {
             .putString(KEY_VIP_EXPIRE, vipExpire)
             .apply()
         _account.value = PlatformAccount(
-            platform = StreamingPlatform.KUGOU,
+            platform = currentPlatform(),
             userId = userId,
             nickname = nickname,
             avatarUrl = avatarUrl,
@@ -183,7 +186,7 @@ class KugouDirectRepository(context: Context) {
         if (uid.isBlank() || tok.isBlank()) return null
         val ed = KugouEdition.fromId(prefs.getString(KEY_EDITION, KugouEdition.CONCEPT.id))
         return PlatformAccount(
-            platform = StreamingPlatform.KUGOU,
+            platform = currentPlatform(),
             userId = uid,
             nickname = prefs.getString(KEY_NICKNAME, "酷狗用户").orEmpty().ifBlank { "酷狗用户" },
             avatarUrl = normalizeHttpsUrl(prefs.getString(KEY_AVATAR, "")),
@@ -224,10 +227,12 @@ class KugouDirectRepository(context: Context) {
         val data = json.optJSONObject("data") ?: return@withContext null
         val key = data.optString("qrcode").trim()
         if (key.isBlank()) return@withContext null
-        val url = data.optString("qrcode_img").trim().ifBlank {
-            "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${ed.appid}&qrcode=$key"
-        }
-        KugouQrSession(key = key, qrUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${ed.appid}&qrcode=$key")
+        val qrImg = data.optString("qrcode_img").trim()
+        KugouQrSession(
+            key = key,
+            qrUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${ed.appid}&qrcode=$key",
+            qrImageBase64 = qrImg,
+        )
     }
 
     suspend fun pollQrStatus(qrKey: String): KugouQrCheckResult = withContext(Dispatchers.IO) {
@@ -445,7 +450,7 @@ class KugouDirectRepository(context: Context) {
             }
             result += PlatformPlaylist(
                 id = globalId,
-                platform = StreamingPlatform.KUGOU,
+                platform = currentPlatform(),
                 name = name,
                 coverUrl = pic,
                 trackCount = count,
@@ -525,7 +530,7 @@ class KugouDirectRepository(context: Context) {
             val durationMs = item.optLong("duration", 0L) * 1000L
             list += PlatformTrack(
                 id = hash,
-                platform = StreamingPlatform.KUGOU,
+                platform = currentPlatform(),
                 title = title,
                 artist = artist,
                 album = album,
@@ -719,7 +724,7 @@ class KugouDirectRepository(context: Context) {
             val durationMs = if (rawDur in 1L..3600L) rawDur * 1000L else rawDur
             out += PlatformTrack(
                 id = hash,
-                platform = StreamingPlatform.KUGOU,
+                platform = currentPlatform(),
                 title = title,
                 artist = artist,
                 album = album,
@@ -740,19 +745,28 @@ class KugouDirectRepository(context: Context) {
         path: String,
         params: Map<String, String>,
     ): JSONObject? {
-        val fullParams = linkedMapOf<String, String>()
-        fullParams.putAll(params)
-        fullParams["clienttime"] = System.currentTimeMillis().toString()
-        fullParams["dfid"] = ensureDfid()
-        fullParams["mid"] = ensureMid()
-        fullParams["signature"] = signatureWebParams(fullParams)
+        val ed = _edition.value
+        val dfid = ensureDfid()
+        val mid = ensureMid()
+        val clientTimeSec = (System.currentTimeMillis() / 1000L).toString()
+        val fullParams = buildWebSignedParams(
+            params = params,
+            clientVer = ed.clientver.toString(),
+            dfid = dfid,
+            mid = mid,
+            clientTimeSec = clientTimeSec,
+        )
         val qs = fullParams.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
         val text = httpRequest(
             urlStr = "$baseUrl$path?$qs",
             method = "GET",
-            headers = mapOf("dfid" to ensureDfid(), "mid" to ensureMid()),
+            headers = mapOf(
+                "dfid" to dfid,
+                "mid" to mid,
+                "clienttime" to clientTimeSec,
+            ),
         ) ?: return null
         return runCatching { JSONObject(text) }.getOrNull()
     }
@@ -865,6 +879,24 @@ class KugouDirectRepository(context: Context) {
         private const val WEB_SIGN_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        internal fun buildWebSignedParams(
+            params: Map<String, String>,
+            clientVer: String,
+            dfid: String,
+            mid: String,
+            clientTimeSec: String,
+        ): LinkedHashMap<String, String> {
+            val fullParams = linkedMapOf<String, String>()
+            fullParams["dfid"] = dfid
+            fullParams["mid"] = mid
+            fullParams["uuid"] = "-"
+            fullParams["clientver"] = clientVer
+            fullParams["clienttime"] = clientTimeSec
+            fullParams.putAll(params)
+            fullParams["signature"] = signatureWebParams(fullParams)
+            return fullParams
+        }
 
         internal fun signatureWebParams(params: Map<String, String>, data: String = ""): String {
             val sorted = params.entries

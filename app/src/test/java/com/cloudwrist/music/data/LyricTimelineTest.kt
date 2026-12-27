@@ -537,4 +537,29 @@ class LyricTimelineTest {
         )
         assertTrue(parsed.none { it.isDuet })
     }
+
+    @Test
+    fun stripsAdaptedLyricsAndCommunityNoiseLines() {
+        val raw = listOf(
+            LyricLine(0L, "11 - G.E.M.邓紫棋"),
+            LyricLine(1000L, "改编词曲： G.E.M.邓紫棋"),
+            LyricLine(1500L, "原词曲：Captain / 队长"),
+            LyricLine(2000L, "本字幕由TME AI技术生成"),
+            LyricLine(2500L, "酷狗音乐『万物皆可dj』企划"),
+            LyricLine(3000L, "OP/SP：腾讯音乐娱乐集团"),
+            LyricLine(3500L, "Written By: Jane Doe"),
+            LyricLine(4000L, "Vocal Arrangement: John Smith"),
+            LyricLine(4500L, "作詞：米津玄師"),
+            LyricLine(5000L, "就把我爱意都掩埋"),
+            LyricLine(9000L, "但你能清楚的明白"),
+            LyricLine(13000L, "靠近我然后别离开"),
+            LyricLine(200000L, "本歌曲来自〖飓风计划〗"),
+            LyricLine(205000L, "想听的歌在评论区"),
+        )
+        val cleaned = LyricTimeline.stripLeadingMetadata(raw, songTitle = "11", songArtist = "G.E.M.邓紫棋")
+        assertEquals(
+            listOf("就把我爱意都掩埋", "但你能清楚的明白", "靠近我然后别离开"),
+            cleaned.map { it.text },
+        )
+    }
 }

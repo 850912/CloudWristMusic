@@ -16,12 +16,25 @@ enum class StreamingPlatform(
     val shortLabel: String,
 ) {
     NETEASE("netease", "网易云音乐", "网易云"),
-    KUGOU("kugou", "酷狗 / 概念版", "酷狗"),
+    KUGOU_CONCEPT("kugou_concept", "酷狗概念版", "酷狗概念"),
+    KUGOU_STANDARD("kugou_standard", "酷狗音乐", "酷狗音乐"),
     QQ("qq", "QQ 音乐", "QQ音乐");
 
+    val isKugou: Boolean
+        get() = this == KUGOU_CONCEPT || this == KUGOU_STANDARD
+
+    fun kugouEditionOrNull(): KugouEdition? = when (this) {
+        KUGOU_CONCEPT -> KugouEdition.CONCEPT
+        KUGOU_STANDARD -> KugouEdition.STANDARD
+        else -> null
+    }
+
     companion object {
-        fun fromId(raw: String?): StreamingPlatform =
-            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: NETEASE
+        fun fromId(raw: String?): StreamingPlatform {
+            val normalized = raw?.trim().orEmpty()
+            if (normalized.equals("kugou", ignoreCase = true)) return KUGOU_CONCEPT
+            return entries.firstOrNull { it.id.equals(normalized, ignoreCase = true) } ?: NETEASE
+        }
     }
 }
 
@@ -114,7 +127,7 @@ data class PlatformTrack(
     val numericSongId: Long = 0L,
 ) {
     fun toExternalTrack(): ExternalTrack = when (platform) {
-        StreamingPlatform.KUGOU -> ExternalTrack(
+        StreamingPlatform.KUGOU_CONCEPT, StreamingPlatform.KUGOU_STANDARD -> ExternalTrack(
             id = hash.ifBlank { id },
             source = ExternalMusicSource.KUGOU,
             title = title,

@@ -430,6 +430,9 @@ fun CloudMusicApp(
     val kugouDirect = remember { KugouDirectRepository(context) }
     val qqMusicDirect = remember { QqMusicDirectRepository(context) }
     var activeStreamingPlatform by remember { mutableStateOf(StreamingPlatformPrefs.getActivePlatform(context)) }
+    LaunchedEffect(activeStreamingPlatform) {
+        activeStreamingPlatform.kugouEditionOrNull()?.let { kugouDirect.setEdition(it) }
+    }
     val externalMusic = remember { ExternalMusicRepository() }
     var recentExternalTracks by remember { mutableStateOf<Map<String, ExternalTrack>>(emptyMap()) }
     val listeningStats = remember(context) { ListeningStatsRepository.getInstance(context) }
@@ -718,12 +721,13 @@ fun CloudMusicApp(
                     val raw = payload.syncCredentialJson
                     val platformId = runCatching { org.json.JSONObject(raw).optString("platform") }.getOrDefault("")
                     val imported = when (platformId) {
-                        StreamingPlatform.KUGOU.id -> kugouDirect.importSyncCredentialJson(raw)
+                        "kugou", StreamingPlatform.KUGOU_CONCEPT.id, StreamingPlatform.KUGOU_STANDARD.id ->
+                            kugouDirect.importSyncCredentialJson(raw)
                         StreamingPlatform.QQ.id -> qqMusicDirect.importSyncCredentialJson(raw)
                         else -> false
                     }
                     val label = when (platformId) {
-                        StreamingPlatform.KUGOU.id -> "酷狗账号"
+                        "kugou", StreamingPlatform.KUGOU_CONCEPT.id, StreamingPlatform.KUGOU_STANDARD.id -> "酷狗账号"
                         StreamingPlatform.QQ.id -> "QQ 音乐账号"
                         else -> "在线账号"
                     }
@@ -1553,7 +1557,7 @@ fun CloudMusicApp(
                                             },
                                             pageVisible = panelVisible,
                                         )
-                                        StreamingPlatform.KUGOU -> KugouDirectRootPage(
+                                        StreamingPlatform.KUGOU_CONCEPT, StreamingPlatform.KUGOU_STANDARD -> KugouDirectRootPage(
                                             repository = kugouDirect,
                                             onPlayTrack = { track, queue ->
                                                 val ext = track.toExternalTrack()
@@ -1562,6 +1566,7 @@ fun CloudMusicApp(
                                                 homePage = 1
                                             },
                                             onSwitchToLocal = { libraryNetEaseMode = false },
+                                            pageVisible = panelVisible,
                                         )
                                         StreamingPlatform.QQ -> QqMusicDirectRootPage(
                                             repository = qqMusicDirect,
@@ -1572,6 +1577,7 @@ fun CloudMusicApp(
                                                 homePage = 1
                                             },
                                             onSwitchToLocal = { libraryNetEaseMode = false },
+                                            pageVisible = panelVisible,
                                         )
                                     }
                                 },
@@ -2012,6 +2018,7 @@ fun CloudMusicApp(
                                 onSelectStreamingPlatform = { p ->
                                     activeStreamingPlatform = p
                                     StreamingPlatformPrefs.setActivePlatform(context, p)
+                                    p.kugouEditionOrNull()?.let { kugouDirect.setEdition(it) }
                                 },
                                 openSection = { sec -> navController.navigate("settings/${sec.name}") },
                                 openSongInfo = { navController.navigate("song_info") },

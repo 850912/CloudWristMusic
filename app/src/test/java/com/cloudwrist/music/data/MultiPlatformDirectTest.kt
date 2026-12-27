@@ -52,7 +52,7 @@ class MultiPlatformDirectTest {
     fun platformTrackConvertsToExternalTrackWithHttpsCover() {
         val kg = PlatformTrack(
             id = "h1",
-            platform = StreamingPlatform.KUGOU,
+            platform = StreamingPlatform.KUGOU_CONCEPT,
             title = "晴天",
             artist = "周杰伦",
             coverUrl = "http://imge.kugou.com/stdmusic/400/test.jpg",
@@ -73,5 +73,34 @@ class MultiPlatformDirectTest {
         ).toExternalTrack()
         assertEquals(ExternalMusicSource.QQ, qq.source)
         assertEquals("https://y.gtimg.cn/music/photo_new/T002R800x800M000abc.jpg", qq.coverUrl)
+    }
+
+    @Test
+    fun kugouBuildWebSignedParams_usesSecondsAndIncludesClientVerAndUuid() {
+        val params = KugouDirectRepository.buildWebSignedParams(
+            params = linkedMapOf(
+                "appid" to "1001",
+                "type" to "1",
+                "plat" to "4",
+                "srcappid" to "2919",
+            ),
+            clientVer = "11440",
+            dfid = "-",
+            mid = "abcdef1234567890",
+            clientTimeSec = "1735000000",
+        )
+        assertEquals("11440", params["clientver"])
+        assertEquals("-", params["uuid"])
+        assertEquals("1735000000", params["clienttime"])
+        assertEquals(32, params["signature"]?.length)
+    }
+
+    @Test
+    fun streamingPlatform_backwardCompatibleKugouId() {
+        assertEquals(StreamingPlatform.KUGOU_CONCEPT, StreamingPlatform.fromId("kugou"))
+        assertEquals(StreamingPlatform.KUGOU_CONCEPT, StreamingPlatform.fromId("kugou_concept"))
+        assertEquals(StreamingPlatform.KUGOU_STANDARD, StreamingPlatform.fromId("kugou_standard"))
+        assertEquals(KugouEdition.CONCEPT, StreamingPlatform.KUGOU_CONCEPT.kugouEditionOrNull())
+        assertEquals(KugouEdition.STANDARD, StreamingPlatform.KUGOU_STANDARD.kugouEditionOrNull())
     }
 }
