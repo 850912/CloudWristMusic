@@ -744,14 +744,43 @@ fun CloudMusicApp(
                     }
                     return@launch
                 }
+                fun normalizeCoverUrl(raw: String): String {
+                    val t = raw.trim()
+                    return if (t.startsWith("http://")) "https://" + t.removePrefix("http://") else t
+                }
                 if (payload.netEaseId > 0L) {
+                    val initialCover = normalizeCoverUrl(payload.coverUrl)
+                    val resolvedCover = if (initialCover.isNotBlank()) {
+                        initialCover
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            kotlinx.coroutines.withTimeoutOrNull(2_800L) {
+                                val query = listOf(payload.title, payload.artist).filter { it.isNotBlank() }.joinToString(" ").trim()
+                                val neList = runCatching { netEaseDirect.searchTracks(query, limit = 8) }.getOrDefault(emptyList())
+                                val fromNe = (neList.firstOrNull { it.id == payload.netEaseId }
+                                    ?: neList.firstOrNull { normalizeRemoteMatchKey(it.title) == normalizeRemoteMatchKey(payload.title) }
+                                    ?: neList.firstOrNull())?.coverUrl.orEmpty()
+                                if (fromNe.isNotBlank()) {
+                                    normalizeCoverUrl(fromNe)
+                                } else {
+                                    val extList = runCatching { externalMusic.search(query, limit = 6) }.getOrDefault(emptyList())
+                                    val bestExt = extList.firstOrNull { normalizeRemoteMatchKey(it.title) == normalizeRemoteMatchKey(payload.title) }
+                                        ?: extList.firstOrNull()
+                                    val fromExt = bestExt?.let {
+                                        runCatching { externalMusic.resolveCoverUrl(it) }.getOrDefault("").ifBlank { it.coverUrl }
+                                    }.orEmpty()
+                                    normalizeCoverUrl(fromExt)
+                                }
+                            }.orEmpty()
+                        }
+                    }
                     val tr = com.cloudwrist.music.data.NetEaseTrack(
                         id = payload.netEaseId,
                         title = payload.title,
                         artist = payload.artist.ifBlank { "未知音乐人" },
                         album = payload.album,
                         durationMs = payload.durationMs,
-                        coverUrl = payload.coverUrl,
+                        coverUrl = resolvedCover,
                     )
                     playerConnection.playNetEase(tr, listOf(tr))
                     if (payload.positionMs > 1_000L) {
@@ -770,6 +799,44 @@ fun CloudMusicApp(
                             playerConnection.seekTo(payload.positionMs)
                         }
                         Toast.makeText(context, "已接力播放：${match.title}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val query = listOf(payload.title, payload.artist).filter { it.isNotBlank() }.joinToString(" ").trim()
+                        val neHit = withContext(Dispatchers.IO) {
+                            runCatching { netEaseDirect.searchTracks(query, limit = 6) }.getOrDefault(emptyList())
+                                .firstOrNull { normalizeRemoteMatchKey(it.title) == normalizeRemoteMatchKey(payload.title) }
+                                ?: runCatching { netEaseDirect.searchTracks(query, limit = 4) }.getOrDefault(emptyList()).firstOrNull()
+                        }
+                        if (neHit != null) {
+                            val hitWithCover = neHit.copy(
+                                coverUrl = normalizeCoverUrl(neHit.coverUrl.ifBlank { payload.coverUrl }),
+                            )
+                            playerConnection.playNetEase(hitWithCover, listOf(hitWithCover))
+                            if (payload.positionMs > 1_000L) {
+                                delay(1_200)
+                                playerConnection.seekTo(payload.positionMs)
+                            }
+                            Toast.makeText(context, "已接力播放：${hitWithCover.title}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val extHit = withContext(Dispatchers.IO) {
+                                runCatching { externalMusic.search(query, limit = 6) }.getOrDefault(emptyList()).firstOrNull()
+                            }
+                            if (extHit != null) {
+                                val resolvedExtCover = withContext(Dispatchers.IO) {
+                                    normalizeCoverUrl(
+                                        runCatching { externalMusic.resolveCoverUrl(extHit) }.getOrDefault("")
+                                            .ifBlank { extHit.coverUrl }
+                                            .ifBlank { payload.coverUrl },
+                                    )
+                                }
+                                val readyExt = extHit.copy(coverUrl = resolvedExtCover)
+                                playerConnection.playExternal(readyExt, listOf(readyExt))
+                                if (payload.positionMs > 1_000L) {
+                                    delay(1_200)
+                                    playerConnection.seekTo(payload.positionMs)
+                                }
+                                Toast.makeText(context, "已接力播放：${readyExt.title}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 }
             }
@@ -2211,16 +2278,31 @@ fun CloudMusicApp(
                                                 onHandoffToPeer = if (hasPlayableTitle) ({ peer ->
                                                     val activeId = (if (!isRemote && local.isNetEaseDirect) currentNetEaseTrack?.id else null)
                                                         ?: activeCloudSongId?.takeIf { it > 0L } ?: 0L
-                                                    val hp = HandoffPayload(
-                                                        netEaseId = activeId,
-                                                        title = title,
-                                                        artist = artist,
-                                                        album = album,
-                                                        durationMs = duration,
-                                                        coverUrl = currentNetEaseTrack?.coverUrl.orEmpty(),
-                                                        positionMs = position.value,
-                                                    )
+                                                    val extTrackSnapshot = if (!isRemote) (recentExternalTracks[local.mediaId] ?: currentExternalTrack) else null
+                                                    val localArtSnapshot = local.artworkUri?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                                                     scope.launch {
+                                                        val rawCover = currentNetEaseTrack?.coverUrl?.takeIf { it.isNotBlank() }
+                                                            ?: extTrackSnapshot?.coverUrl?.takeIf { it.isNotBlank() }
+                                                            ?: localArtSnapshot
+                                                            ?: extTrackSnapshot?.let { tr ->
+                                                                withContext(Dispatchers.IO) {
+                                                                    runCatching { externalMusic.resolveCoverUrl(tr) }.getOrDefault("")
+                                                                }
+                                                            }.orEmpty()
+                                                        val normalizedCover = if (rawCover.startsWith("http://")) {
+                                                            "https://" + rawCover.removePrefix("http://")
+                                                        } else {
+                                                            rawCover
+                                                        }
+                                                        val hp = HandoffPayload(
+                                                            netEaseId = activeId,
+                                                            title = title,
+                                                            artist = artist,
+                                                            album = album,
+                                                            durationMs = duration,
+                                                            coverUrl = normalizedCover,
+                                                            positionMs = position.value,
+                                                        )
                                                         val ok = PlaybackHandoffManager.sendHandoff(peer, hp)
                                                         Toast.makeText(
                                                             context,

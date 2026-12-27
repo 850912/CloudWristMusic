@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-26",
+  "updatedAt": "2026-12-27",
   "stable": {
     "tag_name": "v1.2.0.0",
     "version_code": 210,
@@ -10,11 +10,11 @@
     "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.2.0.0/CloudWristMusic-v1.2.0.0-b210-release.apk"
   },
   "prerelease": {
-    "tag_name": "v1.3.0.0beta6",
-    "version_code": 216,
-    "name": "云腕音乐 v1.3.0.0beta6 (b216)",
-    "body": "修复手表端制作歌词海报的字体选择显示错位问题；新增手表端「远控手机制作」功能，一键自动唤起手机端云腕音乐并制作手表所选海报内容（本地曲库无此歌时自动通过网易云搜索，网易云无版权自动切换 QQ 音乐音源）。",
-    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta6",
-    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta6/CloudWristMusic-v1.3.0.0beta6-b216-release.apk"
+    "tag_name": "v1.3.0.0beta7",
+    "version_code": 217,
+    "name": "云腕音乐 v1.3.0.0beta7 (b217)",
+    "body": "修复手表与手机接力播放缺少专辑封面的问题；手表端歌词海报同步手机端「动态实况 / 动态视频」选项，一键由手机端免二次确认自动制作并保存。",
+    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta7",
+    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta7/CloudWristMusic-v1.3.0.0beta7-b217-release.apk"
   }
 }

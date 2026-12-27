@@ -1232,10 +1232,9 @@ internal fun LyricSharePosterPage(
     var selectedIndices by remember(allLines) { mutableStateOf(defaultSelection) }
     val isPhoneDevice = LocalIsPhone.current
     var exportMode by remember(isPhoneDevice) {
-        val saved = if (isPhoneDevice) posterPrefs.getString("export_mode", PosterExportMode.STATIC_IMAGE.name) else PosterExportMode.STATIC_IMAGE.name
+        val saved = posterPrefs.getString("export_mode", PosterExportMode.STATIC_IMAGE.name)
         mutableStateOf(
-            if (!isPhoneDevice) PosterExportMode.STATIC_IMAGE
-            else PosterExportMode.entries.firstOrNull { it.name == saved } ?: PosterExportMode.STATIC_IMAGE,
+            PosterExportMode.entries.firstOrNull { it.name == saved } ?: PosterExportMode.STATIC_IMAGE,
         )
     }
     var bgStyle by remember(initialStyle) {
@@ -1483,6 +1482,145 @@ internal fun LyricSharePosterPage(
         }
     }
 
+    val runExport: (shareInsteadOfSave: Boolean) -> Unit = { shareInsteadOfSave ->
+        if (!saving) {
+            saving = true
+            progressLabel = ""
+            progressFraction = 0f
+            scope.launch {
+                try {
+                    when (exportMode) {
+                        PosterExportMode.STATIC_IMAGE -> {
+                            progressLabel = "正在渲染 2K 超清歌词海报…"
+                            progressFraction = 0.5f
+                            val hdBmp = withContext(Dispatchers.Default) {
+                                fun renderAt(w: Int): Bitmap? = runCatching {
+                                    LyricSharePosterRenderer.render(
+                                        context = context,
+                                        title = title,
+                                        artist = artist,
+                                        artwork = artwork,
+                                        lines = selectedLines,
+                                        style = bgStyle,
+                                        fontStyle = fontStyle,
+                                        festivalTheme = activeFestivalTheme,
+                                        zodiacYear = activeZodiacYear,
+                                        includeTranslation = includeTranslation,
+                                        includeRomanization = includeRomanization,
+                                        aspectRatio = aspectRatio,
+                                        includeQrCode = includeQr,
+                                        cardShadow = cardShadow,
+                                        songShareUrl = songShareUrl,
+                                        targetWidth = w,
+                                        posterQuote = activeQuote,
+                                        qrFooterFeedbackHint = qrFooterFeedbackHint,
+                                    )
+                                }.getOrNull()
+                                renderAt(2160) ?: renderAt(1440)
+                            } ?: previewBitmap
+                            if (hdBmp != null) {
+                                try {
+                                    if (shareInsteadOfSave) {
+                                        val ok = LyricSharePosterRenderer.sharePoster(context, hdBmp, title)
+                                        if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val ok = LyricSharePosterRenderer.saveToGallery(context, hdBmp, title)
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "已保存超清歌词海报到相册" else "保存失败，请检查存储权限",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                } finally {
+                                    if (hdBmp !== previewBitmap) hdBmp.recycle()
+                                }
+                            }
+                        }
+                        PosterExportMode.MOTION_PHOTO, PosterExportMode.MOTION_VIDEO -> {
+                            val wantMotionPhoto = exportMode == PosterExportMode.MOTION_PHOTO
+                            val result = LyricMotionPosterEncoder.generate(
+                                context = context,
+                                title = title,
+                                artist = artist,
+                                artwork = artwork,
+                                allLines = allLines,
+                                selectedIndices = selectedIndices,
+                                style = bgStyle,
+
+                                festivalTheme = activeFestivalTheme,
+
+                                zodiacYear = activeZodiacYear,
+                                includeTranslation = includeTranslation,
+                                includeRomanization = includeRomanization,
+                                aspectRatio = aspectRatio,
+                                includeQrCode = includeQr,
+                                qrFooterFeedbackHint = qrFooterFeedbackHint,
+                                posterQuote = activeQuote,
+                                cardShadow = cardShadow,
+                                songShareUrl = songShareUrl,
+                                localTrackUri = localTrackUri,
+                                cloudSongId = cloudSongId,
+                                repository = repository,
+                                externalTrack = externalTrack,
+                                externalRepository = externalRepository,
+                                lyricOffsetMs = lyricOffsetMs,
+                                packageAsMotionPhoto = wantMotionPhoto,
+                                onProgress = { stage, frac ->
+                                    progressLabel = stage
+                                    progressFraction = frac
+                                },
+                            )
+                            if (result == null) {
+                                Toast.makeText(context, "生成动态海报失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                            } else if (wantMotionPhoto && result.motionPhotoFile != null) {
+                                if (shareInsteadOfSave) {
+                                    val ok = LyricMotionPosterEncoder.shareFile(
+                                        context, result.motionPhotoFile, "image/jpeg", title, "分享动态实况图"
+                                    )
+                                    if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val ok = LyricMotionPosterEncoder.saveMotionPhotoToGallery(context, result.motionPhotoFile, title)
+                                    val audioTip = if (result.hasAudio) "（含原声音乐）" else "（无原声音轨）"
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "已保存实况图到相机相册$audioTip，发微信请选原图并开启实况" else "保存失败，请检查存储权限",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            } else {
+                                if (shareInsteadOfSave) {
+                                    val ok = LyricMotionPosterEncoder.shareFile(
+                                        context, result.mp4File, "video/mp4", title, "分享动态歌词视频"
+                                    )
+                                    if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val ok = LyricMotionPosterEncoder.saveMotionVideoToGallery(context, result.mp4File, title)
+                                    val audioTip = if (result.hasAudio) "（含原声音乐）" else "（无原声音轨）"
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "已保存动态歌词视频到相册$audioTip" else "保存失败，请检查存储权限",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    saving = false
+                    progressLabel = ""
+                    progressFraction = 0f
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingRemoteAutoSave) {
+        if (pendingRemoteAutoSave && isPhoneDevice && !saving) {
+            pendingRemoteAutoSave = false
+            runExport(false)
+        }
+    }
+
     WatchList(compact = !isPhone) { spec ->
         item { WatchPageHeader("歌词海报", SurfaceTransformation(spec)) }
 
@@ -1514,35 +1652,38 @@ internal fun LyricSharePosterPage(
             }
         }
 
-        // Export mode selector: Phone supports Static / Motion Photo / Motion Video; Watch is static image only
-        if (isPhoneDevice) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    PosterExportMode.entries.forEach { mode ->
-                        val active = mode == exportMode
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (active) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainer,
-                                )
-                                .clickable(enabled = !saving) { exportMode = mode },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                mode.label,
-                                fontSize = 10.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                                maxLines = 1,
+        // Export mode selector: synced across Phone and Watch (Watch delegates Motion Photo / Motion Video directly to Phone)
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, start = if (isPhoneDevice) 0.dp else 4.dp, end = if (isPhoneDevice) 0.dp else 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PosterExportMode.entries.forEach { mode ->
+                    val active = mode == exportMode
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainer,
                             )
-                        }
+                            .clickable(enabled = !saving) { exportMode = mode }
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            mode.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -1551,7 +1692,9 @@ internal fun LyricSharePosterPage(
         if (exportMode != PosterExportMode.STATIC_IMAGE) {
             item {
                 val secs = String.format(java.util.Locale.US, "%.1f", clipWindow.durationMs / 1000f)
-                val modeDesc = if (exportMode == PosterExportMode.MOTION_PHOTO) {
+                val modeDesc = if (!isPhoneDevice) {
+                    "由手机直接制作并保存，无需手机二次确认"
+                } else if (exportMode == PosterExportMode.MOTION_PHOTO) {
                     "封面同静态图 · 相册播放亮起歌词+音乐"
                 } else {
                     "MP4 动态歌词卡片 · 适合直接发微信/短视频"
@@ -1583,142 +1726,7 @@ internal fun LyricSharePosterPage(
             }
         }
 
-        val runExport: (shareInsteadOfSave: Boolean) -> Unit = { shareInsteadOfSave ->
-            if (!saving) {
-                saving = true
-                progressLabel = ""
-                progressFraction = 0f
-                scope.launch {
-                    try {
-                        when (exportMode) {
-                            PosterExportMode.STATIC_IMAGE -> {
-                                progressLabel = "正在渲染 2K 超清歌词海报…"
-                                progressFraction = 0.5f
-                                val hdBmp = withContext(Dispatchers.Default) {
-                                    fun renderAt(w: Int): Bitmap? = runCatching {
-                                        LyricSharePosterRenderer.render(
-                                            context = context,
-                                            title = title,
-                                            artist = artist,
-                                            artwork = artwork,
-                                            lines = selectedLines,
-                                            style = bgStyle,
-                                            fontStyle = fontStyle,
-                                            festivalTheme = activeFestivalTheme,
-                                            zodiacYear = activeZodiacYear,
-                                            includeTranslation = includeTranslation,
-                                            includeRomanization = includeRomanization,
-                                            aspectRatio = aspectRatio,
-                                            includeQrCode = includeQr,
-                                            cardShadow = cardShadow,
-                                            songShareUrl = songShareUrl,
-                                            targetWidth = w,
-                                            posterQuote = activeQuote,
-                                            qrFooterFeedbackHint = qrFooterFeedbackHint,
-                                        )
-                                    }.getOrNull()
-                                    renderAt(2160) ?: renderAt(1440)
-                                } ?: previewBitmap
-                                if (hdBmp != null) {
-                                    try {
-                                        if (shareInsteadOfSave) {
-                                            val ok = LyricSharePosterRenderer.sharePoster(context, hdBmp, title)
-                                            if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            val ok = LyricSharePosterRenderer.saveToGallery(context, hdBmp, title)
-                                            Toast.makeText(
-                                                context,
-                                                if (ok) "已保存超清歌词海报到相册" else "保存失败，请检查存储权限",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    } finally {
-                                        if (hdBmp !== previewBitmap) hdBmp.recycle()
-                                    }
-                                }
-                            }
-                            PosterExportMode.MOTION_PHOTO, PosterExportMode.MOTION_VIDEO -> {
-                                val wantMotionPhoto = exportMode == PosterExportMode.MOTION_PHOTO
-                                val result = LyricMotionPosterEncoder.generate(
-                                    context = context,
-                                    title = title,
-                                    artist = artist,
-                                    artwork = artwork,
-                                    allLines = allLines,
-                                    selectedIndices = selectedIndices,
-                                    style = bgStyle,
 
-                                    festivalTheme = activeFestivalTheme,
-
-                                    zodiacYear = activeZodiacYear,
-                                    includeTranslation = includeTranslation,
-                                    includeRomanization = includeRomanization,
-                                    aspectRatio = aspectRatio,
-                                    includeQrCode = includeQr,
-                                    qrFooterFeedbackHint = qrFooterFeedbackHint,
-                                    posterQuote = activeQuote,
-                                    cardShadow = cardShadow,
-                                    songShareUrl = songShareUrl,
-                                    localTrackUri = localTrackUri,
-                                    cloudSongId = cloudSongId,
-                                    repository = repository,
-                                    externalTrack = externalTrack,
-                                    externalRepository = externalRepository,
-                                    lyricOffsetMs = lyricOffsetMs,
-                                    packageAsMotionPhoto = wantMotionPhoto,
-                                    onProgress = { stage, frac ->
-                                        progressLabel = stage
-                                        progressFraction = frac
-                                    },
-                                )
-                                if (result == null) {
-                                    Toast.makeText(context, "生成动态海报失败，请稍后重试", Toast.LENGTH_SHORT).show()
-                                } else if (wantMotionPhoto && result.motionPhotoFile != null) {
-                                    if (shareInsteadOfSave) {
-                                        val ok = LyricMotionPosterEncoder.shareFile(
-                                            context, result.motionPhotoFile, "image/jpeg", title, "分享动态实况图"
-                                        )
-                                        if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        val ok = LyricMotionPosterEncoder.saveMotionPhotoToGallery(context, result.motionPhotoFile, title)
-                                        val audioTip = if (result.hasAudio) "（含原声音乐）" else "（无原声音轨）"
-                                        Toast.makeText(
-                                            context,
-                                            if (ok) "已保存实况图到相机相册$audioTip，发微信请选原图并开启实况" else "保存失败，请检查存储权限",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                } else {
-                                    if (shareInsteadOfSave) {
-                                        val ok = LyricMotionPosterEncoder.shareFile(
-                                            context, result.mp4File, "video/mp4", title, "分享动态歌词视频"
-                                        )
-                                        if (!ok) Toast.makeText(context, "拉起分享失败", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        val ok = LyricMotionPosterEncoder.saveMotionVideoToGallery(context, result.mp4File, title)
-                                        val audioTip = if (result.hasAudio) "（含原声音乐）" else "（无原声音轨）"
-                                        Toast.makeText(
-                                            context,
-                                            if (ok) "已保存动态歌词视频到相册$audioTip" else "保存失败，请检查存储权限",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        saving = false
-                        progressLabel = ""
-                        progressFraction = 0f
-                    }
-                }
-            }
-        }
-
-        if (pendingRemoteAutoSave && isPhoneDevice && !saving) {
-            pendingRemoteAutoSave = false
-            runExport(false)
-        }
 
         // Save & Share actions
         if (isPhone) {
@@ -1769,24 +1777,36 @@ internal fun LyricSharePosterPage(
                 }
             }
         } else {
-            item {
-                MenuRow(
-                    icon = Icons.Rounded.Download,
-                    title = if (saving) "正在生成…" else "保存${exportMode.label}",
-                    subtitle = "保存到设备相册",
-                    click = { runExport(false) },
-                    modifier = Modifier.transformedHeight(this, spec),
-                    transformation = SurfaceTransformation(spec),
-                )
+            if (exportMode == PosterExportMode.STATIC_IMAGE) {
+                item {
+                    MenuRow(
+                        icon = Icons.Rounded.Download,
+                        title = if (saving) "正在生成…" else "保存静态图",
+                        subtitle = "保存到手表相册",
+                        click = { runExport(false) },
+                        modifier = Modifier.transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    )
+                }
             }
             item {
                 var sendingRemote by remember { mutableStateOf(false) }
                 val peers by com.cloudwrist.music.remote.PlaybackHandoffManager.peers.collectAsState()
                 val hasPhonePeer = peers.any { it.isPhone }
+                val isMotionOrVideo = exportMode != PosterExportMode.STATIC_IMAGE
                 MenuRow(
                     icon = Icons.Rounded.PhoneAndroid,
-                    title = if (sendingRemote) "正在唤起手机…" else "远控手机制作",
-                    subtitle = if (hasPhonePeer) "已发现手机 · 自动打开并制作" else "自动打开手机云腕音乐制作海报",
+                    title = when {
+                        sendingRemote -> "正在发送至手机…"
+                        isMotionOrVideo -> "手机制作${exportMode.label}"
+                        else -> "远控手机制作"
+                    },
+                    subtitle = when {
+                        isMotionOrVideo && hasPhonePeer -> "已连接手机 · 免确认直接制作保存"
+                        isMotionOrVideo -> "自动唤起手机免确认制作${exportMode.label}"
+                        hasPhonePeer -> "已发现手机 · 免确认自动制作"
+                        else -> "自动打开手机云腕音乐免确认制作"
+                    },
                     click = {
                         if (sendingRemote) return@MenuRow
                         sendingRemote = true
@@ -1812,10 +1832,11 @@ internal fun LyricSharePosterPage(
                                     autoSave = true,
                                 )
                                 val res = com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterToPhone(context, req)
+                                val modeName = exportMode.label
                                 val tip = when {
-                                    res.lanSent -> "已发送至手机云腕音乐，正在自动制作"
-                                    res.wearIntentSent -> "已发送唤起指令，请在手机端查看制作"
-                                    else -> "未检测到同 Wi-Fi 手机，请先打开手机端云腕音乐"
+                                    res.lanSent -> "已发送至手机，正在免确认自动制作$modeName"
+                                    res.wearIntentSent -> "已唤起手机云腕音乐，自动制作${modeName}中"
+                                    else -> "未检测到同 Wi-Fi 手机，请确保手机已开启云腕音乐"
                                 }
                                 Toast.makeText(context, tip, Toast.LENGTH_LONG).show()
                             } finally {
