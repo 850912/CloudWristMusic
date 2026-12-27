@@ -260,6 +260,7 @@ internal object FestivalPosterRenderer {
         zodiac: ZodiacYearTheme,
         harmonyBold: Typeface,
         harmonyBase: Typeface,
+        customStampText: String = "",
     ) {
         val accent = parseColorSafe(
             if (theme.includeZodiacBadge) zodiac.accentHex else theme.accentHex,
@@ -303,7 +304,8 @@ internal object FestivalPosterRenderer {
             val fm1 = p1.fontMetrics
             canvas.drawText(dateCode, cx, cy - 2f * scale - (fm1.ascent + fm1.descent) / 2f, p1)
             val fm2 = p2.fontMetrics
-            canvas.drawText("LIMITED", cx, cy + 14f * scale - (fm2.ascent + fm2.descent) / 2f, p2)
+            val subStamp = customStampText.trim().take(6).ifBlank { "LIMITED" }
+            canvas.drawText(subStamp, cx, cy + 14f * scale - (fm2.ascent + fm2.descent) / 2f, p2)
             canvas.restore()
             return
         }

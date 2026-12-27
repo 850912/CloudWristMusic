@@ -8,7 +8,7 @@ import org.junit.Test
 class Beta77NetEasePersistenceAndScrobbleTest {
     @Test
     fun likeOverrideGraceWindowIsFiveMinutesAndPreservesFreshLikes() {
-        assertEquals(5 * 60_000L, NetEaseDirectRepository.LIKE_OVERRIDE_GRACE_MS)
+        assertEquals(24 * 60 * 60_000L, NetEaseDirectRepository.LIKE_OVERRIDE_GRACE_MS)
         val now = 1_000_000L
         val staleServer = setOf(101L, 102L)
         val overrides = mapOf(

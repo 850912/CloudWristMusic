@@ -711,6 +711,41 @@ fun CloudMusicApp(
     DisposableEffect(handoffIsPhone) {
         PlaybackHandoffManager.start(context, handoffIsPhone) { payload ->
             scope.launch(Dispatchers.Main) {
+                if (payload.remotePosterAck != null) {
+                    val ack = payload.remotePosterAck
+                    runCatching {
+                        val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            vib?.vibrate(android.os.VibrationEffect.createOneShot(if (ack.success) 60L else 120L, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vib?.vibrate(if (ack.success) 60L else 120L)
+                        }
+                    }
+                    var savedDial = false
+                    if (ack.watchDialImageBase64.isNotBlank()) {
+                        savedDial = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val bytes = android.util.Base64.decode(ack.watchDialImageBase64, android.util.Base64.DEFAULT)
+                                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching false
+                                try {
+                                    LyricSharePosterRenderer.saveToGallery(context, bmp, ack.title.ifBlank { "云腕表盘海报" })
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            }.getOrDefault(false)
+                        }
+                    }
+                    val srcHint = if (ack.sourceLabel.isNotBlank()) " · ${ack.sourceLabel}" else ""
+                    val dialHint = if (savedDial) "（1:1 表盘海报已自动存入本机相册）" else ""
+                    val toastText = if (ack.success) {
+                        "${ack.message.ifBlank { "手机已完成${ack.modeLabel}制作" }}$srcHint$dialHint"
+                    } else {
+                        ack.message.ifBlank { "手机制作${ack.modeLabel}失败" }
+                    }
+                    Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
                 if (payload.remotePoster != null) {
                     handleIncomingRemotePoster(payload.remotePoster)
                     return@launch
@@ -782,12 +817,27 @@ fun CloudMusicApp(
                         durationMs = payload.durationMs,
                         coverUrl = resolvedCover,
                     )
-                    playerConnection.playNetEase(tr, listOf(tr))
+                    val extraQueue = payload.queueTracks
+                        .filter { it.netEaseId > 0L && it.netEaseId != tr.id }
+                        .take(20)
+                        .map { q ->
+                            com.cloudwrist.music.data.NetEaseTrack(
+                                id = q.netEaseId,
+                                title = q.title,
+                                artist = q.artist.ifBlank { "未知音乐人" },
+                                album = q.album,
+                                durationMs = q.durationMs,
+                                coverUrl = normalizeCoverUrl(q.coverUrl),
+                            )
+                        }
+                    val fullQueue = listOf(tr) + extraQueue
+                    playerConnection.playNetEase(tr, fullQueue)
                     if (payload.positionMs > 1_000L) {
                         delay(1_200)
                         playerConnection.seekTo(payload.positionMs)
                     }
-                    Toast.makeText(context, "已接力播放：${payload.title}", Toast.LENGTH_SHORT).show()
+                    val queueHint = if (extraQueue.isNotEmpty()) "（已同步后续 ${extraQueue.size} 首队列）" else ""
+                    Toast.makeText(context, "已接力播放：${payload.title}$queueHint", Toast.LENGTH_SHORT).show()
                 } else {
                     val match = sourceSongs.firstOrNull {
                         it.title.equals(payload.title, ignoreCase = true)
@@ -2294,6 +2344,24 @@ fun CloudMusicApp(
                                                         } else {
                                                             rawCover
                                                         }
+                                                        val upcomingQueue = if (!isRemote && local.isNetEaseDirect) {
+                                                            val (qList, qIdx) = NetEasePlaybackHost.queueSnapshot.value
+                                                            if (qList.size > 1 && qIdx in qList.indices) {
+                                                                qList.drop(qIdx + 1).take(20).map { qt ->
+                                                                    val qCover = qt.coverUrl.trim().let { u ->
+                                                                        if (u.startsWith("http://")) "https://" + u.removePrefix("http://") else u
+                                                                    }
+                                                                    HandoffPayload(
+                                                                        netEaseId = qt.id,
+                                                                        title = qt.title,
+                                                                        artist = qt.artist,
+                                                                        album = qt.album,
+                                                                        durationMs = qt.durationMs,
+                                                                        coverUrl = qCover,
+                                                                    )
+                                                                }
+                                                            } else emptyList()
+                                                        } else emptyList()
                                                         val hp = HandoffPayload(
                                                             netEaseId = activeId,
                                                             title = title,
@@ -2302,6 +2370,7 @@ fun CloudMusicApp(
                                                             durationMs = duration,
                                                             coverUrl = normalizedCover,
                                                             positionMs = position.value,
+                                                            queueTracks = upcomingQueue,
                                                         )
                                                         val ok = PlaybackHandoffManager.sendHandoff(peer, hp)
                                                         Toast.makeText(
@@ -2618,7 +2687,12 @@ fun CloudMusicApp(
                                                     songLyricOffsetPrefs.getInt("${posterTitle}_${posterArtist}", lyricOffset).coerceIn(-10_000, 10_000).toLong()
                                                 },
                                                 initialStyle = pendingPosterInitialStyle,
+                                                coverUrl = (currentNetEaseTrack?.coverUrl?.takeIf { it.isNotBlank() }
+                                                    ?: activeExtTrack?.coverUrl?.takeIf { it.isNotBlank() }
+                                                    ?: local.artworkUri?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                                                    ?: "").let { u -> if (u.startsWith("http://")) "https://" + u.removePrefix("http://") else u },
                                                 remotePosterRequest = activeRemotePosterRequest,
+                                                remoteSourceLabel = remoteOverride?.sourceLabel.orEmpty(),
                                                 onRemotePosterConsumed = { activeRemotePosterRequest = null },
                                             )
                                         }

@@ -61,6 +61,7 @@ data class RemotePosterRequest(
     val includeQr: Boolean = true,
     val cardShadow: Boolean = true,
     val autoSave: Boolean = true,
+    val customStampText: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("requestId", requestId)
@@ -82,6 +83,7 @@ data class RemotePosterRequest(
         .put("includeQr", includeQr)
         .put("cardShadow", cardShadow)
         .put("autoSave", autoSave)
+        .put("customStampText", customStampText)
 
     fun toDeepLinkUriString(): String {
         val raw = toJson().toString().toByteArray(Charsets.UTF_8)
@@ -131,6 +133,7 @@ data class RemotePosterRequest(
                 includeQr = obj.optBoolean("includeQr", true),
                 cardShadow = obj.optBoolean("cardShadow", true),
                 autoSave = obj.optBoolean("autoSave", true),
+                customStampText = obj.optString("customStampText", "").trim().take(6),
             )
         }
 
@@ -156,6 +159,42 @@ internal data class RemotePosterDispatchResult(
     val wearIntentSent: Boolean,
 )
 
+data class RemotePosterAck(
+    val requestId: String,
+    val success: Boolean,
+    val modeLabel: String,
+    val sourceLabel: String,
+    val message: String,
+    val title: String = "",
+    val watchDialImageBase64: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("requestId", requestId)
+        .put("success", success)
+        .put("modeLabel", modeLabel)
+        .put("sourceLabel", sourceLabel)
+        .put("message", message)
+        .put("title", title)
+        .put("watchDialImageBase64", watchDialImageBase64)
+
+    companion object {
+        fun fromJson(obj: JSONObject?): RemotePosterAck? {
+            if (obj == null) return null
+            val id = obj.optString("requestId").trim()
+            if (id.isBlank()) return null
+            return RemotePosterAck(
+                requestId = id,
+                success = obj.optBoolean("success", false),
+                modeLabel = obj.optString("modeLabel", "海报").trim(),
+                sourceLabel = obj.optString("sourceLabel", "").trim(),
+                message = obj.optString("message", "").trim(),
+                title = obj.optString("title", "").trim(),
+                watchDialImageBase64 = obj.optString("watchDialImageBase64", "").trim(),
+            )
+        }
+    }
+}
+
 internal data class HandoffPayload(
     val netEaseId: Long = 0L,
     val title: String,
@@ -165,7 +204,9 @@ internal data class HandoffPayload(
     val coverUrl: String = "",
     val positionMs: Long = 0L,
     val batchOfflineTracks: List<HandoffPayload> = emptyList(),
+    val queueTracks: List<HandoffPayload> = emptyList(),
     val remotePoster: RemotePosterRequest? = null,
+    val remotePosterAck: RemotePosterAck? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("netEaseId", netEaseId)
@@ -191,21 +232,38 @@ internal data class HandoffPayload(
                 }
                 put("batchOfflineTracks", arr)
             }
+            if (queueTracks.isNotEmpty()) {
+                val qArr = org.json.JSONArray()
+                queueTracks.take(20).forEach { t ->
+                    qArr.put(
+                        JSONObject()
+                            .put("netEaseId", t.netEaseId)
+                            .put("title", t.title)
+                            .put("artist", t.artist)
+                            .put("album", t.album)
+                            .put("durationMs", t.durationMs)
+                            .put("coverUrl", t.coverUrl),
+                    )
+                }
+                put("queueTracks", qArr)
+            }
             if (remotePoster != null) {
                 put("remotePoster", remotePoster.toJson())
+            }
+            if (remotePosterAck != null) {
+                put("remotePosterAck", remotePosterAck.toJson())
             }
         }
 
     companion object {
         fun fromJson(obj: JSONObject): HandoffPayload? {
-            val arr = obj.optJSONArray("batchOfflineTracks")
-            val batch = buildList {
+            fun parseTrackList(arr: org.json.JSONArray?, cap: Int, requireId: Boolean): List<HandoffPayload> = buildList {
                 if (arr != null) {
-                    for (i in 0 until arr.length().coerceAtMost(50)) {
+                    for (i in 0 until arr.length().coerceAtMost(cap)) {
                         val item = arr.optJSONObject(i) ?: continue
                         val t = item.optString("title").trim()
-                        val id = item.optLong("netEaseId", 0L)
-                        if (t.isNotBlank() && id > 0L) {
+                        val id = item.optLong("netEaseId", 0L).coerceAtLeast(0L)
+                        if (t.isNotBlank() && (!requireId || id > 0L)) {
                             add(
                                 HandoffPayload(
                                     netEaseId = id,
@@ -220,19 +278,24 @@ internal data class HandoffPayload(
                     }
                 }
             }
+            val batch = parseTrackList(obj.optJSONArray("batchOfflineTracks"), 50, requireId = true)
+            val queue = parseTrackList(obj.optJSONArray("queueTracks"), 20, requireId = false)
             val remotePoster = RemotePosterRequest.fromJson(obj.optJSONObject("remotePoster"))
+            val remotePosterAck = RemotePosterAck.fromJson(obj.optJSONObject("remotePosterAck"))
             val title = obj.optString("title").trim()
-            if (title.isBlank() && batch.isEmpty() && remotePoster == null) return null
+            if (title.isBlank() && batch.isEmpty() && remotePoster == null && remotePosterAck == null) return null
             return HandoffPayload(
                 netEaseId = obj.optLong("netEaseId", 0L).coerceAtLeast(0L),
-                title = title.ifBlank { remotePoster?.title ?: "批量离线推送" },
+                title = title.ifBlank { remotePoster?.title ?: remotePosterAck?.title ?: "批量离线推送" },
                 artist = obj.optString("artist").trim().ifBlank { remotePoster?.artist.orEmpty() },
                 album = obj.optString("album").trim().ifBlank { remotePoster?.album.orEmpty() },
                 durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
                 coverUrl = obj.optString("coverUrl").trim().ifBlank { remotePoster?.coverUrl.orEmpty() },
                 positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
                 batchOfflineTracks = batch,
+                queueTracks = queue,
                 remotePoster = remotePoster,
+                remotePosterAck = remotePosterAck,
             )
         }
     }
@@ -405,7 +468,17 @@ internal object PlaybackHandoffManager {
         RemotePosterDispatchResult(lanSent = lanSent, wearIntentSent = wearIntentSent)
     }
 
-    private fun readBoundedLine(input: java.io.InputStream, maxBytes: Int = 128 * 1024): String? {
+    suspend fun sendRemotePosterAckToWatch(ack: RemotePosterAck): Boolean = withContext(Dispatchers.IO) {
+        val watchPeer = _peers.value.firstOrNull { !it.isPhone } ?: return@withContext false
+        val payload = HandoffPayload(
+            title = ack.title.ifBlank { "海报制作回执" },
+            artist = "云腕音乐",
+            remotePosterAck = ack,
+        )
+        sendHandoff(watchPeer, payload)
+    }
+
+    private fun readBoundedLine(input: java.io.InputStream, maxBytes: Int = 512 * 1024): String? {
         val buf = java.io.ByteArrayOutputStream(256)
         while (buf.size() < maxBytes) {
             val b = input.read()

@@ -232,6 +232,7 @@ internal object LyricSharePosterRenderer {
         posterQuote: PosterQuote? = null,
         qrFooterFeedbackHint: Boolean = true,
         fontStyle: PosterFontStyle = PosterFontStyle.MODERN_SANS,
+        customStampText: String = "",
     ): Bitmap {
         // Default 2160px (2x 1080p Ultra-HD) static poster with true-bold vector FILL typography (zero fake-bold stroke smear)
         val width = targetWidth.coerceIn(720, 2160)
@@ -387,6 +388,7 @@ internal object LyricSharePosterRenderer {
             qrFooterFeedbackHint = qrFooterFeedbackHint,
             cardShadow = cardShadow,
             songShareUrl = songShareUrl,
+            customStampText = customStampText,
             lyricsTopY = lyricsStartYForArt,
             lyricsBottomY = lyricsEndYForArt,
         )
@@ -517,6 +519,7 @@ internal object LyricSharePosterRenderer {
         cardShadow: Boolean,
         songShareUrl: String?,
         qrFooterFeedbackHint: Boolean = true,
+        customStampText: String = "",
         lyricsTopY: Float = height * 0.24f,
         lyricsBottomY: Float = height * 0.68f,
     ) {
@@ -668,6 +671,7 @@ internal object LyricSharePosterRenderer {
                 zodiac = resolvedZodiac,
                 harmonyBold = harmonyBold,
                 harmonyBase = harmonyBase,
+                customStampText = customStampText,
             )
         }
 
@@ -804,7 +808,7 @@ internal object LyricSharePosterRenderer {
                 brandBaselineY = brandBaselineY,
                 brandMetrics = brandPaint.fontMetrics,
                 scale = scale,
-                sealChars = activeFestival.sealChars,
+                sealChars = customStampText.trim().take(4).ifBlank { activeFestival.sealChars },
                 sealBgColor = FestivalPosterRenderer.parseColorSafe(activeFestival.sealBgHex, AndroidColor.argb(232, 182, 54, 46)),
                 sealTextColor = FestivalPosterRenderer.parseColorSafe(activeFestival.sealTextHex, AndroidColor.rgb(250, 246, 238)),
                 harmonyBold = harmonyBold,
@@ -841,10 +845,31 @@ internal object LyricSharePosterRenderer {
                 typeface = harmonyBold
                 textAlign = Paint.Align.CENTER
             }
-            val sm = sealTextPaint.fontMetrics
-            val glyphHalfCenter = -(sm.ascent + sm.descent) / 2f
-            canvas.drawText("云", sealRect.centerX(), sealRect.top + sealH * 0.29f + glyphHalfCenter, sealTextPaint)
-            canvas.drawText("腕", sealRect.centerX(), sealRect.top + sealH * 0.72f + glyphHalfCenter, sealTextPaint)
+            val stampChars = customStampText.trim().take(4).ifBlank { "云腕" }
+            if (stampChars.length <= 2) {
+                val sm = sealTextPaint.fontMetrics
+                val glyphHalfCenter = -(sm.ascent + sm.descent) / 2f
+                val first = stampChars.take(1)
+                val second = stampChars.drop(1).take(1)
+                if (second.isBlank()) {
+                    canvas.drawText(first, sealRect.centerX(), sealRect.centerY() + glyphHalfCenter, sealTextPaint)
+                } else {
+                    canvas.drawText(first, sealRect.centerX(), sealRect.top + sealH * 0.29f + glyphHalfCenter, sealTextPaint)
+                    canvas.drawText(second, sealRect.centerX(), sealRect.top + sealH * 0.72f + glyphHalfCenter, sealTextPaint)
+                }
+            } else {
+                FestivalPosterRenderer.drawOpticallyCenteredSeal(
+                    canvas = canvas,
+                    sealLeft = sealLeft,
+                    brandBaselineY = brandBaselineY,
+                    brandMetrics = brandMetrics,
+                    scale = scale,
+                    sealChars = stampChars,
+                    sealBgColor = AndroidColor.argb(232, 182, 54, 46),
+                    sealTextColor = AndroidColor.rgb(250, 246, 238),
+                    harmonyBold = harmonyBold,
+                )
+            }
         }
 
         if (includeQrCode) {
@@ -1196,7 +1221,9 @@ internal fun LyricSharePosterPage(
     simplifyTraditional: Boolean = false,
     lyricOffsetMs: Long = 0L,
     initialStyle: PosterBackgroundStyle? = null,
+    coverUrl: String = "",
     remotePosterRequest: com.cloudwrist.music.remote.RemotePosterRequest? = null,
+    remoteSourceLabel: String = "",
     onRemotePosterConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -1309,7 +1336,9 @@ internal fun LyricSharePosterPage(
     var showHotCommentPicker by remember { mutableStateOf(false) }
     var customCommentText by remember { mutableStateOf(posterPrefs.getString("custom_comment_text", "").orEmpty()) }
     var customCommentAuthor by remember { mutableStateOf(posterPrefs.getString("custom_comment_author", "").orEmpty()) }
+    var customStampText by remember { mutableStateOf(posterPrefs.getString("custom_stamp_text", "").orEmpty()) }
     var pendingRemoteAutoSave by remember { mutableStateOf(false) }
+    var pendingAckRequestId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(remotePosterRequest?.requestId, allLines.size) {
         val req = remotePosterRequest ?: return@LaunchedEffect
@@ -1330,6 +1359,10 @@ internal fun LyricSharePosterPage(
         includeRomanization = req.includeRomanization
         includeQr = req.includeQr
         cardShadow = req.cardShadow
+        if (req.customStampText.isNotBlank()) {
+            customStampText = req.customStampText
+        }
+        pendingAckRequestId = req.requestId
         if (allLines.isNotEmpty() && req.selectedLineTexts.isNotEmpty()) {
             val matched = linkedSetOf<Int>()
             val used = mutableSetOf<Int>()
@@ -1371,9 +1404,10 @@ internal fun LyricSharePosterPage(
         activeFestivalTheme,
         activeZodiacYear,
         includeTranslation, includeRomanization, aspectRatio, includeQr, qrFooterFeedbackHint,
-        cardShadow, commentMode, customCommentText, customCommentAuthor,
+        cardShadow, commentMode, customCommentText, customCommentAuthor, customStampText,
     ) {
         posterPrefs.edit()
+            .putString("custom_stamp_text", customStampText)
             .putString("export_mode", exportMode.name)
             .putString("bg_style", bgStyle.name)
             .putString("font_style", fontStyle.name)
@@ -1453,7 +1487,7 @@ internal fun LyricSharePosterPage(
             title, artist, artwork, selectedLines, bgStyle,
             selectedFestivalId, activeFestivalTheme, activeZodiacYear,
             includeTranslation, includeRomanization, aspectRatio, includeQr,
-            qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote, fontStyle,
+            qrFooterFeedbackHint, cardShadow, songShareUrl, activeQuote, fontStyle, customStampText,
         ),
     ) {
         value = withContext(Dispatchers.Default) {
@@ -1478,6 +1512,7 @@ internal fun LyricSharePosterPage(
                 posterQuote = activeQuote,
                 qrFooterFeedbackHint = qrFooterFeedbackHint,
                 fontStyle = fontStyle,
+                customStampText = customStampText,
             )
         }
     }
@@ -1514,6 +1549,7 @@ internal fun LyricSharePosterPage(
                                         targetWidth = w,
                                         posterQuote = activeQuote,
                                         qrFooterFeedbackHint = qrFooterFeedbackHint,
+                                        customStampText = customStampText,
                                     )
                                 }.getOrNull()
                                 renderAt(2160) ?: renderAt(1440)
@@ -1530,9 +1566,50 @@ internal fun LyricSharePosterPage(
                                             if (ok) "已保存超清歌词海报到相册" else "保存失败，请检查存储权限",
                                             Toast.LENGTH_SHORT,
                                         ).show()
+                                        val ackId = pendingAckRequestId
+                                        if (ackId != null) {
+                                            pendingAckRequestId = null
+                                            val dialB64 = if (ok && aspectRatio == PosterAspectRatio.WATCH_DIAL) {
+                                                withContext(Dispatchers.Default) {
+                                                    runCatching {
+                                                        val scaled = Bitmap.createScaledBitmap(hdBmp, 720, 720, true)
+                                                        val baos = java.io.ByteArrayOutputStream()
+                                                        scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+                                                        if (scaled !== hdBmp) scaled.recycle()
+                                                        android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                                                    }.getOrDefault("")
+                                                }
+                                            } else ""
+                                            com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterAckToWatch(
+                                                com.cloudwrist.music.remote.RemotePosterAck(
+                                                    requestId = ackId,
+                                                    success = ok,
+                                                    modeLabel = exportMode.label,
+                                                    sourceLabel = remoteSourceLabel,
+                                                    message = if (ok) "手机已完成静态海报制作并保存到相册" else "手机保存静态海报失败",
+                                                    title = title,
+                                                    watchDialImageBase64 = dialB64,
+                                                ),
+                                            )
+                                        }
                                     }
                                 } finally {
                                     if (hdBmp !== previewBitmap) hdBmp.recycle()
+                                }
+                            } else {
+                                val ackId = pendingAckRequestId
+                                if (ackId != null) {
+                                    pendingAckRequestId = null
+                                    com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterAckToWatch(
+                                        com.cloudwrist.music.remote.RemotePosterAck(
+                                            requestId = ackId,
+                                            success = false,
+                                            modeLabel = exportMode.label,
+                                            sourceLabel = remoteSourceLabel,
+                                            message = "手机渲染静态海报失败",
+                                            title = title,
+                                        ),
+                                    )
                                 }
                             }
                         }
@@ -1546,9 +1623,8 @@ internal fun LyricSharePosterPage(
                                 allLines = allLines,
                                 selectedIndices = selectedIndices,
                                 style = bgStyle,
-
+                                fontStyle = fontStyle,
                                 festivalTheme = activeFestivalTheme,
-
                                 zodiacYear = activeZodiacYear,
                                 includeTranslation = includeTranslation,
                                 includeRomanization = includeRomanization,
@@ -1556,6 +1632,7 @@ internal fun LyricSharePosterPage(
                                 includeQrCode = includeQr,
                                 qrFooterFeedbackHint = qrFooterFeedbackHint,
                                 posterQuote = activeQuote,
+                                customStampText = customStampText,
                                 cardShadow = cardShadow,
                                 songShareUrl = songShareUrl,
                                 localTrackUri = localTrackUri,
@@ -1570,8 +1647,22 @@ internal fun LyricSharePosterPage(
                                     progressFraction = frac
                                 },
                             )
+                            val ackId = pendingAckRequestId
+                            if (ackId != null) pendingAckRequestId = null
                             if (result == null) {
                                 Toast.makeText(context, "生成动态海报失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                if (ackId != null) {
+                                    com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterAckToWatch(
+                                        com.cloudwrist.music.remote.RemotePosterAck(
+                                            requestId = ackId,
+                                            success = false,
+                                            modeLabel = exportMode.label,
+                                            sourceLabel = remoteSourceLabel,
+                                            message = "手机生成${exportMode.label}失败",
+                                            title = title,
+                                        ),
+                                    )
+                                }
                             } else if (wantMotionPhoto && result.motionPhotoFile != null) {
                                 if (shareInsteadOfSave) {
                                     val ok = LyricMotionPosterEncoder.shareFile(
@@ -1586,6 +1677,18 @@ internal fun LyricSharePosterPage(
                                         if (ok) "已保存实况图到相机相册$audioTip，发微信请选原图并开启实况" else "保存失败，请检查存储权限",
                                         Toast.LENGTH_LONG,
                                     ).show()
+                                    if (ackId != null) {
+                                        com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterAckToWatch(
+                                            com.cloudwrist.music.remote.RemotePosterAck(
+                                                requestId = ackId,
+                                                success = ok,
+                                                modeLabel = exportMode.label,
+                                                sourceLabel = remoteSourceLabel,
+                                                message = if (ok) "手机已完成动态实况制作$audioTip" else "手机保存动态实况失败",
+                                                title = title,
+                                            ),
+                                        )
+                                    }
                                 }
                             } else {
                                 if (shareInsteadOfSave) {
@@ -1601,6 +1704,18 @@ internal fun LyricSharePosterPage(
                                         if (ok) "已保存动态歌词视频到相册$audioTip" else "保存失败，请检查存储权限",
                                         Toast.LENGTH_SHORT,
                                     ).show()
+                                    if (ackId != null) {
+                                        com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterAckToWatch(
+                                            com.cloudwrist.music.remote.RemotePosterAck(
+                                                requestId = ackId,
+                                                success = ok,
+                                                modeLabel = exportMode.label,
+                                                sourceLabel = remoteSourceLabel,
+                                                message = if (ok) "手机已完成动态视频制作$audioTip" else "手机保存动态视频失败",
+                                                title = title,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1775,6 +1890,85 @@ internal fun LyricSharePosterPage(
                         Text(shareText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                val phonePeers by com.cloudwrist.music.remote.PlaybackHandoffManager.peers.collectAsState()
+                val watchPeer = phonePeers.firstOrNull { !it.isPhone }
+                if (aspectRatio == PosterAspectRatio.WATCH_DIAL && exportMode == PosterExportMode.STATIC_IMAGE && watchPeer != null) {
+                    var sendingDialToWatch by remember { mutableStateOf(false) }
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            if (sendingDialToWatch || saving) return@FilledTonalButton
+                            sendingDialToWatch = true
+                            scope.launch {
+                                try {
+                                    val dialB64 = withContext(Dispatchers.Default) {
+                                        val bmp = LyricSharePosterRenderer.render(
+                                            context = context,
+                                            title = title,
+                                            artist = artist,
+                                            artwork = artwork,
+                                            lines = selectedLines,
+                                            style = bgStyle,
+                                            fontStyle = fontStyle,
+                                            festivalTheme = activeFestivalTheme,
+                                            zodiacYear = activeZodiacYear,
+                                            includeTranslation = includeTranslation,
+                                            includeRomanization = includeRomanization,
+                                            aspectRatio = PosterAspectRatio.WATCH_DIAL,
+                                            includeQrCode = includeQr,
+                                            cardShadow = cardShadow,
+                                            songShareUrl = songShareUrl,
+                                            targetWidth = 720,
+                                            posterQuote = activeQuote,
+                                            qrFooterFeedbackHint = qrFooterFeedbackHint,
+                                            customStampText = customStampText,
+                                        )
+                                        try {
+                                            val baos = java.io.ByteArrayOutputStream()
+                                            bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+                                            android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                                        } finally {
+                                            bmp.recycle()
+                                        }
+                                    }
+                                    val sent = com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterAckToWatch(
+                                        com.cloudwrist.music.remote.RemotePosterAck(
+                                            requestId = java.util.UUID.randomUUID().toString(),
+                                            success = true,
+                                            modeLabel = "1:1 表盘海报",
+                                            sourceLabel = "手机直传",
+                                            message = "已收到手机回传的 1:1 表盘海报",
+                                            title = title,
+                                            watchDialImageBase64 = dialB64,
+                                        ),
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        if (sent) "已回传 1:1 表盘海报到 ${watchPeer.deviceName} 相册" else "回传失败，请确认手表与手机在同一 Wi-Fi",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } finally {
+                                    sendingDialToWatch = false
+                                }
+                            }
+                        },
+                        enabled = !sendingDialToWatch && !saving,
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        shape = RoundedCornerShape(21.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Watch, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (sendingDialToWatch) "正在回传到手表相册…" else "一键回传 1:1 表盘海报到手表相册",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
         } else {
             if (exportMode == PosterExportMode.STATIC_IMAGE) {
@@ -1817,6 +2011,7 @@ internal fun LyricSharePosterPage(
                                     title = title,
                                     artist = artist,
                                     cloudSongId = cloudSongId ?: 0L,
+                                    coverUrl = coverUrl,
                                     positionMs = effectivePosMs,
                                     selectedLineTexts = picked.map { it.text }.take(MAX_POSTER_LYRIC_LINES),
                                     selectedLineTimesMs = picked.map { it.timeMs }.take(MAX_POSTER_LYRIC_LINES),
@@ -1830,6 +2025,7 @@ internal fun LyricSharePosterPage(
                                     includeQr = includeQr,
                                     cardShadow = cardShadow,
                                     autoSave = true,
+                                    customStampText = customStampText,
                                 )
                                 val res = com.cloudwrist.music.remote.PlaybackHandoffManager.sendRemotePosterToPhone(context, req)
                                 val modeName = exportMode.label
@@ -2064,6 +2260,62 @@ internal fun LyricSharePosterPage(
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (isPhoneDevice && (bgStyle == PosterBackgroundStyle.FESTIVAL || bgStyle == PosterBackgroundStyle.EASTERN_INK)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "印章落款",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = customStampText,
+                            onValueChange = { raw -> customStampText = raw.replace("\n", "").take(6) },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                                    if (customStampText.isEmpty()) {
+                                        Text(
+                                            "留空默认节气/节日印章（可填 2–6 字）",
+                                            fontSize = 11.sp,
+                                            color = Color.White.copy(alpha = 0.38f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                        )
+                        if (customStampText.isNotEmpty()) {
+                            Text(
+                                "恢复默认",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { customStampText = "" }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                     }

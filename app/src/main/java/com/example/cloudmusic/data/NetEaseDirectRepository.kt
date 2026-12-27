@@ -147,7 +147,9 @@ class NetEaseDirectRepository(context: Context) {
 
     private val _likedSongIds = MutableStateFlow(loadSavedLikedSongIds())
     val likedSongIds: StateFlow<Set<Long>> = _likedSongIds.asStateFlow()
-    private val recentLikeOverrides = ConcurrentHashMap<Long, Pair<Boolean, Long>>()
+    private val recentLikeOverrides = ConcurrentHashMap<Long, Pair<Boolean, Long>>().apply {
+        putAll(loadSavedLikeOverrides())
+    }
 
     private fun loadSavedLikedSongIds(): Set<Long> {
         val raw = prefs.getString("liked_song_ids_csv", null).orEmpty()
@@ -161,6 +163,39 @@ class NetEaseDirectRepository(context: Context) {
     private fun saveLikedSongIdsCache(ids: Set<Long>) {
         val csv = ids.asSequence().filter { it > 0L }.joinToString(",")
         prefs.edit().putString("liked_song_ids_csv", csv).apply()
+    }
+
+    private fun loadSavedLikeOverrides(): Map<Long, Pair<Boolean, Long>> {
+        val raw = prefs.getString("liked_overrides_json", null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        val now = System.currentTimeMillis()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = LinkedHashMap<Long, Pair<Boolean, Long>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val sid = k.toLongOrNull() ?: continue
+                val item = obj.optJSONObject(k) ?: continue
+                val wantLike = item.optBoolean("like", true)
+                val expireAt = item.optLong("exp", 0L)
+                if (sid > 0L && expireAt > now) {
+                    out[sid] = wantLike to expireAt
+                }
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveLikeOverridesCache() {
+        val now = System.currentTimeMillis()
+        val obj = JSONObject()
+        recentLikeOverrides.forEach { (sid, pair) ->
+            if (sid > 0L && pair.second > now) {
+                obj.put(sid.toString(), JSONObject().put("like", pair.first).put("exp", pair.second))
+            }
+        }
+        prefs.edit().putString("liked_overrides_json", obj.toString()).apply()
     }
     private val heartbeatHistoryLock = Any()
     private val recentHeartbeatSeedIds = LinkedHashSet<Long>()
@@ -645,6 +680,7 @@ class NetEaseDirectRepository(context: Context) {
             prefs.edit()
                 .remove("liked_playlist_id")
                 .remove("liked_song_ids_csv")
+                .remove("liked_overrides_json")
                 .apply()
         }
         prefs.edit()
@@ -797,25 +833,36 @@ class NetEaseDirectRepository(context: Context) {
                 if (id > 0L) ids.add(id)
             }
         }
-        // Fallback: read full trackIds directly from the user's "我喜欢的音乐" playlist
-        if (ids.isEmpty()) {
+        // Always also check the real "我喜欢的音乐" playlist when ids is empty OR when pending like
+        // overrides exist (because /api/song/like/get is heavily CDN-cached on NetEase servers).
+        if (ids.isEmpty() || recentLikeOverrides.isNotEmpty()) {
             val likedPid = fetchLikedPlaylistId()
             if (likedPid != null) {
-                val detail = postWeapi(
-                    path = "/weapi/v6/playlist/detail",
+                val detail = postEapi(
+                    apiPath = "/api/v6/playlist/detail",
                     payload = JSONObject().put("id", likedPid).put("n", 1000).put("s", 0),
+                    useAuthCookie = true,
+                    mobileProfile = true,
                 )?.takeIf { it.json.optInt("code", -1) == 200 }
-                    ?: postEapi(
-                        apiPath = "/api/v6/playlist/detail",
+                    ?: postWeapi(
+                        path = "/weapi/v6/playlist/detail",
                         payload = JSONObject().put("id", likedPid).put("n", 1000).put("s", 0),
-                        useAuthCookie = true,
-                        mobileProfile = true,
                     )?.takeIf { it.json.optInt("code", -1) == 200 }
                 val trackIds = detail?.json?.optJSONObject("playlist")?.optJSONArray("trackIds")
-                if (trackIds != null) {
+                if (trackIds != null && trackIds.length() > 0) {
+                    val playlistIds = LinkedHashSet<Long>(trackIds.length())
                     for (i in 0 until trackIds.length()) {
                         val tid = trackIds.optJSONObject(i)?.optLong("id") ?: 0L
-                        if (tid > 0L) ids.add(tid)
+                        if (tid > 0L) playlistIds.add(tid)
+                    }
+                    if (ids.isEmpty()) {
+                        ids.addAll(playlistIds)
+                    } else {
+                        // Prefer playlist trackIds when it has fresher additions not yet in CDN-cached likelist
+                        val existing = ids.toHashSet()
+                        for (tid in playlistIds) {
+                            if (existing.add(tid)) ids.add(tid)
+                        }
                     }
                 }
             }
@@ -824,12 +871,28 @@ class NetEaseDirectRepository(context: Context) {
         val serverSet = ids.toSet()
         if (serverSet.isNotEmpty()) {
             // Only retire pending overrides once expired OR the server list agrees with the mutation.
+            val beforeSize = recentLikeOverrides.size
             recentLikeOverrides.entries.removeIf { (sid, override) ->
                 val (wantLike, expireAt) = override
                 now >= expireAt || (wantLike && sid in serverSet) || (!wantLike && sid !in serverSet)
             }
+            if (recentLikeOverrides.size != beforeSize) saveLikeOverridesCache()
+            // Silently re-sync any still-unconfirmed overrides against the user's liked playlist
+            if (recentLikeOverrides.isNotEmpty()) {
+                val pid = fetchLikedPlaylistId()
+                if (pid != null && pid > 0L) {
+                    recentLikeOverrides.entries.take(5).forEach { (sid, pair) ->
+                        val (wantLike, expireAt) = pair
+                        if (now < expireAt) {
+                            runCatching { manipulatePlaylistTrack(pid, sid, add = wantLike) }
+                        }
+                    }
+                }
+            }
         } else {
+            val beforeSize = recentLikeOverrides.size
             recentLikeOverrides.entries.removeIf { now >= it.value.second }
+            if (recentLikeOverrides.size != beforeSize) saveLikeOverridesCache()
         }
         if (serverSet.isNotEmpty() || (resp != null && _likedSongIds.value.isEmpty())) {
             val merged = mergeLikedSongIds(serverSet, recentLikeOverrides, now)
@@ -860,7 +923,9 @@ class NetEaseDirectRepository(context: Context) {
         fun isAccepted(resp: WeapiResponse?): Boolean {
             val json = resp?.json ?: return false
             val code = json.optInt("code", -1)
+            val status = json.optInt("status", 200)
             val bodyCode = json.optJSONObject("body")?.optInt("code", 200) ?: 200
+            if (status == 512 || code == 512 || bodyCode == 512) return false
             val topOk = code == 200 || (add && code == 502)
             val bodyOk = bodyCode == 200 || (add && bodyCode == 502)
             return topOk && bodyOk
@@ -880,22 +945,19 @@ class NetEaseDirectRepository(context: Context) {
      */
     suspend fun toggleLikeSong(songId: Long, like: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (songId <= 0L || musicU().isNullOrBlank()) return@withContext false
-        val likePayload = JSONObject()
+        // Use native Boolean `like` + Long `trackId` across both /api/radio/like (official NeteaseCloudMusicApi
+        // contract) and /api/song/like, AND always synchronize directly against the user's real "我喜欢的音乐" playlist.
+        val radioLikePayload = JSONObject()
             .put("alg", "itembased")
-            .put("trackId", songId.toString())
-            .put("like", like.toString())
+            .put("trackId", songId)
+            .put("like", like)
             .put("time", "3")
-        val songLikeOk = postEapi("/api/song/like", likePayload, useAuthCookie = true, mobileProfile = true)
-            ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-            postEapi("/api/song/like", likePayload, useAuthCookie = true, mobileProfile = false)
-                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-            postWatchEapi("/api/song/like", likePayload, useAuthCookie = true)
-                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
-            postWeapi("/weapi/song/like", likePayload, useAuthCookie = true)
-                ?.takeIf { it.json.optInt("code", -1) == 200 } != null
-        // Always sync against the user's real "我喜欢的音乐" playlist so a silent 200 from
-        // /api/song/like can never lose a liked track on the next server refresh.
-        // manipulatePlaylistTrack treats code 502 (already in playlist) as success when adding.
+        val songLikePayload = JSONObject()
+            .put("trackId", songId)
+            .put("like", like)
+            .put("time", 3)
+            .put("alg", "itembased")
+
         var likedPlaylistId = fetchLikedPlaylistId()
         var playlistOk = if (likedPlaylistId != null && likedPlaylistId > 0L) {
             manipulatePlaylistTrack(likedPlaylistId, songId, add = like)
@@ -909,9 +971,20 @@ class NetEaseDirectRepository(context: Context) {
                 playlistOk = manipulatePlaylistTrack(refreshedId, songId, add = like)
             }
         }
-        val persisted = songLikeOk || playlistOk
+
+        val radioOrSongLikeOk = postWeapi("/weapi/radio/like", radioLikePayload, useAuthCookie = true)
+            ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+            postEapi("/api/radio/like", radioLikePayload, useAuthCookie = true, mobileProfile = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+            postEapi("/api/song/like", songLikePayload, useAuthCookie = true, mobileProfile = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null ||
+            postWatchEapi("/api/song/like", songLikePayload, useAuthCookie = true)
+                ?.takeIf { it.json.optInt("code", -1) == 200 } != null
+
+        val persisted = playlistOk || radioOrSongLikeOk
         if (persisted) {
             recentLikeOverrides[songId] = like to (System.currentTimeMillis() + LIKE_OVERRIDE_GRACE_MS)
+            saveLikeOverridesCache()
             val updated = if (like) _likedSongIds.value + songId else _likedSongIds.value - songId
             _likedSongIds.value = updated
             saveLikedSongIdsCache(updated)
@@ -1786,7 +1859,7 @@ class NetEaseDirectRepository(context: Context) {
     }
 
     companion object {
-        internal const val LIKE_OVERRIDE_GRACE_MS = 5 * 60_000L
+        internal const val LIKE_OVERRIDE_GRACE_MS = 24 * 60 * 60_000L
         @Volatile
         private var sharedQuality: MutableStateFlow<NetEaseQuality>? = null
 

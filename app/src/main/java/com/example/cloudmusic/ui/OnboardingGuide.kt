@@ -217,6 +217,7 @@ private data class VersionChangelogEntry(
 )
 
 private val ChangelogFromBeta9 = listOf(
+    VersionChangelogEntry("1.3.0.0beta8", "1.3.0.0 Beta 8 预发行版：全面重做「查看本版更新指南」（聚焦 1.2.0.0 → 1.3.0.0 Beta 进化亮点与双端实景导览）；根治网易云红心收藏丢失问题（修正 Boolean/Long 协议参数、歌单直写优先 + 24 小时持久化防回滚缓存与自动补同步）；修复动态实况/视频海报漏传三档字体问题；清理歌词页残留复读提示；新增手表远控制作双向回执通知与封面直传、手机 1:1 表盘海报一键回传手表相册、海报角落自定义印章/票根落款，以及双端接力播放同步 20 首待播队列。"),
     VersionChangelogEntry("1.3.0.0beta7", "1.3.0.0 Beta 7 预发行版：修复手表与手机接力播放时歌曲缺少专辑封面的问题（发送端补全本地/外链/云音乐封面直传并统一 HTTPS，接收端缺失封面时自动按网易云/外链音源补齐并支持本地无曲自动云端接力）；手表端歌词海报同步开放手机端的「动态实况」与「动态视频」选项，选择后直接远控手机端云腕音乐免二次确认自动制作并保存至相册。"),
     VersionChangelogEntry("1.3.0.0beta6", "1.3.0.0 Beta 6 预发行版：修复 Wear OS 手表端歌词海报字体选择按钮溢出裁切问题（升级等宽三列精简标签「无衬线 / 书卷体 / 电影体」并补全 2K 导出字体同步）；全新上线「远控手机制作」功能——在手表端选好歌词、风格、节日与字体后一键唤起手机云腕音乐自动制作高清海报，手机端智能三层匹配音源（本地曲库优先 → 网易云音乐搜歌与版权校验 → 网易云无版权自动切换 QQ 音乐音源）。"),
     VersionChangelogEntry("1.3.0.0beta5", "1.3.0.0 Beta 5 预发行版：彻底修复「检查新版本」因 GitHub API 匿名限流导致的 HTTP 403 检查失败问题——全新升级多源免限流检查通道（优先 GitHub Pages / jsDelivr CDN / GitHub Raw 静态清单，兜底 Releases Atom 源），并支持 Beta 预发行版用户直接检测最新 Beta 更新。"),
@@ -243,46 +244,46 @@ private val ChangelogFromBeta9 = listOf(
 
 private val VersionUpdateHighlights = listOf(
     FeatureHighlight(
-        icon = Icons.Rounded.Lyrics,
-        tint = Color(0xFF7EA8FF),
-        title = "逐字歌词与动态海报",
-        subtitle = "五款流畅滚动动效、0.05 秒精细偏移、双语翻译音译，支持生成动态歌词海报。",
-        watchSubtitle = "五款动效 · 偏移微调与海报",
-    ),
-    FeatureHighlight(
-        icon = Icons.Rounded.GraphicEq,
-        tint = Color(0xFF4DE0B2),
-        title = "全景声与随心调音",
-        subtitle = "支持杜比全景声与双耳空间声场、十段均衡器、人声伴唱与音质无缝切换。",
-        watchSubtitle = "全景声 · 十段均衡器与伴唱",
-    ),
-    FeatureHighlight(
-        icon = Icons.Rounded.Headphones,
-        tint = Color(0xFFC77DFF),
-        title = "耳机直控与表冠手感",
-        subtitle = "内置三星、vivo、华为、索尼耳机快捷控制，手表端适配原生表冠丝滑调音。",
-        watchSubtitle = "耳机降噪直控 · 原生表冠调音",
-    ),
-    FeatureHighlight(
         icon = Icons.Rounded.AutoAwesome,
-        tint = Color(0xFF64D2FF),
-        title = "流光界面与液态玻璃",
-        subtitle = "空载取色自壁纸与表盘，播放随封面流转极光，搭配手机端液态玻璃底栏。",
-        watchSubtitle = "壁纸与封面动态极光背景",
+        tint = Color(0xFFFFB74D),
+        title = "17 款节日限定海报 & 12 生肖",
+        subtitle = "新中式宣纸书签与 35mm 胶片票根双美学，支持三档字体、自定义印章落款与节日限定反馈页二维码。",
+        watchSubtitle = "17 款节日模板 · 三档字体与生肖纹章",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.PhoneAndroid,
+        tint = Color(0xFF7EA8FF),
+        title = "手表远控手机免确认制作",
+        subtitle = "手表同步开放静态图 / 动态实况 / 动态视频，一键唤起手机三层音源（本地→网易云→QQ 音乐）直出并回执，1:1 表盘图自动回传手表。",
+        watchSubtitle = "远控手机免确认制作动图/视频",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.Celebration,
+        tint = Color(0xFFFF6B8B),
+        title = "节日启动祝福卡 & 战报皮肤",
+        subtitle = "节日窗口冷启动展示暖心祝福与专属限定封面缩略图，一键直达限定海报；听歌统计 2K 战报图同步支持节日皮肤。",
+        watchSubtitle = "节日冷启动祝福 · 一键做限定海报",
     ),
     FeatureHighlight(
         icon = Icons.Rounded.Sync,
-        tint = Color(0xFFFFB74D),
-        title = "双端互联与离线互传",
-        subtitle = "手机手表自动同步歌单、统计、红心与音效，支持一键接力播放与离线推歌。",
-        watchSubtitle = "双端自动同步与离线曲库互传",
+        tint = Color(0xFF4DE0B2),
+        title = "接力队列封面 & 红心防丢",
+        subtitle = "双端接力播放补全高清封面并同步 20 首待播队列；网易云红心升级歌单直写 + 持久化防回滚，不再丢失喜欢。",
+        watchSubtitle = "接力带封面队列 · 红心持久留存",
     ),
     FeatureHighlight(
-        icon = Icons.Rounded.CloudDone,
-        tint = Color(0xFFFF6B8B),
-        title = "网易云深度联动",
-        subtitle = "私人漫游、心动模式、歌单管理与评论互动全面打通，红心与记录稳固留存。",
-        watchSubtitle = "私人漫游 · 红心与记录稳固同步",
+        icon = Icons.Rounded.LibraryMusic,
+        tint = Color(0xFFC77DFF),
+        title = "拼音索引 & 全网搜歌提速",
+        subtitle = "本地曲库新增中文拼音 / A–Z 快速索引；全网聚合搜歌去噪提速并新增「下一首播放」快捷入口。",
+        watchSubtitle = "拼音 A–Z 索引 · 搜歌下一首播放",
+    ),
+    FeatureHighlight(
+        icon = Icons.Rounded.SystemUpdate,
+        tint = Color(0xFF64D2FF),
+        title = "免限流更新 & 省电提醒",
+        subtitle = "升级多源免限流版本检查（告别 HTTP 403）并直检 Beta；新增存储总览、硬件音频卸载省电与手表蓝牙耳机提醒。",
+        watchSubtitle = "免限流检查更新 · 蓝牙提醒与省电",
     ),
 )
 
@@ -458,53 +459,47 @@ private val WatchFirstInstallSteps = listOf(
 private val PhoneUpdateSteps = listOf(
     OnboardingStep(
         targetPage = 0,
+        targetId = "library_quick_actions",
+        ensureLocalLibrary = true,
+        title = "拼音索引 · 搜歌与节日战报",
+        description = "本地曲库新增中文拼音 / A–Z 快捷索引；全网搜歌支持「下一首播放」；听歌统计 2K 战报图新增节日限定皮肤。",
+        icon = Icons.Rounded.LibraryMusic,
+        alignBottom = true,
+    ),
+    OnboardingStep(
+        targetPage = 0,
         targetId = "source_toggle",
         goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
-        title = "网易云深度联动",
-        description = "切到网易云，体验私人漫游、心动模式、歌单管理与持久红心同步。",
+        title = "网易云红心持久防丢",
+        description = "切到网易云，体验歌单直写 + 持久化防回滚的红心收藏，不再丢失喜欢状态。",
         actionHint = "点一下上方切换栏试试",
         praiseText = "切换成功，看清后点「下一步」",
         icon = Icons.Rounded.CloudDone,
         alignBottom = true,
     ),
     OnboardingStep(
-        targetPage = 0,
-        targetId = "library_quick_actions",
-        ensureLocalLibrary = true,
-        title = "收藏、搜歌与统计",
-        description = "跨端聚合收藏、全网杜比搜歌与 2K 听歌统计分享图都在这里。",
-        icon = Icons.Rounded.BarChart,
-        alignBottom = true,
-    ),
-    OnboardingStep(
-        targetPage = 1,
-        targetOverlay = PlayerOverlay.AUDIO_EFFECTS,
-        title = "音效工坊与倍速",
-        description = "十段均衡器、杜比双耳空间声场、人声伴唱与倍速调节，上方可直接滑动试试。",
-        icon = Icons.Rounded.GraphicEq,
-        alignBottom = true,
-    ),
-    OnboardingStep(
-        targetPage = 1,
-        targetOverlay = PlayerOverlay.EARBUD_CONTROLLER,
-        title = "多品牌耳机控制器",
-        description = "内置三星、vivo、华为、索尼耳机快捷控制，降噪与通透一键切换。",
-        icon = Icons.Rounded.Headphones,
-        alignBottom = true,
-    ),
-    OnboardingStep(
         targetPage = 1,
         targetOverlay = PlayerOverlay.LYRIC_POSTER,
-        title = "歌词海报与实况导出",
-        description = "支持选句配热评、动态实况照片与视频导出，上方即可直接体验。",
+        title = "17 款节日海报 · 字体与自定义印章",
+        description = "体验新中式宣纸与 35mm 胶片票根模板、三档字体、自定义印章落款，以及 1:1 表盘海报一键回传手表相册。",
         icon = Icons.Rounded.PhotoLibrary,
         alignBottom = true,
     ),
     OnboardingStep(
-        targetPage = 2,
-        title = "五款歌词动效与微调",
-        description = "轻点任意句跳转进度，长按屏幕切换滚动动效、翻译与 0.05 秒偏移。",
-        icon = Icons.Rounded.Lyrics,
+        targetPage = 1,
+        targetId = "player_options",
+        title = "双端接力带封面队列",
+        description = "在播放选项中一键接力到手表，现已补全高清封面并同步最多 20 首待播队列。",
+        icon = Icons.Rounded.Sync,
+        alignBottom = false,
+    ),
+    OnboardingStep(
+        targetPage = 0,
+        targetId = "library_settings",
+        ensureLocalLibrary = true,
+        title = "免限流更新 · 存储与省电",
+        description = "进入设置体验多源免限流版本检查（直检 Beta）、音乐存储总览与硬件音频卸载省电。",
+        icon = Icons.Rounded.Settings,
         alignBottom = true,
     ),
 )
@@ -512,48 +507,41 @@ private val PhoneUpdateSteps = listOf(
 private val WatchUpdateSteps = listOf(
     OnboardingStep(
         targetPage = 1,
+        targetOverlay = PlayerOverlay.LYRIC_POSTER,
+        title = "手表海报 & 远控手机制作",
+        description = "全新三列等宽字体，支持静态/动图/视频直接远控手机免确认制作并回执",
+        icon = Icons.Rounded.PhotoLibrary,
+    ),
+    OnboardingStep(
+        targetPage = 1,
         goal = OnboardingInteractiveGoal.WATCH_ROTARY_VOLUME,
-        title = "原生表冠控制",
-        description = "转表冠或滑表盘边缘丝滑调节",
+        title = "腕间表冠与蓝牙提醒",
+        description = "转表冠丝滑调音，未连蓝牙耳机播歌时自动温和提醒",
         actionHint = "滑一下表盘边缘试试",
         praiseText = "表圈响应就绪，点下一步",
         icon = Icons.AutoMirrored.Rounded.VolumeUp,
     ),
     OnboardingStep(
-        targetPage = 1,
-        targetOverlay = PlayerOverlay.AUDIO_EFFECTS,
-        title = "音效与倍速",
-        description = "可直接滑动体验均衡器与倍速",
-        icon = Icons.Rounded.GraphicEq,
-    ),
-    OnboardingStep(
-        targetPage = 1,
-        targetOverlay = PlayerOverlay.EARBUD_CONTROLLER,
-        title = "耳机控制器",
-        description = "腕间直控耳机降噪与通透",
-        icon = Icons.Rounded.Headphones,
-    ),
-    OnboardingStep(
-        targetPage = 1,
-        targetOverlay = PlayerOverlay.LYRIC_POSTER,
-        title = "歌词海报",
-        description = "腕间快速预览与生成歌词海报",
-        icon = Icons.Rounded.PhotoLibrary,
-    ),
-    OnboardingStep(
         targetPage = 0,
         targetId = "source_toggle",
         goal = OnboardingInteractiveGoal.TOGGLE_SOURCE,
-        title = "网易云深度联动",
-        description = "私人漫游、红心与记录稳固同步",
+        title = "网易云红心持久防丢",
+        description = "歌单直写 + 持久化防回滚，手表收藏不再消失",
         actionHint = "点一下上方切到网易云",
         praiseText = "切换成功，点下一步",
         icon = Icons.Rounded.CloudDone,
     ),
     OnboardingStep(
+        targetPage = 1,
+        targetId = "player_options",
+        title = "双端接力带封面队列",
+        description = "接力至手机自动补全封面并同步待播队列",
+        icon = Icons.Rounded.Sync,
+    ),
+    OnboardingStep(
         targetPage = 2,
-        title = "五款逐字歌词动效",
-        description = "轻点跳转 · 长按调偏移与动效",
+        title = "纯净逐字歌词体验",
+        description = "增强中英制作人过滤，长按「回到当前」随时调校",
         icon = Icons.Rounded.Lyrics,
     ),
 )
@@ -958,8 +946,8 @@ private fun OobeWelcomeAct(
     )
 
     val titleText = when {
-        mode == OnboardingMode.VERSION_UPDATE && isPhone -> "从 beta9 到新版，全面焕新"
-        mode == OnboardingMode.VERSION_UPDATE -> "全面焕新"
+        mode == OnboardingMode.VERSION_UPDATE && isPhone -> "从 1.2.0.0 到 1.3.0.0 Beta"
+        mode == OnboardingMode.VERSION_UPDATE -> "1.3.0.0 Beta 焕新"
         isPhone -> "你好，云腕音乐"
         else -> "云腕音乐"
     }
@@ -1212,7 +1200,7 @@ private fun OobeShowcaseAct(
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { revealed = true }
 
-    val heading = if (mode == OnboardingMode.VERSION_UPDATE) "beta9 以来新进化" else "一切，为聆听而生"
+    val heading = if (mode == OnboardingMode.VERSION_UPDATE) "1.2.0.0 → 1.3.0.0 Beta 进化亮点" else "一切，为聆听而生"
     val subheading = if (mode == OnboardingMode.VERSION_UPDATE) {
         "云起指尖，声落腕间 · 从声音、光影到双端默契，焕然一新"
     } else {
@@ -1325,7 +1313,7 @@ private fun OobeShowcaseAct(
                                 ) {
                                     Icon(Icons.Rounded.History, null, Modifier.size(18.dp), tint = accent)
                                     Text(
-                                        text = "具体更新日志（beta9 → 最新版）",
+                                        text = "具体更新日志（1.2.0.0 → 最新 Beta）",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
@@ -1338,7 +1326,8 @@ private fun OobeShowcaseAct(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
-                            val visibleLogs = if (expandChangelog) ChangelogFromBeta9 else ChangelogFromBeta9.take(3)
+                            val betaAndV12Logs = ChangelogFromBeta9.takeWhile { it.version.startsWith("1.3.") || it.version == "1.2.0.0" }
+                            val visibleLogs = if (expandChangelog) ChangelogFromBeta9 else betaAndV12Logs
                             visibleLogs.forEach { entry ->
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
@@ -1411,7 +1400,7 @@ private fun OobeShowcaseAct(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("更新日志", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("beta9 → 最新版", fontSize = 10.5.sp, color = accent)
+                    Text("1.2.0.0 → 最新 Beta", fontSize = 10.5.sp, color = accent)
                     ChangelogFromBeta9.forEach { entry ->
                         Column(
                             modifier = Modifier

@@ -582,7 +582,7 @@ internal fun AppleLyricsPage(
     val density = LocalDensity.current
     val isPhone = LocalIsPhone.current
     val focalFraction = if (isPhone) 0.27f else 0.42f
-    var loopRange by remember(trackKey) { mutableStateOf<LyricLoopRange?>(null) }
+    // A-B loop repeat feature removed per user preference
     var lastLoopSeekUptimeMs by remember(trackKey) { mutableLongStateOf(0L) }
 
     // Push active line to Phone floating desktop lyrics overlay
@@ -599,25 +599,7 @@ internal fun AppleLyricsPage(
         DesktopLyricsOverlay.updateLine(mainText, subText)
     }
 
-    // Monitor A-B / single-line repeat bounds and loop smoothly without extra timers
-    LaunchedEffect(loopRange, playing, trackKey, lines, duration) {
-        val activeLoop = loopRange ?: return@LaunchedEffect
-        val bounds = computeLyricLoopBoundsMs(lines, activeLoop.startIndex, activeLoop.endIndex, duration) ?: return@LaunchedEffect
-        val (loopStartMs, loopEndMs) = bounds
-        snapshotFlow { position.value }.collect { reported ->
-            if (playing && reported >= loopEndMs - 140L) {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastLoopSeekUptimeMs >= 450L) {
-                    lastLoopSeekUptimeMs = now
-                    val target = (loopStartMs + lyricOffset).coerceAtLeast(0L)
-                    anchor.reset(target)
-                    drawClockState.longValue = target
-                    lyricClockState.longValue = target
-                    seek(loopStartMs)
-                }
-            }
-        }
-    }
+    // Lyrics play continuously without A-B loop repeat
     val topPadding = with(density) { (viewportHeight * focalFraction).toDp() }
     val bottomPadding = with(density) { (viewportHeight * if (isPhone) 0.64f else 0.50f).toDp() }
 
@@ -930,34 +912,8 @@ internal fun AppleLyricsPage(
                         }
                     }
                     val hasInterludeAfter = index in interludeGaps
-                    val inLoop = loopRange?.contains(index) == true
-                    val onLongPressLine = remember(index, line.timeMs, synced, lines, lyricOffset) {
-                        {
-                            if (synced && line.timeMs >= 0L) {
-                                haptics.tap()
-                                val currentLoop = loopRange
-                                val nextLoop = when {
-                                    currentLoop == null -> LyricLoopRange(index, index)
-                                    currentLoop.isSingleLine && currentLoop.startIndex == index -> null
-                                    currentLoop.isSingleLine -> LyricLoopRange(
-                                        minOf(currentLoop.startIndex, index),
-                                        maxOf(currentLoop.startIndex, index),
-                                    )
-                                    else -> LyricLoopRange(index, index)
-                                }
-                                loopRange = nextLoop
-                                if (nextLoop != null) {
-                                    val startMs = lines.getOrNull(nextLoop.startIndex)?.timeMs ?: line.timeMs
-                                    val target = (startMs + lyricOffset).coerceAtLeast(0L)
-                                    anchor.reset(target)
-                                    drawClockState.longValue = target
-                                    lyricClockState.longValue = target
-                                    seek(startMs)
-                                    following = true
-                                }
-                            }
-                        }
-                    }
+                    val inLoop = false
+                    val onLongPressLine: (() -> Unit)? = null
                     Column(Modifier.fillMaxWidth()) {
                         AppleLyricRow(
                             line = line,
@@ -1188,48 +1144,7 @@ internal fun AppleLyricsPage(
         var showLyricTools by remember { mutableStateOf(false) }
         val hasLyricTools = onAdjustLyricOffset != null || onToggleTranslation != null || onToggleRomanization != null
 
-        // Floating bottom bar: active A-B loop cancel pill OR clean single "回到当前" pill (long-press for hidden lyric tuning)
-        val activeLoop = loopRange
-        AnimatedVisibility(
-            visible = activeLoop != null && synced && !showLyricTools,
-            enter = fadeIn(tween(180)) +
-                scaleIn(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.86f),
-            exit = fadeOut(tween(160)) +
-                scaleOut(if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.86f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = if (isPhone) (if (!following) 134.dp else 90.dp) else (if (!following) 54.dp else 12.dp)),
-        ) {
-            if (activeLoop != null) {
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f))
-                        .clickable(role = Role.Button) {
-                            haptics.tap()
-                            loopRange = null
-                        }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.RepeatOne,
-                        null,
-                        Modifier.size(15.dp),
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    Text(
-                        if (activeLoop.isSingleLine) "单句循环 · 点此取消" else "A-B 复读 (${activeLoop.lineCount}句) · 取消",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+        // Floating bottom bar: clean single "回到当前" pill (long-press for hidden lyric tuning)
 
         val browsedLine by remember(lines, hasIntroGap) {
             derivedStateOf {
@@ -1526,7 +1441,7 @@ internal fun LyricTuningOverlay(
                     }
                 }
                                 Text(
-                    "提示：歌词页长按「回到当前」也可快速调出；长按任意歌词行可单句/A-B 区间复读",
+                    "提示：歌词页长按「回到当前」也可快速调出歌词调校面板",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 15.sp,

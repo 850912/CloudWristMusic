@@ -10,11 +10,11 @@
     "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.2.0.0/CloudWristMusic-v1.2.0.0-b210-release.apk"
   },
   "prerelease": {
-    "tag_name": "v1.3.0.0beta7",
-    "version_code": 217,
-    "name": "云腕音乐 v1.3.0.0beta7 (b217)",
-    "body": "修复手表与手机接力播放缺少专辑封面的问题；手表端歌词海报同步手机端「动态实况 / 动态视频」选项，一键由手机端免二次确认自动制作并保存。",
-    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta7",
-    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta7/CloudWristMusic-v1.3.0.0beta7-b217-release.apk"
+    "tag_name": "v1.3.0.0beta8",
+    "version_code": 218,
+    "name": "云腕音乐 v1.3.0.0beta8 (b218)",
+    "body": "全面重做 1.2.0.0 → 1.3.0.0 Beta 本版更新指南与双端实景导览；根治网易云红心收藏丢失问题（歌单直写 + 持久化防回滚 + 自动补同步）；修复动态海报漏传三档字体；新增手表远控制作双向回执、1:1 表盘海报回传手表相册、海报自定义印章落款与接力播放 20 首队列同步。",
+    "html_url": "https://github.com/850912/CloudWristMusic/releases/tag/v1.3.0.0beta8",
+    "apk_url": "https://github.com/850912/CloudWristMusic/releases/download/v1.3.0.0beta8/CloudWristMusic-v1.3.0.0beta8-b218-release.apk"
   }
 }
